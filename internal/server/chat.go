@@ -1,0 +1,274 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"narwhal/internal/agent"
+	"narwhal/internal/result"
+	"narwhal/internal/status"
+	"narwhal/internal/store"
+)
+
+// A conversation belongs to a workspace. It can go on with another model, and
+// even with another agent, which then gets a terminal of its own and is told
+// what was said before.
+
+// ChatTurn is one request in a conversation, and which agent took it.
+type ChatTurn struct {
+	result.Turn
+	Terminal string `json:"terminal"`
+	Agent    string `json:"agent"`
+}
+
+// Scratch in place of a repository id starts a conversation without a folder.
+const Scratch = "scratch"
+
+// scratch returns the empty folder that such conversations start from.
+func (h *Hub) scratch() (repo store.Repo, err error) {
+	if err := h.prep.wait(); err != nil {
+		return repo, err
+	}
+	h.scratchMu.Lock()
+	defer h.scratchMu.Unlock()
+	found := false
+	h.store.View(func(d *store.Data) {
+		if r := store.Find(d.Repos, func(r *store.Repo) bool { return r.Scratch }); r != nil {
+			repo, found = *r, true
+		}
+	})
+	if found {
+		return repo, nil
+	}
+	dir := filepath.Join(h.home, "chats")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return repo, err
+	}
+	return h.initFolder(store.Repo{ID: store.NewID(), Name: "chats", Path: dir, Folder: true, Scratch: true})
+}
+
+// talkers lists the terminals of a conversation in the order they took part.
+func (h *Hub) talkers(workspaceID string) (out []store.Terminal) {
+	h.store.View(func(d *store.Data) {
+		for _, t := range d.Terminals {
+			if t.WorkspaceID == workspaceID && t.Parent == "" && t.Agent != agent.Shell {
+				out = append(out, *t)
+			}
+		}
+	})
+	return
+}
+
+func (h *Hub) talker(workspaceID string) (store.Terminal, error) {
+	all := h.talkers(workspaceID)
+	if len(all) == 0 {
+		return store.Terminal{}, errors.New("there is no agent in this workspace")
+	}
+	return all[len(all)-1], nil
+}
+
+// Chat returns the whole conversation of a workspace.
+func (h *Hub) Chat(workspaceID string) ([]ChatTurn, error) {
+	if _, _, err := h.workspace(workspaceID); err != nil {
+		return nil, err
+	}
+	out := []ChatTurn{}
+	all := h.talkers(workspaceID)
+	if len(all) == 0 { // the copy of a helper
+		h.store.View(func(d *store.Data) {
+			for _, t := range d.Terminals {
+				if t.WorkspaceID == workspaceID && t.Agent != agent.Shell {
+					all = append(all, *t)
+				}
+			}
+		})
+	}
+	for _, t := range all {
+		turns, err := h.Result(t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(turns) == 0 && t.Prompt != "" { // it has not written anything down yet
+			turns = []result.Turn{{Ask: agent.WithoutNote(t.Prompt), Start: t.StartedAt}}
+		}
+		for _, turn := range turns {
+			out = append(out, ChatTurn{turn, t.ID, t.Agent})
+		}
+	}
+	return out, nil
+}
+
+// Say sends the next message of a conversation, to the agent and model that m
+// names. While the current one works, a change has to wait for its answer.
+func (h *Hub) Say(workspaceID string, m store.Message) error {
+	h.chatMu.Lock()
+	defer h.chatMu.Unlock()
+	return h.say(workspaceID, m)
+}
+
+func (h *Hub) say(workspaceID string, m store.Message) error {
+	t, err := h.talker(workspaceID)
+	if err != nil {
+		return err
+	}
+	if m.Text = strings.TrimSpace(m.Text); m.Text == "" {
+		return errors.New("empty message")
+	}
+	if m.Agent == "" {
+		m.Agent = t.Agent
+	}
+	if err := h.agents.Check(m.Agent); err != nil {
+		return err
+	}
+	if err := h.agents.CheckModel(m.Agent, m.Model); err != nil {
+		return err
+	}
+	planning := t.Planning
+	if m.Plan != nil {
+		planning = *m.Plan
+	}
+	if planning && (isLead(t) || !h.agents.CanPlan(m.Agent)) {
+		return errors.New("this agent cannot only plan")
+	}
+	if m.Agent != t.Agent {
+		switch {
+		case isLead(t):
+			return errors.New("the lead of a team stays the same, but you can change its model")
+		case !result.Supported(t.Agent):
+			return fmt.Errorf("what %s said cannot be read, so nobody else can go on with it", t.Agent)
+		}
+	}
+	x, _ := h.view(t.ID)
+	if x.Running && x.Status.State == status.Blocked {
+		return errors.New("the agent waits for an answer in its terminal first")
+	}
+	same := m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && (!x.Running || t.Account == h.agents.Account(t.Agent))
+	if !same && x.Running && x.Status.State == status.Working {
+		m.Error = ""
+		defer h.changed()
+		return h.editTerminal(t.ID, func(t *store.Terminal) { t.Queued = &m })
+	}
+	h.setHalted(t.ID, false)
+	switch {
+	case same:
+		return h.Send(t.ID, m.Text)
+	case m.Agent == t.Agent:
+		if err := h.canContinue(t); err != nil {
+			return err
+		}
+		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Model, t.Planning, t.Planned = m.Model, planning, t.Planned || planning }); err != nil {
+			return err
+		}
+		h.stopSessions([]string{t.ID})
+		return h.Send(t.ID, m.Text) // starts it again with the new settings
+	}
+	return h.handOver(t, m, planning)
+}
+
+// handOver lets another agent go on in the same folder.
+func (h *Hub) handOver(from store.Terminal, m store.Message, planning bool) error {
+	talk, err := h.Chat(from.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	var before []string
+	for _, turn := range talk {
+		s := "User: " + turn.Ask
+		if turn.Answer != "" {
+			s += "\n\n" + h.agents.Get(turn.Agent).Name + ": " + turn.Answer
+		}
+		before = append(before, s)
+	}
+	h.stopSessions([]string{from.ID})
+	_, err = h.OpenTerminal(store.Terminal{WorkspaceID: from.WorkspaceID, Agent: m.Agent, Model: m.Model,
+		Prompt: agent.HandOver(m.Text, before), Subagents: from.Subagents, Delegate: from.Delegate, Planning: planning}, "")
+	return err
+}
+
+// Unqueue takes back a message that has not been sent yet.
+func (h *Hub) Unqueue(workspaceID string) error {
+	t, err := h.talker(workspaceID)
+	if err != nil {
+		return err
+	}
+	defer h.changed()
+	return h.editTerminal(t.ID, func(t *store.Terminal) { t.Queued = nil })
+}
+
+// sendQueued sends a waiting message once the agent has finished.
+func (h *Hub) sendQueued(id string) {
+	time.Sleep(time.Second) // the transcript is written right after the report
+	h.chatMu.Lock()
+	defer h.chatMu.Unlock()
+	t, err := h.terminal(id)
+	x, ok := h.view(id)
+	if err != nil || !ok || t.Queued == nil || t.Queued.Error != "" || x.Running && (x.Status.State == status.Working || x.Status.State == status.Blocked) {
+		return
+	}
+	m := *t.Queued
+	if h.editTerminal(id, func(t *store.Terminal) { t.Queued = nil }) != nil {
+		return
+	}
+	if err := h.say(t.WorkspaceID, m); err != nil {
+		m.Error = err.Error()
+		h.editTerminal(id, func(t *store.Terminal) { t.Queued = &m })
+	}
+	h.changed()
+}
+
+// SetSession is told by an agent which conversation is open in its terminal.
+func (h *Hub) SetSession(id, session string) error {
+	t, err := h.terminal(id)
+	if err != nil || t.SessionID == session || session == "" {
+		return err
+	}
+	if h.agents.PicksSession(t.Agent) || t.Agent != "antigravity" {
+		return errors.New("this agent does not choose its conversation")
+	}
+	defer h.changed()
+	return h.editTerminal(id, func(t *store.Terminal) { t.SessionID = session })
+}
+
+// refreshModels asks the CLIs in the background what they offer.
+func (h *Hub) refreshModels() {
+	go func() {
+		if h.agents.RefreshModels(context.Background()) {
+			h.changed()
+		}
+	}()
+}
+
+// Answer chooses an option of the menu in which an agent waits.
+func (h *Hub) Answer(id, prompt string, option int) error {
+	s, err := h.session(id)
+	if err != nil {
+		return err
+	}
+	return s.Answer(prompt, option)
+}
+
+// Interrupt stops what an agent is doing now. The conversation stays open.
+func (h *Hub) Interrupt(id string) error {
+	s, err := h.session(id)
+	if err != nil {
+		return err
+	}
+	h.setHalted(id, true)
+	return s.Interrupt()
+}
+
+func (h *Hub) setHalted(id string, on bool) {
+	h.mu.Lock()
+	if on {
+		h.halted[id] = true
+	} else {
+		delete(h.halted, id)
+	}
+	h.mu.Unlock()
+	h.changed()
+}

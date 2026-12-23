@@ -1,0 +1,1195 @@
+// Package server is the daemon: it owns repositories, workspaces and running
+// terminals, and serves them to the web UI and the CLI.
+package server
+
+import (
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"narwhal/internal/agent"
+	"narwhal/internal/gitx"
+	"narwhal/internal/result"
+	"narwhal/internal/status"
+	"narwhal/internal/store"
+	"narwhal/internal/term"
+	"narwhal/internal/tools"
+)
+
+var errNotFound = errors.New("not found")
+
+const maxFanOut = 8
+
+type Hub struct {
+	home   string
+	store  *store.Store
+	agents *agent.Registry
+
+	repoMu     sync.Mutex // git worktree and merge commands on one repository must not overlap
+	startMu    sync.Mutex // two restarts of one terminal must not overlap
+	findMu     sync.Mutex // a conversation must not be matched to two terminals
+	delegateMu sync.Mutex // counting delegated agents and starting one is a single step
+
+	chatMu    sync.Mutex // messages of all conversations are sent one after the other
+	scratchMu sync.Mutex
+	prep      *prep // Git, when it has to be fetched first
+	quit      chan struct{}
+	jobMu     sync.Mutex
+	jobs      map[string]*job // agents that are being installed
+	screens   atomic.Int32    // open web pages
+
+	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
+	crew   *crew
+
+	usageMu sync.Mutex
+	usageAt time.Time
+
+	mu       sync.Mutex
+	logins   map[string]Login // by agent
+	sessions map[string]*term.Session
+	unread   map[string]bool
+	lastSeen map[string]status.State
+	answers  map[string]string // first line of the latest answer
+	halted   map[string]bool   // interrupted by the user, and not asked anything since
+	closing  bool
+
+	subMu sync.Mutex
+	subs  map[chan struct{}]struct{}
+}
+
+func NewHub(home string) (*Hub, error) {
+	st, err := store.Open(home)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := agent.Load(home)
+	if err != nil {
+		return nil, err
+	}
+	h := &Hub{home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
+		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
+	h.findGit()
+	h.refreshModels()
+	go h.watchUsage()
+	err = st.Update(func(d *store.Data) error {
+		for _, t := range d.Terminals {
+			if t.PlanState == "pending" { // whoever asked is gone
+				t.PlanState = ""
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		var ids []string
+		st.View(func(d *store.Data) {
+			for _, t := range d.Terminals {
+				ids = append(ids, t.ID)
+			}
+		})
+		for _, id := range ids {
+			h.Result(id)
+		}
+	}()
+	return h, nil
+}
+
+// ---- change notification ----
+
+func (h *Hub) subscribe() (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.subMu.Lock()
+	h.subs[ch] = struct{}{}
+	h.subMu.Unlock()
+	return ch, func() {
+		h.subMu.Lock()
+		delete(h.subs, ch)
+		h.subMu.Unlock()
+	}
+}
+
+func (h *Hub) changed() {
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+	for ch := range h.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ---- snapshot ----
+
+type TerminalView struct {
+	store.Terminal
+	Title    string       `json:"title"`
+	Running  bool         `json:"running"`
+	ExitCode *int         `json:"exitCode"` // null while running and after a daemon restart
+	Status   term.Status  `json:"status"`
+	Unread   bool         `json:"unread"`
+	Answer   string       `json:"answer"` // first line of the latest answer
+	Halted   bool         `json:"halted,omitempty"`
+	Question string       `json:"question,omitempty"` // what a helper wants to know from its lead
+	Menu     *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
+}
+
+type State struct {
+	Home       string            `json:"home"`
+	Preparing  string            `json:"preparing,omitempty"` // what is being fetched before work can begin
+	PrepError  string            `json:"prepError,omitempty"`
+	Agents     []agent.Info      `json:"agents"`
+	Repos      []store.Repo      `json:"repos"`
+	Workspaces []store.Workspace `json:"workspaces"`
+	Terminals  []TerminalView    `json:"terminals"`
+	Notes      []store.Note      `json:"notes"`
+	Accounts   []AgentAccounts   `json:"accounts"`
+}
+
+func (h *Hub) Snapshot() State {
+	st := State{Home: h.home, Agents: h.agents.List(), Repos: []store.Repo{}, Workspaces: []store.Workspace{},
+		Terminals: []TerminalView{}, Notes: []store.Note{}}
+	h.store.View(func(d *store.Data) {
+		for _, r := range d.Repos {
+			st.Repos = append(st.Repos, *r)
+		}
+		for _, w := range d.Workspaces {
+			st.Workspaces = append(st.Workspaces, *w)
+		}
+		for _, t := range d.Terminals {
+			st.Terminals = append(st.Terminals, TerminalView{Terminal: *t})
+		}
+		for _, n := range d.Notes {
+			st.Notes = append(st.Notes, *n)
+		}
+	})
+	st.Preparing, st.PrepError = h.prep.state()
+	st.Accounts = h.accounts()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range st.Terminals {
+		t := &st.Terminals[i]
+		t.Status.State = status.Idle
+		t.Unread, t.Answer, t.Halted = h.unread[t.ID], h.answers[t.ID], h.halted[t.ID]
+		if s := h.sessions[t.ID]; s != nil {
+			info := s.Info()
+			t.Title, t.Running, t.Status, t.Menu = info.Title, !info.Exited, info.Status, info.Prompt
+			if info.Exited {
+				t.ExitCode = &info.ExitCode
+				t.Status = exitStatus(info)
+			}
+		}
+		t.Question = h.crew.question(t.ID)
+		if t.PlanState == "pending" && t.Running {
+			t.Status = term.Status{State: status.Blocked, Kind: "plan", Reported: true}
+			t.Menu = nil
+		}
+	}
+	return st
+}
+
+func exitStatus(i term.Info) term.Status {
+	if i.ExitCode != 0 && i.Status.State != status.Done {
+		return term.Status{State: status.Error, Msg: i.Status.Msg}
+	}
+	return term.Status{State: status.Done, Msg: i.Status.Msg}
+}
+
+// ---- repositories ----
+
+func (h *Hub) AddRepo(path string) (store.Repo, error) {
+	if !filepath.IsAbs(path) {
+		return store.Repo{}, errors.New("give the full path of the folder")
+	}
+	if err := h.prep.wait(); err != nil {
+		return store.Repo{}, err
+	}
+	root, err := gitx.MainRoot(path)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return h.addFolder(path)
+	}
+	if err == nil && gitx.IsHidden(root) { // called from a worktree of a plain folder
+		return h.repo(gitx.HiddenID(root))
+	}
+	if err != nil {
+		return store.Repo{}, err
+	}
+	if !gitx.HasCommits(root) {
+		return store.Repo{}, errors.New("this repository has no commits yet, make one first")
+	}
+	base := gitx.CurrentBranch(root)
+	if base == "" {
+		return store.Repo{}, errors.New("this repository is on a detached HEAD, check out a branch first")
+	}
+	return h.keepRepo(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, BaseBranch: base})
+}
+
+// addFolder registers a folder without Git.
+func (h *Hub) addFolder(path string) (store.Repo, error) {
+	root, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return store.Repo{}, err
+	}
+	var old *store.Repo
+	h.store.View(func(d *store.Data) {
+		if r := store.Find(d.Repos, func(r *store.Repo) bool { return r.Path == root }); r != nil {
+			c := *r
+			old = &c
+		}
+	})
+	if old != nil {
+		return *old, nil
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return store.Repo{}, errors.New("this is not a folder")
+	}
+	if h.tooBroad(root) {
+		return store.Repo{}, errors.New("this folder is too broad, pick one inside it with just the files for your tasks")
+	}
+	if real, err := filepath.EvalSymlinks(h.home); err == nil && within(real, root) {
+		return store.Repo{}, errors.New("this folder belongs to Narwhal itself")
+	}
+	return h.initFolder(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, Folder: true})
+}
+
+func (h *Hub) initFolder(repo store.Repo) (store.Repo, error) {
+	var err error
+	if repo.BaseBranch, err = gitx.InitFolder(h.gitDir(repo), repo.Path); err != nil {
+		return store.Repo{}, err
+	}
+	kept, err := h.keepRepo(repo)
+	if err != nil || kept.ID != repo.ID {
+		gitx.RemoveHidden(h.gitDir(repo))
+	}
+	return kept, err
+}
+
+// tooBroad is true for folders that hold all files of the user or of Narwhal.
+func (h *Hub) tooBroad(root string) bool {
+	user, _ := os.UserHomeDir()
+	for _, own := range []string{user, h.home} {
+		if real, err := filepath.EvalSymlinks(own); err == nil && within(root, real) {
+			return true
+		}
+	}
+	return false
+}
+
+// within tells whether path is dir or lies inside it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// gitDir is where git commands about the repository itself run.
+func (h *Hub) gitDir(r store.Repo) string {
+	if r.Folder {
+		return gitx.HiddenPath(filepath.Join(h.home, "folders"), r.ID, r.Name)
+	}
+	return r.Path
+}
+
+// gitAt is where git commands about a workspace run.
+func (h *Hub) gitAt(w store.Workspace, r store.Repo) string {
+	if w.Main {
+		return h.gitDir(r)
+	}
+	return w.Path
+}
+
+func (h *Hub) keepRepo(repo store.Repo) (store.Repo, error) {
+	root := repo.Path
+	err := h.store.Update(func(d *store.Data) error {
+		if old := store.Find(d.Repos, func(r *store.Repo) bool { return r.Path == root }); old != nil {
+			repo = *old
+			return nil
+		}
+		kept := repo
+		d.Repos = append(d.Repos, &kept)
+		d.Workspaces = append(d.Workspaces, &store.Workspace{ID: store.NewID(), RepoID: repo.ID, Name: repo.Name,
+			Path: root, Main: true, CreatedAt: time.Now()})
+		return nil
+	})
+	h.changed()
+	return repo, err
+}
+
+func (h *Hub) EditRepo(id, base, setup string) error {
+	repo, err := h.repo(id)
+	if err != nil {
+		return err
+	}
+	if err := gitx.CheckBranch(h.gitDir(repo), base); err != nil {
+		return err
+	}
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		r := store.Find(d.Repos, func(r *store.Repo) bool { return r.ID == id })
+		if r == nil {
+			return errNotFound
+		}
+		r.BaseBranch, r.Setup = base, setup
+		return nil
+	})
+}
+
+// RemoveRepo forgets a repository. It never touches the checkout itself.
+func (h *Hub) RemoveRepo(id string) error {
+	repo, err := h.repo(id)
+	if err != nil {
+		return err
+	}
+	var main string
+	linked := 0
+	h.store.View(func(d *store.Data) {
+		for _, w := range d.Workspaces {
+			if w.RepoID == id && w.Main {
+				main = w.ID
+			} else if w.RepoID == id {
+				linked++
+			}
+		}
+	})
+	if linked > 0 {
+		return fmt.Errorf("remove its %d workspace(s) first", linked)
+	}
+	h.stopWorkspace(main)
+	defer h.changed()
+	err = h.store.Update(func(d *store.Data) error {
+		dropWorkspace(d, main)
+		d.Repos = store.Remove(d.Repos, func(r *store.Repo) bool { return r.ID == id })
+		return nil
+	})
+	if err == nil && repo.Folder {
+		err = gitx.RemoveHidden(h.gitDir(repo))
+	}
+	return err
+}
+
+func (h *Hub) repo(id string) (out store.Repo, err error) {
+	err = errNotFound
+	h.store.View(func(d *store.Data) {
+		if r := store.Find(d.Repos, func(r *store.Repo) bool { return r.ID == id }); r != nil {
+			out, err = *r, nil
+		}
+	})
+	return
+}
+
+func (h *Hub) workspace(id string) (w store.Workspace, r store.Repo, err error) {
+	err = errNotFound
+	h.store.View(func(d *store.Data) {
+		if x := store.Find(d.Workspaces, func(x *store.Workspace) bool { return x.ID == id }); x != nil {
+			w, err = *x, nil
+		}
+	})
+	if err == nil {
+		r, err = h.repo(w.RepoID)
+	}
+	return
+}
+
+// ---- workspaces ----
+
+type AgentCount struct {
+	Agent string `json:"agent"`
+	Count int    `json:"count"`
+	Model string `json:"model"`
+}
+
+type NewTask struct {
+	RepoID    string       `json:"repoId"`
+	Name      string       `json:"name"`
+	Prompt    string       `json:"prompt"`
+	Agents    []AgentCount `json:"agents"`
+	Subagents bool         `json:"subagents"`
+	Delegate  bool         `json:"delegate"`
+	Planning  bool         `json:"planning"` // only make a plan, until the user approves it
+	// With a lead there is one workspace: the lead splits the task among the team.
+	Lead      *store.Member  `json:"lead"`
+	Team      []store.Member `json:"team"`
+	PlanFirst bool           `json:"planFirst"`
+	// Levels is how deep helpers may nest: 1 if only the lead may start some.
+	Levels int `json:"levels"`
+}
+
+// CreateTask starts one workspace per requested agent, all with the same prompt.
+func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
+	var repo store.Repo
+	var err error
+	if req.RepoID == Scratch {
+		repo, err = h.scratch()
+	} else {
+		repo, err = h.repo(req.RepoID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var plan []string
+	var models []string
+	for _, a := range req.Agents {
+		if err := h.agents.Check(a.Agent); err != nil {
+			return nil, err
+		}
+		if err := h.agents.CheckModel(a.Agent, a.Model); err != nil {
+			return nil, err
+		}
+		if req.Planning && !h.agents.CanPlan(a.Agent) {
+			return nil, fmt.Errorf("%s cannot be kept from changing files while it plans", h.agents.Get(a.Agent).Name)
+		}
+		if a.Count < 1 || len(plan)+a.Count > maxFanOut {
+			return nil, fmt.Errorf("start between 1 and %d agents", maxFanOut)
+		}
+		for range a.Count {
+			plan, models = append(plan, a.Agent), append(models, a.Model)
+		}
+	}
+	var lead store.Terminal
+	if req.Lead != nil {
+		if len(plan) > 0 || len(req.Team) == 0 {
+			return nil, errors.New("a team needs one lead and at least one member")
+		}
+		for _, m := range append([]store.Member{*req.Lead}, req.Team...) {
+			if err := h.agents.CheckMember(m); err != nil {
+				return nil, err
+			}
+		}
+		if strings.TrimSpace(req.Prompt) == "" {
+			return nil, errors.New("describe the task")
+		}
+		plan = []string{req.Lead.Agent}
+		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Levels: min(max(req.Levels, 1), maxLevels)}
+	}
+	if len(plan) == 0 {
+		plan = []string{agent.Shell}
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		first, _, _ := strings.Cut(prompt, "\n")
+		name = shorten(first, 60)
+	}
+	seed := slug(name)
+	if seed == "" {
+		seed = randomName()
+	}
+	if name == "" {
+		name = seed
+	}
+	made, task := []store.Workspace{}, store.NewID()
+	for i, id := range plan {
+		w, err := h.createWorkspace(repo, store.Workspace{TaskID: task, Name: name, Base: repo.BaseBranch}, seed)
+		if err != nil {
+			return made, err
+		}
+		made = append(made, w)
+		p := prompt
+		if id == agent.Shell {
+			p = ""
+		}
+		t := lead
+		if i < len(models) {
+			t.Model = models[i]
+		}
+		t.WorkspaceID, t.Agent, t.Prompt, t.Subagents, t.Delegate, t.Planning = w.ID, id, p, req.Subagents, req.Delegate, req.Planning && req.Lead == nil
+		if _, err := h.OpenTerminal(t, repo.Setup); err != nil {
+			return made, err
+		}
+	}
+	return made, nil
+}
+
+// createWorkspace makes a new copy of the files for w, whose base is set.
+func (h *Hub) createWorkspace(repo store.Repo, w store.Workspace, seed string) (store.Workspace, error) {
+	h.repoMu.Lock()
+	defer h.repoMu.Unlock()
+	if repo.Folder && w.Parent == "" {
+		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
+			return store.Workspace{}, err
+		}
+	}
+	dir := filepath.Join(h.home, "worktrees", repo.Name+"-"+repo.ID)
+	branch, path := "", ""
+	for i := 1; ; i++ {
+		s := seed
+		if i > 1 {
+			s = fmt.Sprintf("%s-%d", seed, i)
+		}
+		branch, path = "nw/"+s, filepath.Join(dir, s)
+		if _, err := os.Lstat(path); os.IsNotExist(err) && !gitx.BranchExists(h.gitDir(repo), branch) {
+			break
+		}
+	}
+	if err := gitx.AddWorktree(h.gitDir(repo), path, branch, w.Base); err != nil {
+		return store.Workspace{}, err
+	}
+	w.ID, w.RepoID, w.Branch, w.Path, w.CreatedAt = store.NewID(), repo.ID, branch, path, time.Now()
+	kept := w
+	err := h.store.Update(func(d *store.Data) error { d.Workspaces = append(d.Workspaces, &kept); return nil })
+	h.changed()
+	return w, err
+}
+
+// RemoveWorkspace reports whether the branch was kept because it holds commits
+// that its base does not have.
+func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error) {
+	w, repo, err := h.workspace(id)
+	if err != nil {
+		return false, err
+	}
+	if w.Main {
+		return false, errors.New("the main checkout cannot be removed, remove the repository instead")
+	}
+	if !force {
+		// Look before stopping the agents, so a refusal leaves everything running.
+		if _, statErr := os.Stat(w.Path); statErr == nil {
+			dirty, err := gitx.Dirty(w.Path)
+			if err != nil {
+				return false, err
+			}
+			if dirty {
+				return false, errors.New("the workspace has uncommitted changes")
+			}
+			if repo.Folder { // nobody could find a branch that is left behind
+				if d, err := gitx.Diff(w.Path, w.Base); err != nil || d.Commits > 0 {
+					return false, errors.Join(err, errors.New("the workspace has results that were not applied"))
+				}
+			}
+		}
+	}
+	h.stopWorkspace(id)
+	for _, c := range h.copies(id) { // the lead has taken from them what it wanted
+		if _, err := h.RemoveWorkspace(c, true); err != nil {
+			return false, err
+		}
+	}
+	h.repoMu.Lock()
+	keptBranch, err = gitx.RemoveWorktree(h.gitDir(repo), w.Path, w.Branch, w.Base, force)
+	if err == nil && keptBranch && (repo.Folder || w.Parent != "") {
+		keptBranch, err = false, gitx.DeleteBranch(h.gitDir(repo), w.Branch)
+	}
+	h.repoMu.Unlock()
+	defer h.changed()
+	if err != nil {
+		return false, err
+	}
+	return keptBranch, h.store.Update(func(d *store.Data) error { dropWorkspace(d, id); return nil })
+}
+
+// copies lists the workspaces of the helpers that belong to a workspace.
+func (h *Hub) copies(id string) (ids []string) {
+	h.store.View(func(d *store.Data) {
+		for _, w := range d.Workspaces {
+			if w.Parent == id {
+				ids = append(ids, w.ID)
+			}
+		}
+	})
+	return
+}
+
+func dropWorkspace(d *store.Data, id string) {
+	d.Workspaces = store.Remove(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id })
+	d.Terminals = store.Remove(d.Terminals, func(t *store.Terminal) bool { return t.WorkspaceID == id })
+	d.Notes = store.Remove(d.Notes, func(n *store.Note) bool { return n.WorkspaceID == id })
+}
+
+func (h *Hub) stopWorkspace(id string) {
+	var ids []string
+	h.store.View(func(d *store.Data) {
+		for _, t := range d.Terminals {
+			if t.WorkspaceID == id {
+				ids = append(ids, t.ID)
+			}
+		}
+	})
+	h.stopSessions(ids)
+}
+
+func (h *Hub) stopSessions(ids []string) {
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		h.mu.Lock()
+		s := h.sessions[id]
+		h.mu.Unlock()
+		if s != nil {
+			wg.Go(s.Stop)
+		}
+	}
+	wg.Wait()
+	h.mu.Lock()
+	for _, id := range ids {
+		delete(h.sessions, id)
+		delete(h.unread, id)
+		delete(h.lastSeen, id)
+		delete(h.answers, id)
+		delete(h.halted, id)
+	}
+	h.mu.Unlock()
+}
+
+// Close stops every terminal.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	h.closing = true
+	var ids []string
+	for id := range h.sessions {
+		ids = append(ids, id)
+	}
+	h.mu.Unlock()
+	h.stopSessions(ids)
+}
+
+// ---- terminals ----
+
+// OpenTerminal starts t, of which the caller sets what to run and where.
+func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, error) {
+	w, repo, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return store.Terminal{}, err
+	}
+	now := time.Now()
+	if t.ID == "" {
+		t.ID = store.NewID()
+	}
+	t.Prompt, t.CreatedAt, t.StartedAt = strings.TrimSpace(t.Prompt), now, now
+	t.Planned, t.Account = t.Planning, h.agents.Account(t.Agent)
+	t.Briefed = t.Prompt != "" && len(h.Tools(t)) > 0
+	if h.agents.PicksSession(t.Agent) {
+		t.SessionID = agent.NewSession()
+	}
+	if err := h.launch(t, w, repo, setup, false); err != nil {
+		return t, err
+	}
+	kept := t // the store may change its record while the caller reads t
+	err = h.store.Update(func(d *store.Data) error { d.Terminals = append(d.Terminals, &kept); return nil })
+	if err != nil {
+		h.stopSessions([]string{t.ID})
+	}
+	h.changed()
+	return t, err
+}
+
+// The setup script is trusted: the user typed it into the repository settings.
+// It arrives in the environment, never spliced into this text.
+const setupWrapper = `printf '\033[2m[narwhal] running setup…\033[0m\n'
+"$NARWHAL_SH" -ec "$NARWHAL_SETUP" || { code=$?; printf '\033[31m[narwhal] setup failed (exit %s)\033[0m\n' "$code"; exit "$code"; }
+unset NARWHAL_SETUP NARWHAL_SH
+exec "$@"`
+
+func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup string, resume bool) error {
+	start := agent.Start{Agent: t.Agent, Prompt: t.Prompt, Session: t.SessionID, Resume: resume, Worktree: !w.Main, Model: t.Model, Subagents: t.Subagents && !resume, Planning: t.Planning, Planned: t.Planned}
+	if !resume {
+		start.Role, start.Team, start.PlanFirst = h.role(t), t.Team, t.PlanFirst
+	}
+	useful := len(h.Tools(t)) > 0
+	start.Extra = h.agents.Connect(t.Agent, map[string]string{"NARWHAL_HOME": h.home, "NARWHAL_TERMINAL_ID": t.ID, "NARWHAL_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
+	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
+	if start.Delegate && t.Prompt != "" && !t.Briefed {
+		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
+			return err
+		}
+	}
+	argv, err := h.agents.Argv(start)
+	if err != nil {
+		return err
+	}
+	env := append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=narwhal",
+		"NARWHAL_HOME="+h.home, "NARWHAL_WORKSPACE_ID="+w.ID, "NARWHAL_TERMINAL_ID="+t.ID, "NARWHAL_REPO_PATH="+repo.Path)
+	if exe, err := os.Executable(); err == nil {
+		// Lets agents call the narwhal CLI to start and watch other agents. The
+		// downloaded Node.js comes last, so it never replaces the user's own.
+		sep := string(os.PathListSeparator)
+		env = append(env, "PATH="+os.Getenv("PATH")+sep+filepath.Dir(exe)+sep+tools.NodeBin(h.home)+sep+filepath.Dir(gitx.Program()))
+	}
+	if env, err = h.agents.WithAccount(env, t.Agent, t.Account); err != nil {
+		return err
+	}
+	if strings.TrimSpace(setup) != "" {
+		sh, err := tools.Shell(gitx.Program())
+		if err != nil {
+			return err
+		}
+		env = append(env, "NARWHAL_SETUP="+setup, "NARWHAL_SH="+sh)
+		argv = append([]string{sh, "-c", setupWrapper, "narwhal"}, argv...)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return errors.New("the daemon is shutting down")
+	}
+	s, err := term.Start(term.Options{Argv: argv, Dir: w.Path, Env: env, Agent: t.Agent != agent.Shell,
+		Task: t.Prompt != "" && h.agents.Get(t.Agent).Reports,
+		Answered: func() bool {
+			turns, err := h.Result(t.ID)
+			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != ""
+		},
+		OnChange: func() { h.sessionChanged(t.ID, t.Parent != "") }})
+	if err != nil {
+		return fmt.Errorf("start %s: %w", t.Agent, err)
+	}
+	h.sessions[t.ID] = s
+	delete(h.unread, t.ID)
+	delete(h.lastSeen, t.ID)
+	return nil
+}
+
+// cleanEnv drops markers of an agent that the daemon itself was started from;
+// they would make a child agent believe it is nested.
+func cleanEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+			"TMUX", "TMUX_PANE", "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
+			"NARWHAL_WORKSPACE_ID", "NARWHAL_TERMINAL_ID", "NARWHAL_SETUP", "NARWHAL_SH", "NARWHAL_REPO_PATH", "NARWHAL_HOME":
+		default:
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// A delegated agent is quiet: only its questions are news to the user.
+func (h *Hub) sessionChanged(id string, quiet bool) {
+	h.mu.Lock()
+	if s := h.sessions[id]; s != nil {
+		info := s.Info()
+		st := info.Status
+		if info.Exited {
+			st = exitStatus(info)
+		}
+		if st.State != h.lastSeen[id] {
+			h.lastSeen[id] = st.State
+			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
+			if st.State == status.Done || st.State == status.Idle || st.State == status.Error {
+				go h.sendQueued(id)
+			}
+			if st.State != status.Working {
+				go func() {
+					h.Result(id)
+					// Some agents report first and write their transcript right after.
+					time.Sleep(700 * time.Millisecond)
+					h.Result(id)
+				}()
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.changed()
+}
+
+func (h *Hub) session(id string) (*term.Session, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.sessions[id]; s != nil {
+		return s, nil
+	}
+	return nil, errors.New("this terminal is not running")
+}
+
+func (h *Hub) MarkSeen(id string) {
+	h.mu.Lock()
+	was := h.unread[id]
+	delete(h.unread, id)
+	h.mu.Unlock()
+	if was {
+		h.changed()
+	}
+}
+
+func (h *Hub) terminal(id string) (out store.Terminal, err error) {
+	err = errNotFound
+	h.store.View(func(d *store.Data) {
+		if t := store.Find(d.Terminals, func(t *store.Terminal) bool { return t.ID == id }); t != nil {
+			out, err = *t, nil
+		}
+	})
+	return
+}
+
+// Result returns the conversation of an agent, as far as it can be read.
+func (h *Hub) Result(id string) ([]result.Turn, error) {
+	t, err := h.terminal(id)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Supported(t.Agent) {
+		return []result.Turn{}, nil
+	}
+	w, _, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	h.findMu.Lock()
+	defer h.findMu.Unlock()
+	taken := map[string]bool{}
+	h.store.View(func(d *store.Data) {
+		for _, x := range d.Terminals {
+			if x.ID != id && x.SessionID != "" {
+				taken[x.SessionID] = true
+			}
+		}
+	})
+	q := result.Query{Agent: t.Agent, Dir: w.Path, Session: t.SessionID, Since: t.StartedAt, Taken: taken}
+	if t.Parent != "" && w.Parent == "" {
+		q.Ask = t.Prompt // several can start at once in one folder
+	}
+	turns, session, err := result.Read(q)
+	if err != nil {
+		return nil, err
+	}
+	if session != t.SessionID {
+		if err := h.editTerminal(id, func(x *store.Terminal) { x.SessionID = session }); err != nil {
+			return nil, err
+		}
+	}
+	turns = withoutNotes(turns)
+	answer := ""
+	if len(turns) > 0 {
+		answer = headline(turns[len(turns)-1].Answer)
+	}
+	h.mu.Lock()
+	changed := h.answers[id] != answer
+	h.answers[id] = answer
+	h.mu.Unlock()
+	if changed {
+		h.changed()
+	}
+	return append([]result.Turn{}, turns...), nil
+}
+
+// withoutNotes hides what Narwhal itself said to the agent.
+func withoutNotes(turns []result.Turn) (out []result.Turn) {
+	for _, t := range turns {
+		if n := len(out); n > 0 && t.Ask == wakeText {
+			if t.Answer != "" {
+				out[n-1].Answer = t.Answer
+			}
+			out[n-1].Steps, out[n-1].End = append(out[n-1].Steps, t.Steps...), t.End
+			continue
+		}
+		t.Ask = agent.WithoutNote(t.Ask)
+		out = append(out, t)
+	}
+	return
+}
+
+// headline is the first line of Markdown that reads as a sentence.
+func headline(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(strings.NewReplacer("**", "", "`", "").Replace(line))
+		if line = strings.TrimLeft(line, "#>-* "); line != "" && !strings.HasPrefix(line, "|") {
+			return shorten(line, 160)
+		}
+	}
+	return ""
+}
+
+func (h *Hub) editTerminal(id string, f func(*store.Terminal)) error {
+	return h.store.Update(func(d *store.Data) error {
+		t := store.Find(d.Terminals, func(t *store.Terminal) bool { return t.ID == id })
+		if t == nil {
+			return errNotFound
+		}
+		f(t)
+		return nil
+	})
+}
+
+// canContinue tells whether a conversation can be opened again.
+func (h *Hub) canContinue(t store.Terminal) error {
+	if turns, err := h.Result(t.ID); err != nil || result.Supported(t.Agent) && len(turns) == 0 {
+		return errors.Join(err, errors.New("this agent stopped before its conversation began, start it over"))
+	}
+	t, err := h.terminal(t.ID) // with the id that was found
+	if err != nil {
+		return err
+	}
+	if t.SessionID == "" || !h.agents.CanResume(t.Agent) {
+		return errors.New("this agent has stopped and cannot continue its conversation")
+	}
+	return nil
+}
+
+// Send types a message into an agent. One that has stopped is started again
+// with its old conversation, so the message is never lost on a dead terminal.
+func (h *Hub) Send(id, text string) error {
+	if s, err := h.session(id); err == nil && !s.Info().Exited {
+		return s.Send(text)
+	}
+	h.startMu.Lock()
+	defer h.startMu.Unlock()
+	if s, err := h.session(id); err == nil && !s.Info().Exited {
+		return s.Send(text) // another message was faster
+	}
+	t, err := h.terminal(id)
+	if err != nil {
+		return err
+	}
+	if err := h.canContinue(t); err != nil {
+		return err
+	}
+	if t, err = h.terminal(id); err != nil {
+		return err
+	}
+	if t.Prompt = strings.TrimSpace(text); t.Prompt == "" {
+		return errors.New("empty message")
+	}
+	return h.relaunch(t, true)
+}
+
+func (h *Hub) relaunch(t store.Terminal, resume bool) error {
+	w, repo, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	h.stopSessions([]string{t.ID})
+	defer h.changed()
+	t.Account = h.agents.Account(t.Agent)
+	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Account = t.Account }); err != nil {
+		return err
+	}
+	return h.launch(t, w, repo, "", resume)
+}
+
+// Restart runs a stopped terminal again, either reopening its conversation or
+// from the beginning.
+func (h *Hub) Restart(id string, resume bool) error {
+	h.startMu.Lock()
+	defer h.startMu.Unlock()
+	t, err := h.terminal(id)
+	if err != nil {
+		return err
+	}
+	if resume {
+		t.Prompt = "" // the conversation already has it
+		return h.relaunch(t, true)
+	}
+	h.stopSessions([]string{id})
+	t.StartedAt, t.SessionID = time.Now(), ""
+	if h.agents.PicksSession(t.Agent) {
+		t.SessionID = agent.NewSession() // an id can only be used for one new conversation
+	}
+	if err := h.editTerminal(id, func(x *store.Terminal) { x.StartedAt, x.SessionID = t.StartedAt, t.SessionID }); err != nil {
+		return err
+	}
+	return h.relaunch(t, false)
+}
+
+func (h *Hub) CloseTerminal(id string) error {
+	if _, err := h.terminal(id); err != nil {
+		return err
+	}
+	ids := []string{id}
+	for _, t := range h.crewOf(id) {
+		ids = append(ids, t.ID)
+	}
+	h.stopSessions(ids)
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		d.Terminals = store.Remove(d.Terminals, func(t *store.Terminal) bool { return t.ID == id })
+		return nil
+	})
+}
+
+// ---- review ----
+
+func (h *Hub) AddNote(n store.Note) (store.Note, error) {
+	if _, _, err := h.workspace(n.WorkspaceID); err != nil {
+		return n, err
+	}
+	n.Body = strings.TrimSpace(n.Body)
+	if n.Body == "" || n.File == "" || n.Line < 1 || (n.Side != "new" && n.Side != "old") {
+		return n, errors.New("a note needs a file, a line and a text")
+	}
+	n.ID = store.NewID()
+	defer h.changed()
+	return n, h.store.Update(func(d *store.Data) error { d.Notes = append(d.Notes, &n); return nil })
+}
+
+func (h *Hub) RemoveNote(id string) error {
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		d.Notes = store.Remove(d.Notes, func(n *store.Note) bool { return n.ID == id })
+		return nil
+	})
+}
+
+// SendNotes hands all notes of a workspace to an agent and clears them.
+func (h *Hub) SendNotes(workspaceID, terminalID string) error {
+	t, err := h.terminal(terminalID)
+	if err != nil {
+		return err
+	}
+	if t.WorkspaceID != workspaceID {
+		return errors.New("that terminal belongs to another workspace")
+	}
+	var notes []store.Note
+	h.store.View(func(d *store.Data) {
+		for _, n := range d.Notes {
+			if n.WorkspaceID == workspaceID {
+				notes = append(notes, *n)
+			}
+		}
+	})
+	if len(notes) == 0 {
+		return errors.New("there are no notes to send")
+	}
+	s, err := h.session(terminalID)
+	if err != nil {
+		return err
+	}
+	if err := s.Send(formatNotes(notes)); err != nil {
+		return err
+	}
+	sent := map[string]bool{}
+	for _, n := range notes {
+		sent[n.ID] = true
+	}
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		d.Notes = store.Remove(d.Notes, func(n *store.Note) bool { return sent[n.ID] })
+		return nil
+	})
+}
+
+func formatNotes(notes []store.Note) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "I reviewed your changes. Please address each of the %d review note(s) below:\n", len(notes))
+	for i, n := range notes {
+		where := ""
+		if n.Side == "old" {
+			where = " (removed line, old numbering)"
+		}
+		fmt.Fprintf(&b, "\n%d. %s:%d%s\n", i+1, n.File, n.Line, where)
+		if code := strings.TrimSpace(n.Code); code != "" {
+			fmt.Fprintf(&b, "   > %s\n", shorten(code, 200))
+		}
+		b.WriteString("   " + strings.ReplaceAll(n.Body, "\n", "\n   ") + "\n")
+	}
+	return b.String()
+}
+
+func (h *Hub) Merge(id string) error {
+	w, repo, err := h.workspace(id)
+	if err != nil {
+		return err
+	}
+	if w.Main {
+		return errors.New("this is the main checkout")
+	}
+	dirty, err := gitx.Dirty(w.Path)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		return errors.New("commit the changes in this workspace first")
+	}
+	h.repoMu.Lock()
+	defer h.repoMu.Unlock()
+	if repo.Folder {
+		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
+			return err
+		}
+		if err := gitx.Update(w.Path, w.Base); err != nil {
+			return err
+		}
+	}
+	return gitx.Merge(h.gitDir(repo), w.Branch, w.Base)
+}
+
+// deliver applies the work of a team as one commit, without the many small
+// ones that lead and helpers passed around.
+func (h *Hub) deliver(w store.Workspace, repo store.Repo) error {
+	h.teamMu.Lock() // always before repoMu
+	defer h.teamMu.Unlock()
+	h.repoMu.Lock()
+	defer h.repoMu.Unlock()
+	if repo.Folder {
+		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
+			return err
+		}
+	}
+	return gitx.Deliver(h.gitDir(repo), w.Path, w.Base, w.Name)
+}
+
+func (h *Hub) commitAndMerge(w store.Workspace) error {
+	dirty, err := gitx.Dirty(w.Path)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		if err := gitx.Commit(w.Path, w.Name); err != nil {
+			return err
+		}
+	}
+	return h.Merge(w.ID)
+}
+
+// Accept commits whatever a workspace has and merges it into its base branch.
+func (h *Hub) Accept(id string) error {
+	w, repo, err := h.workspace(id)
+	if err != nil {
+		return err
+	}
+	if w.Main {
+		return errors.New("this is the main checkout")
+	}
+	if repo.Scratch {
+		return errors.New("this conversation has no folder, download its files instead")
+	}
+	if len(h.copies(id)) > 0 {
+		err = h.deliver(w, repo)
+	} else {
+		err = h.commitAndMerge(w)
+	}
+	if err != nil {
+		return err
+	}
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
+			w.Accepted = true
+		}
+		return nil
+	})
+}
+
+// ---- names ----
+
+var notSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slug(s string) string {
+	s = strings.Trim(notSlug.ReplaceAllString(strings.ToLower(s), "-"), "-")
+	if len(s) > 32 {
+		s = s[:32]
+		if i := strings.LastIndexByte(s, '-'); i > 12 {
+			s = s[:i]
+		}
+	}
+	return strings.Trim(s, "-")
+}
+
+func shorten(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func randomName() string {
+	a := []string{"amber", "brisk", "calm", "coral", "dusky", "early", "foggy", "gentle", "lunar", "misty", "polar", "quiet", "silver", "swift", "tidal"}
+	b := []string{"bay", "cove", "current", "delta", "fjord", "gull", "harbor", "isle", "kelp", "lagoon", "otter", "reef", "shoal", "tide", "wave"}
+	return a[rand.IntN(len(a))] + "-" + b[rand.IntN(len(b))]
+}

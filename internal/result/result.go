@@ -1,0 +1,536 @@
+// Package result finds what an agent finally answered. Every supported CLI
+// keeps a transcript of its conversation; reading that is exact, while the
+// terminal only shows a drawing of it.
+package result
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Turn is one request and the last thing the agent said about it.
+type Turn struct {
+	Ask    string    `json:"ask"`
+	Answer string    `json:"answer"`
+	Steps  []Step    `json:"steps,omitempty"` // what it did on the way
+	Model  string    `json:"model,omitempty"`
+	Start  time.Time `json:"start,omitzero"`
+	End    time.Time `json:"end,omitzero"` // of the last thing it did
+}
+
+// Step is one thing an agent did: "run", "edit", "read", "search", "web",
+// "tool", "team"
+// for the means Narwhal gives it, or "say" for a remark between two others.
+type Step struct {
+	Kind string    `json:"kind"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at,omitzero"`
+}
+
+type Query struct {
+	Agent   string
+	Dir     string          // where the agent runs
+	Session string          // conversation id, if known
+	Since   time.Time       // when the agent was started
+	Taken   map[string]bool // conversations that belong to other terminals
+	Ask     string          // if set, only a conversation that began with this
+}
+
+// Supported tells whether transcripts of this agent can be read.
+func Supported(agent string) bool {
+	switch agent {
+	case "claude", "codex", "antigravity", "gemini": // the last only for conversations from before
+		return true
+	}
+	return false
+}
+
+// Read returns the turns so far, and the conversation id.
+func Read(q Query) ([]Turn, string, error) {
+	switch q.Agent {
+	case "claude":
+		paths, err := filepath.Glob(filepath.Join(configDir("CLAUDE_CONFIG_DIR", ".claude"), "projects", "*", q.Session+".jsonl"))
+		if err != nil || len(paths) == 0 || q.Session == "" {
+			return nil, q.Session, err
+		}
+		turns, err := parseFile(paths[0], claude)
+		return turns, q.Session, err
+	case "antigravity":
+		turns, err := readAntigravity(q.Session)
+		return turns, q.Session, err
+	case "gemini":
+		dirs, _ := filepath.Glob(filepath.Join(geminiDir(), "tmp", "*"))
+		for _, dir := range dirs {
+			if root, err := os.ReadFile(filepath.Join(dir, ".project_root")); err == nil && realPath(strings.TrimSpace(string(root))) == realPath(q.Dir) {
+				return discover(q, filepath.Join(dir, "chats"), gemini, geminiStart)
+			}
+		}
+		return nil, q.Session, nil
+	case "codex":
+		return discover(q, filepath.Join(configDir("CODEX_HOME", ".codex"), "sessions"), codex, codexStart)
+	}
+	return nil, "", nil
+}
+
+func configDir(env, name string) string {
+	if dir := os.Getenv(env); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, name)
+}
+
+func geminiDir() string {
+	if dir := os.Getenv("GEMINI_CLI_HOME"); dir != "" {
+		return filepath.Join(dir, ".gemini")
+	}
+	return configDir("", ".gemini")
+}
+
+type lines func() ([]byte, error)
+
+type parser func(next lines) ([]Turn, error)
+
+func parseFile(path string, parse parser) ([]Turn, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return parseReader(f, parse)
+}
+
+func parseReader(r io.Reader, parse parser) ([]Turn, error) {
+	in := bufio.NewReaderSize(r, 1<<16)
+	// The last line may still be half written, so one without an end is left for next time.
+	return parse(func() ([]byte, error) { return in.ReadBytes('\n') })
+}
+
+// each calls f for every line it understands.
+func each[T any](next lines, f func(T)) error {
+	for {
+		line, err := next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var v T
+		if json.Unmarshal(line, &v) == nil {
+			f(v)
+		}
+	}
+}
+
+// text reads content that is either a string or a list of parts.
+func text(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var parts []struct{ Type, Text string }
+	json.Unmarshal(raw, &parts)
+	var out []string
+	for _, p := range parts {
+		if p.Text != "" && p.Type != "thinking" {
+			out = append(out, p.Text)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+type talk struct {
+	turns []Turn
+	now   time.Time // of the line that is being read
+}
+
+func (t *talk) ask(s string, at time.Time) {
+	if s = strings.TrimSpace(s); s != "" {
+		t.turns = append(t.turns, Turn{Ask: s, Start: at, End: at})
+	}
+}
+
+func (t *talk) last() *Turn {
+	if len(t.turns) == 0 {
+		t.turns = append(t.turns, Turn{})
+	}
+	return &t.turns[len(t.turns)-1]
+}
+
+// seen notes when and with which model the agent was active.
+func (t *talk) seen(at time.Time, model string) {
+	if len(t.turns) == 0 {
+		return
+	}
+	last := t.last()
+	if at.After(last.End) {
+		last.End = at
+	}
+	if model != "" && !strings.HasPrefix(model, "<") { // Claude Code calls its own messages <synthetic>
+		last.Model = model
+	}
+}
+
+func (t *talk) step(kind, text string) {
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > 200 {
+		text = string(r[:199]) + "…"
+	}
+	if text != "" && len(t.turns) > 0 {
+		last := t.last()
+		last.Steps = append(last.Steps, Step{kind, text, t.now})
+	}
+}
+
+// end is called when all is read. The answer itself is no step.
+func (t *talk) end() []Turn {
+	for i := range t.turns {
+		s := t.turns[i].Steps
+		if n := len(s) - 1; n >= 0 && s[n].Kind == "say" && t.turns[i].Answer != "" {
+			t.turns[i].Steps = s[:n]
+		}
+	}
+	return t.turns
+}
+
+// describe tells what a tool of any of the agents does with its arguments.
+func describe(name string, raw json.RawMessage) (kind, text string) {
+	var a map[string]any
+	json.Unmarshal(raw, &a)
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			if s, ok := a[k].(string); ok && s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	file := func() string {
+		return filepath.Base(filepath.ToSlash(strings.ReplaceAll(first("file_path", "path", "absolute_path", "notebook_path", "Path"), `\`, "/")))
+	}
+	switch name {
+	case "Bash", "PowerShell", "run_shell_command", "exec_command", "shell", "run_command":
+		if s := first("command", "cmd", "CommandLine"); s != "" {
+			if strings.HasPrefix(s, "narwhal ") {
+				kind = "team"
+			} else {
+				kind = "run"
+			}
+			return kind, s
+		}
+	case "Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "replace", "edit", "edit_file":
+		return "edit", file()
+	case "Read", "read_file", "view_image":
+		return "read", file()
+	case "Grep", "Glob", "grep_search", "search_file_content", "glob", "list_directory", "LS":
+		return "search", first("pattern", "query", "path", "dir_path")
+	case "WebFetch", "WebSearch", "web_fetch", "google_web_search", "search_web":
+		return "web", first("query", "url", "prompt")
+	}
+	kind = "tool"
+	if _, tool, ok := strings.Cut(name, "narwhal__"); ok {
+		name, kind = tool, "team"
+	}
+	detail := first("toolSummary", "Role", "description", "task", "message", "question", "helper", "prompt")
+	return kind, strings.TrimSpace(name + " " + detail)
+}
+
+func (t *talk) answer(s string, more bool) {
+	if s = strings.TrimSpace(s); s == "" {
+		return
+	}
+	last := t.last()
+	if n := len(last.Steps) - 1; more && n >= 0 && last.Steps[n].Kind == "say" {
+		s = last.Answer + "\n\n" + s
+		last.Steps = last.Steps[:n]
+	}
+	last.Answer = s
+	t.step("say", s)
+}
+
+// What the CLI itself adds to the conversation in the name of the user.
+var added = regexp.MustCompile(`^(<(command-|local-command-|bash-|task-notification|system-reminder)|\[Request interrupted)`)
+
+func claude(next lines) ([]Turn, error) {
+	var t talk
+	current := ""
+	err := each(next, func(l struct {
+		Type                                  string
+		IsMeta, IsSidechain, IsCompactSummary bool
+		Timestamp                             time.Time
+		Message                               struct {
+			ID, Model string
+			Content   json.RawMessage
+		}
+	}) {
+		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
+			return
+		}
+		t.now = l.Timestamp
+		s := text(l.Message.Content)
+		switch l.Type {
+		case "user": // tool results have no text
+			if !added.MatchString(s) {
+				t.ask(s, l.Timestamp)
+			}
+			t.seen(l.Timestamp, "")
+		case "assistant": // one message is spread over several lines
+			t.answer(s, l.Message.ID != "" && l.Message.ID == current)
+			if s != "" {
+				current = l.Message.ID
+			}
+			t.seen(l.Timestamp, l.Message.Model)
+			var parts []struct {
+				Type, Name string
+				Input      json.RawMessage
+			}
+			json.Unmarshal(l.Message.Content, &parts)
+			for _, p := range parts {
+				if p.Type == "tool_use" && p.Name != "ToolSearch" && p.Name != "TodoWrite" {
+					t.step(describe(p.Name, p.Input))
+				}
+			}
+		}
+	})
+	return t.end(), err
+}
+
+func gemini(next lines) ([]Turn, error) {
+	type message struct {
+		ID, Type, Model string
+		Timestamp       time.Time
+		Content         json.RawMessage
+		ToolCalls       []struct {
+			Name string
+			Args json.RawMessage
+		}
+	}
+	var list []message
+	err := each(next, func(l struct {
+		message
+		Rewind string                      `json:"$rewindTo"`
+		Patch  struct{ Updates []message } `json:"$patch"`
+	}) {
+		at := func(id string) int {
+			for i := range list {
+				if list[i].ID == id {
+					return i
+				}
+			}
+			return -1
+		}
+		if i := at(l.Rewind); l.Rewind != "" && i >= 0 {
+			list = list[:i]
+		}
+		for _, u := range l.Patch.Updates {
+			if i := at(u.ID); i >= 0 && u.Content != nil {
+				list[i].Content = u.Content
+			}
+		}
+		if l.ID == "" {
+			return
+		}
+		if i := at(l.ID); i >= 0 {
+			list[i] = l.message
+		} else {
+			list = append(list, l.message)
+		}
+	})
+	var t talk
+	for _, m := range list {
+		t.now = m.Timestamp
+		s := text(m.Content)
+		switch {
+		case m.Type == "user" && !strings.HasPrefix(s, "<session_context>"):
+			t.ask(s, m.Timestamp)
+		case m.Type == "gemini":
+			t.answer(s, false)
+			t.seen(m.Timestamp, m.Model)
+			for _, c := range m.ToolCalls {
+				t.step(describe(c.Name, c.Args))
+			}
+		}
+	}
+	return t.end(), err
+}
+
+type codexLine struct {
+	Type      string
+	Timestamp time.Time
+	Payload   struct {
+		Type         string
+		ID, Cwd      string
+		Timestamp    time.Time
+		ThreadSource string `json:"thread_source"`
+		LastMessage  string `json:"last_agent_message"`
+		Message      json.RawMessage
+		Settings     struct{ Model string } `json:"thread_settings"`
+		Item         struct {
+			Type                string
+			Content             json.RawMessage
+			Command             []string
+			Server, Tool, Query string
+			Arguments, Changes  json.RawMessage
+		}
+	}
+}
+
+func codex(next lines) ([]Turn, error) {
+	var t talk
+	model := ""
+	err := each(next, func(l codexLine) {
+		p := l.Payload
+		if l.Type != "event_msg" {
+			return
+		}
+		t.now = l.Timestamp
+		switch p.Type {
+		case "user_message": // how older versions wrote it
+			t.ask(text(p.Message), l.Timestamp)
+		case "thread_settings_applied":
+			model = p.Settings.Model
+		case "task_complete": // repeats the last message
+			if last := t.last(); strings.TrimSpace(p.LastMessage) != last.Answer {
+				t.answer(p.LastMessage, false)
+			}
+		case "item_completed":
+			switch it := p.Item; it.Type {
+			case "UserMessage":
+				t.ask(text(it.Content), l.Timestamp)
+			case "AgentMessage":
+				t.answer(text(it.Content), false)
+			case "CommandExecution":
+				if n := len(it.Command); n > 0 {
+					t.step("run", it.Command[n-1])
+				}
+			case "FileChange":
+				t.step("edit", strings.Join(changed(it.Changes), ", "))
+			case "McpToolCall":
+				t.step(describe(it.Server+"__"+it.Tool, it.Arguments))
+			case "WebSearch":
+				t.step("web", it.Query)
+			}
+		}
+		t.seen(l.Timestamp, model)
+	})
+	return t.end(), err
+}
+
+// changed names the files of a Codex edit, which come as an object by path or
+// as a list.
+func changed(raw json.RawMessage) (names []string) {
+	var byPath map[string]json.RawMessage
+	if json.Unmarshal(raw, &byPath) == nil {
+		for p := range byPath {
+			names = append(names, filepath.Base(p))
+		}
+		sort.Strings(names)
+		return
+	}
+	var list []struct{ Path string }
+	json.Unmarshal(raw, &list)
+	for _, c := range list {
+		names = append(names, filepath.Base(c.Path))
+	}
+	return
+}
+
+// start is what the first line of a transcript tells about a conversation.
+type start struct {
+	id   string
+	at   time.Time
+	mine bool // the user's own conversation in this folder, not one of a subagent
+}
+
+func codexStart(q Query, line []byte) start {
+	var l codexLine
+	json.Unmarshal(line, &l)
+	p := l.Payload
+	return start{p.ID, p.Timestamp, l.Type == "session_meta" && (p.ThreadSource == "" || p.ThreadSource == "user") && realPath(p.Cwd) == realPath(q.Dir)}
+}
+
+func geminiStart(_ Query, line []byte) start {
+	var l struct {
+		SessionID, Kind string
+		StartTime       time.Time
+	}
+	json.Unmarshal(line, &l)
+	return start{l.SessionID, l.StartTime, l.SessionID != "" && (l.Kind == "" || l.Kind == "main")}
+}
+
+// discover finds the conversation of an agent that picks the id itself: the
+// first one with an answer that began in this folder after the terminal did.
+// Until there is an answer the id stays open, because agents may start another
+// conversation, for example after a sign-in.
+func discover(q Query, dir string, parse parser, begin func(Query, []byte) start) ([]Turn, string, error) {
+	type found struct {
+		start
+		path string
+	}
+	var all []found
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+			return nil // a folder that vanished or does not exist yet is not a failure
+		}
+		if info, err := d.Info(); err != nil || info.ModTime().Before(q.Since.Add(-time.Second)) {
+			return nil // file times are coarser than the clock
+		}
+		var s start
+		parseFile(path, func(next lines) ([]Turn, error) {
+			first, err := next()
+			if err == nil {
+				s = begin(q, first)
+			}
+			return nil, err
+		})
+		if q.Session != "" && s.id == q.Session || q.Session == "" && s.mine && !q.Taken[s.id] && !s.at.Before(q.Since) {
+			all = append(all, found{s, path})
+		}
+		return nil
+	})
+	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	var last []Turn
+	for _, f := range all {
+		turns, err := parseFile(f.path, parse)
+		if err != nil {
+			return nil, q.Session, err
+		}
+		if q.Session == "" && q.Ask != "" && (len(turns) == 0 || !same(turns[0].Ask, q.Ask)) {
+			continue
+		}
+		if q.Session == "" && slices.ContainsFunc(turns, func(t Turn) bool { return t.Answer != "" }) {
+			return turns, f.id, nil
+		}
+		last = turns
+	}
+	return last, q.Session, nil
+}
+
+// same ignores differences in white space, which terminals may change.
+func same(a, b string) bool { return slices.Equal(strings.Fields(a), strings.Fields(b)) }
+
+func realPath(p string) string {
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" { // other spellings of the same path
+		p = strings.TrimPrefix(p, `\\?\`)
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}

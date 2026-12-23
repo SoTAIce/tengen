@@ -1,0 +1,103 @@
+package agent
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"narwhal/internal/result"
+	"narwhal/internal/store"
+)
+
+// In a team one agent leads: it splits the task among helpers, each with its
+// own copy of the files, and puts the result together.
+const (
+	Lead   = "lead"
+	Helper = "helper"
+)
+
+// CheckMember fails when an agent cannot be part of a team.
+func (r *Registry) CheckMember(m store.Member) error {
+	if err := r.Check(m.Agent); err != nil {
+		return err
+	}
+	if d := r.defs[m.Agent]; !d.canDelegate || !result.Supported(m.Agent) {
+		return fmt.Errorf("%s cannot work in a team", m.Agent)
+	}
+	return r.CheckModel(m.Agent, m.Model)
+}
+
+var modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+
+// CheckModel accepts an empty name, which means the agent's default.
+func (r *Registry) CheckModel(id, model string) error {
+	if model == "" {
+		return nil
+	}
+	if len(r.defs[id].ModelArgs) == 0 {
+		return fmt.Errorf("%s cannot be told which model to use", id)
+	}
+	if !modelName.MatchString(model) {
+		return fmt.Errorf("%q is not a model name", model)
+	}
+	return nil
+}
+
+// Every note begins with one of these, by which WithoutNote finds it.
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH}
+
+const (
+	leadHeadEN   = "You lead a team for this task."
+	leadHeadZH   = "你是这个任务的负责人，带领一个团队。"
+	helperHeadEN = "You are a helper in a team."
+	helperHeadZH = "你是团队里的帮手。"
+)
+
+func roleNote(o Start) string {
+	zh := strings.IndexFunc(o.Prompt, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0
+	pick := func(en, chinese string) string {
+		if zh {
+			return chinese
+		}
+		return en
+	}
+	shell := o.Agent == "antigravity" // see Connect
+	lead := len(o.Team) > 0
+	var b strings.Builder
+	if o.Role == Helper {
+		how := pick("ask the lead with the tool ask_lead of the narwhal MCP server", "用 narwhal 这个 MCP 服务的 ask_lead 工具问负责人")
+		if shell {
+			how = pick("ask the lead with the shell command: narwhal team ask 'your question'", "用命令 narwhal team ask '问题' 问负责人")
+		}
+		b.WriteString("\n\n" + pick(helperHeadEN+" You work in your own copy of the files. When you need a decision, "+how+". It waits for the answer. End with a final answer that says what you did and found.",
+			helperHeadZH+"你在自己的副本里工作。需要别人决定时，"+how+"，它会等到答复。最后请说明你做了什么、发现了什么。"))
+		if !lead {
+			return b.String()
+		}
+		b.WriteString("\n\n" + pick("Do your part yourself if you can. Only if it is large and splits into independent pieces, you may start helpers of your own: ", "能自己做就自己做。只有当你这部分很大、又能拆成互不相关的几块时，才可以启动你自己的帮手："))
+	} else {
+		b.WriteString("\n\n" + pick(leadHeadEN+" Helpers you can start: ", leadHeadZH+"你可以启动的帮手："))
+	}
+	var team []string
+	for _, m := range o.Team {
+		s := m.Agent
+		if m.Model != "" {
+			s += " (" + m.Model + ")"
+		}
+		team = append(team, s)
+	}
+	b.WriteString(strings.Join(team, ", ") + pick(". ", "。"))
+	if shell {
+		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task', narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>. ",
+			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>。"))
+	} else {
+		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
+	}
+	if o.PlanFirst {
+		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
+	}
+	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), take over the files you want (merge), check the work yourself, and give one final answer.",
+		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；用 merge 取回需要的文件；最后亲自核对，给出一个最终答复。"))
+	return b.String()
+}

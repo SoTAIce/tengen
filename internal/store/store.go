@@ -1,0 +1,202 @@
+// Package store keeps the daemon's records in one JSON file.
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"narwhal/internal/sys"
+)
+
+type Repo struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	BaseBranch string `json:"baseBranch"`
+	Folder     bool   `json:"folder"`            // a plain folder, see gitx.InitFolder
+	Scratch    bool   `json:"scratch,omitempty"` // for conversations without a folder
+	Setup      string `json:"setup"`             // shell script run in every new worktree
+}
+
+// Member is an agent of a team, and the model it should use if not its default.
+type Member struct {
+	Agent string `json:"agent"`
+	Model string `json:"model"`
+}
+
+// Event is something that happened between a lead and one of its helpers.
+type Event struct {
+	At     time.Time `json:"at"`
+	Kind   string    `json:"kind"` // start, ask, reply, more, done, failed, merge
+	Helper string    `json:"helper"`
+	Text   string    `json:"text"`
+}
+
+// Message is one that waits until an agent has finished.
+type Message struct {
+	Text  string `json:"text"`
+	Agent string `json:"agent"`
+	Model string `json:"model"`
+	// Plan switches between planning only and working; nil leaves that as it is.
+	Plan  *bool  `json:"plan,omitempty"`
+	Error string `json:"error,omitempty"` // why it could not be sent
+}
+
+type Workspace struct {
+	ID        string    `json:"id"`
+	RepoID    string    `json:"repoId"`
+	TaskID    string    `json:"taskId"` // shared by the workspaces of one task
+	Name      string    `json:"name"`
+	Branch    string    `json:"branch"` // empty for the main checkout
+	Path      string    `json:"path"`
+	Base      string    `json:"base"`
+	Main      bool      `json:"main"`
+	Parent    string    `json:"parent,omitempty"` // for the copy of a helper, the workspace of its lead
+	From      string    `json:"from,omitempty"`   // the commit a helper got its current task on
+	Merged    string    `json:"merged,omitempty"` // last commit of a helper that its lead has taken
+	Accepted  bool      `json:"accepted"`         // its changes were merged at least once
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Terminal struct {
+	ID          string    `json:"id"`
+	WorkspaceID string    `json:"workspaceId"`
+	Agent       string    `json:"agent"`
+	Prompt      string    `json:"prompt"`
+	Subagents   bool      `json:"subagents"`        // the task may be split among subagents
+	Delegate    bool      `json:"delegate"`         // parts may go to agents of other models
+	Parent      string    `json:"parent,omitempty"` // the terminal whose agent delegated this
+	Name        string    `json:"name,omitempty"`   // what a helper is there for
+	Model       string    `json:"model,omitempty"`
+	Account     string    `json:"account,omitempty"` // the sign-in it was started with, empty for the user's own
+	Team        []Member  `json:"team,omitempty"`    // whom a lead may start as helpers
+	Levels      int       `json:"levels,omitempty"`  // how deep helpers may nest below it, 1 if not set
+	PlanFirst   bool      `json:"planFirst,omitempty"`
+	Planning    bool      `json:"planning,omitempty"` // it may look, but not change anything yet
+	Planned     bool      `json:"planned,omitempty"`  // it has planned in this conversation before
+	Briefed     bool      `json:"briefed,omitempty"`  // it was told that it may use other models
+	Plan        string    `json:"plan,omitempty"`
+	PlanState   string    `json:"planState,omitempty"` // "pending", "approved" or "changes"
+	PlanNote    string    `json:"planNote,omitempty"`  // what the user said about it
+	Log         []Event   `json:"log,omitempty"`       // what happened between it and its helpers
+	Queued      *Message  `json:"queued,omitempty"`
+	SessionID   string    `json:"sessionId"`
+	CreatedAt   time.Time `json:"createdAt"`
+	StartedAt   time.Time `json:"startedAt"` // when its current conversation began
+}
+
+// Note is a review comment on one line of a diff.
+type Note struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceId"`
+	File        string `json:"file"`
+	Side        string `json:"side"` // "new" or "old"
+	Line        int    `json:"line"`
+	Code        string `json:"code"`
+	Body        string `json:"body"`
+}
+
+type Data struct {
+	Repos      []*Repo      `json:"repos"`
+	Workspaces []*Workspace `json:"workspaces"`
+	Terminals  []*Terminal  `json:"terminals"`
+	Notes      []*Note      `json:"notes"`
+}
+
+type Store struct {
+	mu   sync.Mutex
+	path string
+	data Data
+}
+
+func Open(home string) (*Store, error) {
+	s := &Store{path: filepath.Join(home, "state.json")}
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s, json.Unmarshal(raw, &s.data)
+}
+
+// View runs f with read access. f must not keep pointers to records.
+func (s *Store) View(f func(*Data)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f(&s.data)
+}
+
+// Update runs f and saves the result. If f or the save fails, nothing changes.
+func (s *Store) Update(f func(*Data) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before, err := json.Marshal(s.data)
+	if err != nil {
+		return err
+	}
+	if err = f(&s.data); err == nil {
+		err = s.save()
+	}
+	if err != nil {
+		s.data = Data{}
+		if e := json.Unmarshal(before, &s.data); e != nil {
+			return errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+func (s *Store) save() error {
+	raw, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(s.path, raw)
+}
+
+// WriteFile replaces a private file in one step, so a crash cannot leave half of it.
+func WriteFile(path string, raw []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // created with mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(raw)
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	return sys.Retry(func() error { return os.Rename(tmp.Name(), path) })
+}
+
+func NewID() string {
+	b := make([]byte, 4)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func Find[T any](list []*T, ok func(*T) bool) *T {
+	for _, x := range list {
+		if ok(x) {
+			return x
+		}
+	}
+	return nil
+}
+
+func Remove[T any](list []*T, drop func(*T) bool) []*T {
+	var out []*T
+	for _, x := range list {
+		if !drop(x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}

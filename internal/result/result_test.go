@@ -1,0 +1,207 @@
+package result
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func write(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func turn(ask, answer string) Turn { return Turn{Ask: ask, Answer: answer} }
+
+// check compares what was asked and answered.
+func check(t *testing.T, q Query, session string, want ...Turn) {
+	t.Helper()
+	got, id, err := Read(q)
+	for i := range got {
+		got[i] = turn(got[i].Ask, got[i].Answer)
+	}
+	if err != nil || id != session || !(len(got) == 0 && len(want) == 0) && !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v %q %v\nwant %+v %q", got, id, err, want, session)
+	}
+}
+
+// The lines below are shortened from files written by the real CLIs.
+
+func TestClaude(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	check(t, Query{Agent: "claude", Session: "S1"}, "S1")
+	write(t, dir+"/projects/-x/S1.jsonl",
+		`{"type":"mode"}`,
+		`{"type":"user","message":{"role":"user","content":"fix <b> tags"}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"hm"}]}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Looking."}]}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash"}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"id":"m9","content":[{"type":"text","text":"subagent"}]}}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Done."}]}}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Two files."}]}}`,
+		`{"type":"user","message":{"content":"<command-name>/model</command-name>"}}`,
+		`{"type":"user","isMeta":true,"message":{"content":"caveat"}}`,
+		`{"type":"user","message":{"content":[{"type":"text","text":"<b> again"}]}}`,
+		`{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"half writ`)
+	check(t, Query{Agent: "claude", Session: "S1"}, "S1", turn("fix <b> tags", "Done.\n\nTwo files."), turn("<b> again", ""))
+}
+
+func TestGemini(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("GEMINI_CLI_HOME", home)
+	start := time.Date(2026, 12, 23, 7, 21, 0, 0, time.UTC)
+	chat := func(folder, id, second string, lines ...string) {
+		write(t, home+"/.gemini/tmp/"+folder+"/chats/session-"+id+".jsonl",
+			append([]string{`{"sessionId":"` + id + `","startTime":"2026-12-23T07:21:` + second + `.000Z","kind":"main"}`}, append(lines, "")...)...)
+	}
+	write(t, home+"/.gemini/tmp/proj/.project_root", dir)
+	write(t, home+"/.gemini/tmp/other/.project_root", home)
+	const asked = `{"id":"b","type":"user","content":[{"text":"add a limit"}]}`
+	chat("other", "elsewhere", "02", asked, `{"id":"d","type":"gemini","content":"elsewhere"}`)
+	// Before the sign-in Gemini fails, then restarts with a new conversation.
+	chat("proj", "early", "03", asked)
+	q := Query{Agent: "gemini", Dir: dir, Since: start}
+	check(t, q, "", turn("add a limit", ""))
+	chat("proj", "real", "09",
+		`{"id":"a","type":"user","content":[{"text":"<session_context>\nsetup"}]}`, asked,
+		`{"$set":{"lastUpdated":"x"}}`,
+		`{"id":"c","type":"gemini","content":"Wor","toolCalls":[]}`,
+		`{"id":"d","type":"gemini","content":"Done"}`,
+		`{"$patch":{"updates":[{"id":"d","content":[{"text":"Done, 5 per minute."}]}]}}`,
+		`{"id":"e","type":"user","content":[{"text":"wrong"}]}`,
+		`{"$rewindTo":"e"}`,
+		`{"id":"f","type":"user","content":[{"text":"make it 10"}]}`)
+	want := []Turn{turn("add a limit", "Done, 5 per minute."), turn("make it 10", "")}
+	check(t, q, "real", want...)
+	check(t, Query{Agent: "gemini", Dir: dir, Session: "real"}, "real", want...)
+}
+
+func TestCodexFindsItsConversation(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	start := time.Date(2026, 12, 23, 7, 20, 0, 0, time.UTC)
+	session := func(id, cwd string, at time.Time, extra, answer string) {
+		write(t, home+"/sessions/2026/12/23/rollout-"+id+".jsonl",
+			`{"type":"session_meta","payload":{"id":"`+id+`","cwd":"`+cwd+`","timestamp":"`+at.Format(time.RFC3339Nano)+`"`+extra+`}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>"}]}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"task"}]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"on it"}]}}}`,
+			`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"`+answer+`"}}`, "")
+	}
+	session("old", dir, start.Add(-time.Hour), "", "old")
+	session("sub", dir, start.Add(time.Second), `,"thread_source":"subagent"`, "sub")
+	session("elsewhere", home, start.Add(time.Second), "", "elsewhere")
+	session("second", dir, start.Add(9*time.Second), "", "second")
+	session("first", dir, start.Add(2*time.Second), `,"thread_source":"user"`, "first")
+	q := Query{Agent: "codex", Dir: dir, Since: start}
+	check(t, q, "first", turn("task", "first"))
+	q.Taken = map[string]bool{"first": true}
+	check(t, q, "second", turn("task", "second"))
+	check(t, Query{Agent: "codex", Dir: dir, Session: "old"}, "old", turn("task", "old"))
+	check(t, Query{Agent: "codex", Dir: dir, Since: start.Add(time.Hour)}, "")
+}
+
+func TestSteps(t *testing.T) {
+	dir := t.TempDir()
+	for _, env := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"} {
+		t.Setenv(env, dir)
+	}
+	at := time.Date(2026, 12, 23, 7, 0, 0, 0, time.UTC)
+	write(t, dir+"/projects/p/s.jsonl",
+		`{"type":"user","timestamp":"2026-12-23T07:00:01Z","message":{"content":"go"}}`,
+		`{"type":"assistant","timestamp":"2026-12-23T07:00:02Z","message":{"id":"1","model":"claude-opus-5-6","content":[{"type":"text","text":"Let me look."}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-23T07:00:03Z","message":{"id":"1","model":"claude-opus-5-6","content":[{"type":"tool_use","name":"Read","input":{"file_path":"C:\\a\\b.txt"}}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-23T07:00:04Z","message":{"id":"2","model":"claude-opus-5-6","content":[{"type":"tool_use","name":"Bash","input":{"command":"go   test"}}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-23T07:00:09Z","message":{"id":"3","model":"claude-opus-5-6","content":[{"type":"text","text":"Done."}]}}`, "")
+	write(t, dir+"/sessions/x.jsonl",
+		`{"type":"session_meta","timestamp":"2026-12-23T07:00:01Z","payload":{"id":"s","cwd":"`+dir+`","timestamp":"2026-12-23T07:00:01Z"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:01Z","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6"}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:01Z","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"go"}]}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:02Z","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"Let me look."}]}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:03Z","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{"/x/b.txt":{}}}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:04Z","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["/bin/bash","-lc","go test"]}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:08Z","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"Done."}]}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-23T07:00:09Z","payload":{"type":"task_complete","last_agent_message":"Done."}}`, "")
+	write(t, dir+"/.gemini/tmp/p/.project_root", dir)
+	write(t, dir+"/.gemini/tmp/p/chats/session-s.jsonl",
+		`{"sessionId":"s","startTime":"2026-12-23T07:00:01Z","kind":"main"}`,
+		`{"id":"a","type":"user","timestamp":"2026-12-23T07:00:01Z","content":[{"text":"go"}]}`,
+		`{"id":"b","type":"gemini","timestamp":"2026-12-23T07:00:03Z","model":"gemini-3","content":"Let me look.","toolCalls":[{"name":"write_file","args":{"file_path":"b.txt"}},{"name":"run_shell_command","args":{"command":"go test"}}]}`,
+		`{"id":"c","type":"gemini","timestamp":"2026-12-23T07:00:09Z","model":"gemini-3","content":"Done."}`, "")
+	for agent, want := range map[string]Turn{
+		"claude": {Model: "claude-opus-5-6", Steps: []Step{{Kind: "say", Text: "Let me look."}, {Kind: "read", Text: "b.txt"}, {Kind: "run", Text: "go test"}}},
+		"codex":  {Model: "gpt-6", Steps: []Step{{Kind: "say", Text: "Let me look."}, {Kind: "edit", Text: "b.txt"}, {Kind: "run", Text: "go test"}}},
+		"gemini": {Model: "gemini-3", Steps: []Step{{Kind: "say", Text: "Let me look."}, {Kind: "edit", Text: "b.txt"}, {Kind: "run", Text: "go test"}}},
+	} {
+		want.Ask, want.Answer, want.Start, want.End = "go", "Done.", at.Add(time.Second), at.Add(9*time.Second)
+		got, _, err := Read(Query{Agent: agent, Dir: dir, Session: "s"})
+		timeless(t, got)
+		if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+			t.Errorf("%s: %+v %v\nwant %+v", agent, got, err, want)
+		}
+	}
+}
+
+func TestAntigravity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_CLI_HOME", home)
+	const id = "9620c2d1-595e-4f2c-809b-6e9bcfb6bb1b"
+	logs := home + "/.gemini/antigravity-cli/brain/" + id + "/.system_generated/logs/"
+	first := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-23T07:00:01Z","content":"<USER_REQUEST>\ngo\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T07:00:02Z","model":"gemini-4-neon-high","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test\"","WaitMsBeforeAsync":"500"}},{"name":"write_file","args":{"Path":"\"C:\\\\a\\\\b.txt\""}},{"name":"update_steps","args":{}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","created_at":"2026-12-23T07:00:03Z","content":"output"}`,
+	}
+	second := []string{
+		`{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-12-23T07:00:03Z","content":"not the user"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T07:00:09Z","model":"gemini-4-neon-high","content":"Done."}`, "",
+	}
+	at := time.Date(2026, 12, 23, 7, 0, 0, 0, time.UTC)
+	want := []Turn{{Ask: "go", Answer: "Done.", Model: "gemini-4-neon-high", Steps: []Step{{Kind: "run", Text: "go test"}, {Kind: "edit", Text: "b.txt"}}, Start: at.Add(time.Second), End: at.Add(9 * time.Second)}}
+	read := func(what string) {
+		t.Helper()
+		got, session, err := Read(Query{Agent: "antigravity", Session: id})
+		timeless(t, got)
+		if err != nil || session != id || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v %v", what, got, err)
+		}
+	}
+	write(t, logs+"chunks/transcript_full/chunk_2.jsonl", append([]string{first[2]}, second[:2]...)...)
+	write(t, logs+"chunks/transcript_full/chunk_10.jsonl", "")
+	write(t, logs+"chunks/transcript_full/chunk_1.jsonl", first[0], first[1], "")
+	f, _ := os.OpenFile(logs+"chunks/transcript_full/chunk_2.jsonl", os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("\n")
+	f.Close()
+	read("in parts")
+	write(t, logs+"transcript.jsonl", first[0], "")
+	write(t, logs+"transcript_full.jsonl", append(first, second...)...)
+	read("whole")
+	for _, bad := range []string{"", "../../x", "none-0000"} {
+		if got, _, err := Read(Query{Agent: "antigravity", Session: bad}); err != nil || len(got) != 0 {
+			t.Errorf("%q: %v %v", bad, got, err)
+		}
+	}
+}
+
+// timeless checks that steps have times within their turn, and removes them.
+func timeless(t *testing.T, turns []Turn) {
+	t.Helper()
+	for _, turn := range turns {
+		for i := range turn.Steps {
+			if at := turn.Steps[i].At; at.Before(turn.Start) || at.After(turn.End) {
+				t.Errorf("%v is outside of %v to %v", at, turn.Start, turn.End)
+			}
+			turn.Steps[i].At = time.Time{}
+		}
+	}
+}

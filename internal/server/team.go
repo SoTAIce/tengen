@@ -1,0 +1,667 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"narwhal/internal/agent"
+	"narwhal/internal/gitx"
+	"narwhal/internal/status"
+	"narwhal/internal/store"
+)
+
+const (
+	maxActive  = 4  // helpers of one lead at work at the same time
+	maxWorking = 8  // the same for a whole task, with the helpers of helpers
+	maxHelpers = 16 // copies of the files one task may cause
+	maxLevels  = 4  // how deep helpers may nest
+)
+
+// wakeAfter is how long a lead may rest while there is news for it.
+var wakeAfter = 4 * time.Second
+
+const wakeText = "[Narwhal] There is news from your helpers. Call wait to read it, then continue."
+
+// crew holds what is going on between leads and helpers right now. Keys are
+// terminal ids.
+type crew struct {
+	mu      sync.Mutex
+	news    map[string][]string // for a lead, not read yet
+	reading map[string]int      // calls of a lead that wait for news
+	waking  map[string]bool
+	active  map[string]bool // helpers that owe their lead an answer
+	asks    map[string]*question
+}
+
+type question struct {
+	text   string
+	answer chan string
+}
+
+func newCrew() *crew {
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}}
+}
+
+func (c *crew) question(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if q := c.asks[id]; q != nil {
+		return q.text
+	}
+	return ""
+}
+
+// note keeps what happens in a team, for the user to follow.
+func (h *Hub) note(lead, helper, kind, text string) {
+	h.mu.Lock()
+	closing := h.closing
+	h.mu.Unlock()
+	if closing {
+		return // helpers that end now were stopped by us, not by a failure
+	}
+	h.editTerminal(lead, func(t *store.Terminal) {
+		t.Log = append(t.Log, store.Event{At: time.Now(), Kind: kind, Helper: helper, Text: shorten(strings.Join(strings.Fields(text), " "), 400)})
+		if n := len(t.Log) - 300; n > 0 {
+			t.Log = t.Log[n:]
+		}
+	})
+	h.changed()
+}
+
+func isLead(t store.Terminal) bool { return len(t.Team) > 0 }
+
+// role is what part t plays in a team, if any.
+func (h *Hub) role(t store.Terminal) string {
+	if p, err := h.terminal(t.Parent); err == nil && isLead(p) {
+		return agent.Helper // who may lead helpers of its own as well
+	}
+	if isLead(t) {
+		return agent.Lead
+	}
+	return ""
+}
+
+// crewOf lists all helpers below a terminal, at any depth.
+func (h *Hub) crewOf(id string) (out []store.Terminal) {
+	for _, t := range h.helpers(id) {
+		out = append(append(out, t), h.crewOf(t.ID)...)
+	}
+	return
+}
+
+// top returns the lead that the user talks to.
+func (h *Hub) top(t store.Terminal) store.Terminal {
+	for t.Parent != "" {
+		p, err := h.terminal(t.Parent)
+		if err != nil {
+			break
+		}
+		t = p
+	}
+	return t
+}
+
+// leading is true while a helper has to go on because of its own helpers.
+func (h *Hub) leading(id string) bool {
+	all := h.helpers(id)
+	h.crew.mu.Lock()
+	defer h.crew.mu.Unlock()
+	if len(h.crew.news[id]) > 0 {
+		return true
+	}
+	for _, t := range all {
+		if h.crew.active[t.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+// until calls ready after every change until it says so or ctx ends.
+func (h *Hub) until(ctx context.Context, ready func() bool) error {
+	changes, unsubscribe := h.subscribe()
+	defer unsubscribe()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for !ready() {
+		select {
+		case <-changes:
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// ---- plan ----
+
+func (h *Hub) proposePlan(ctx context.Context, lead store.Terminal, plan string) (string, error) {
+	if plan == "" {
+		return "", errors.New("the plan is empty")
+	}
+	if err := h.editTerminal(lead.ID, func(t *store.Terminal) { t.Plan, t.PlanState, t.PlanNote = plan, "pending", "" }); err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	h.unread[lead.ID] = true
+	h.mu.Unlock()
+	h.changed()
+	var now store.Terminal
+	var gone error
+	err := h.until(ctx, func() bool {
+		now, gone = h.terminal(lead.ID)
+		return gone != nil || now.PlanState != "pending" || now.Plan != plan
+	})
+	if err != nil {
+		h.editTerminal(lead.ID, func(t *store.Terminal) {
+			if t.PlanState == "pending" && t.Plan == plan {
+				t.PlanState = ""
+			}
+		})
+		h.changed()
+		return "", err
+	}
+	switch {
+	case gone != nil:
+		return "", gone
+	case now.PlanState == "approved" && now.PlanNote != "":
+		return "The user approved the plan and adds: " + now.PlanNote, nil
+	case now.PlanState == "approved":
+		return "The user approved the plan. Start now.", nil
+	case now.PlanState == "changes":
+		return "The user wants changes: " + now.PlanNote + "\nAdjust the plan and submit it again.", nil
+	}
+	return "", errors.New("another plan replaced this one")
+}
+
+// DecidePlan is the user's answer to a plan.
+func (h *Hub) DecidePlan(id string, approve bool, note string) error {
+	note = strings.TrimSpace(note)
+	if !approve && note == "" {
+		return errors.New("say what should change")
+	}
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		t := store.Find(d.Terminals, func(t *store.Terminal) bool { return t.ID == id })
+		if t == nil {
+			return errNotFound
+		}
+		if t.PlanState != "pending" {
+			return errors.New("there is no plan to decide on")
+		}
+		t.PlanState, t.PlanNote = "changes", note
+		if approve {
+			t.PlanState = "approved"
+		}
+		return nil
+	})
+}
+
+// ---- helpers ----
+
+func (h *Hub) helpers(lead string) (out []store.Terminal) {
+	h.store.View(func(d *store.Data) {
+		for _, t := range d.Terminals {
+			if t.Parent == lead {
+				out = append(out, *t)
+			}
+		}
+	})
+	return
+}
+
+func (h *Hub) helper(lead, id string) (store.Terminal, error) {
+	var names []string
+	for _, t := range h.helpers(lead) {
+		if t.ID == id {
+			return t, nil
+		}
+		names = append(names, label(t))
+	}
+	return store.Terminal{}, fmt.Errorf("no helper %q, you have: %s", id, strings.Join(names, "; "))
+}
+
+func label(t store.Terminal) string { return t.ID + " (" + t.Agent + ", " + t.Name + ")" }
+
+func (h *Hub) isActive(id string) bool {
+	h.crew.mu.Lock()
+	defer h.crew.mu.Unlock()
+	return h.crew.active[id]
+}
+
+// claim marks a helper as busy. startMu of the crew is its lock, so two calls
+// cannot both pass the limit.
+func (h *Hub) claim(lead store.Terminal, id string) error {
+	all, everyone := h.helpers(lead.ID), h.crewOf(h.top(lead).ID)
+	h.crew.mu.Lock()
+	defer h.crew.mu.Unlock()
+	busy := 0
+	for _, t := range all {
+		if h.crew.active[t.ID] {
+			busy++
+		}
+	}
+	if h.crew.active[id] {
+		return errors.New("this helper is still working, wait for it first")
+	}
+	if busy >= maxActive {
+		return fmt.Errorf("%d helpers are at work, wait for one of them first", busy)
+	}
+	busy = 0
+	for _, t := range everyone {
+		if h.crew.active[t.ID] {
+			busy++
+		}
+	}
+	if busy >= maxWorking {
+		return fmt.Errorf("%d helpers are at work on this task, do this part yourself or try again later", busy)
+	}
+	h.crew.active[id] = true
+	return nil
+}
+
+func (h *Hub) release(id string) {
+	h.crew.mu.Lock()
+	delete(h.crew.active, id)
+	delete(h.crew.asks, id)
+	h.crew.mu.Unlock()
+}
+
+func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
+	if lead.PlanFirst && lead.PlanState != "approved" {
+		return "", errors.New("submit a plan first and wait until the user approves it")
+	}
+	member := store.Member{}
+	var names []string
+	for _, m := range lead.Team {
+		if m.Agent == a.Agent && member.Agent == "" {
+			member = m
+		}
+		names = append(names, m.Agent)
+	}
+	if member.Agent == "" {
+		return "", fmt.Errorf("%q is not in your team, choose one of: %s", a.Agent, strings.Join(names, ", "))
+	}
+	if a.Model != "" {
+		member.Model = a.Model
+	}
+	if err := h.agents.CheckMember(member); err != nil {
+		return "", err
+	}
+	if a.Task == "" {
+		return "", errors.New("describe the task")
+	}
+	if a.Name == "" {
+		first, _, _ := strings.Cut(a.Task, "\n")
+		a.Name = first
+	}
+	a.Name = shorten(a.Name, 40)
+	h.teamMu.Lock() // the copies of the lead and its helpers change one at a time
+	defer h.teamMu.Unlock()
+	if len(h.crewOf(h.top(lead).ID)) >= maxHelpers {
+		return "", fmt.Errorf("this task has had %d helpers already, give further work to one of yours with message or do it yourself", maxHelpers)
+	}
+	id := store.NewID()
+	if err := h.claim(lead, id); err != nil {
+		return "", err
+	}
+	t, err := h.openHelper(lead, id, member, a)
+	if err != nil {
+		h.release(id)
+		return "", err
+	}
+	h.note(lead.ID, t.ID, "start", a.Task)
+	go h.watch(lead.ID, t, 0)
+	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first.", nil
+}
+
+func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolArgs) (store.Terminal, error) {
+	w, repo, err := h.workspace(lead.WorkspaceID)
+	if err != nil {
+		return store.Terminal{}, err
+	}
+	if err := gitx.Save(w.Path); err != nil {
+		return store.Terminal{}, err
+	}
+	seed := filepath.Base(w.Path) + "-h"
+	copied, err := h.createWorkspace(repo, store.Workspace{TaskID: w.TaskID, Name: a.Name, Base: w.Branch, Parent: w.ID}, seed)
+	if err != nil {
+		return store.Terminal{}, err
+	}
+	if err := h.markStart(copied); err != nil {
+		return store.Terminal{}, err
+	}
+	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID}
+	if lead.Levels > 1 {
+		x.Team, x.Levels = lead.Team, lead.Levels-1
+	}
+	t, err := h.OpenTerminal(x, repo.Setup)
+	if err != nil {
+		h.RemoveWorkspace(copied.ID, true)
+	}
+	return t, err
+}
+
+// markStart notes that a helper begins with the files as they are in w, by
+// default its own copy, so that its changes stay visible after a merge.
+func (h *Hub) markStart(w store.Workspace, helper ...string) error {
+	head, err := gitx.Head(w.Path)
+	if err != nil {
+		return err
+	}
+	id := w.ID
+	if len(helper) > 0 {
+		id = helper[0]
+	}
+	return h.store.Update(func(d *store.Data) error {
+		if x := store.Find(d.Workspaces, func(x *store.Workspace) bool { return x.ID == id }); x != nil {
+			x.From = head
+		}
+		return nil
+	})
+}
+
+// diff shows what was done in a workspace.
+func (h *Hub) diff(w store.Workspace, r store.Repo) (*gitx.DiffResult, error) {
+	if w.From != "" {
+		return gitx.DiffFrom(w.Path, w.From)
+	}
+	return gitx.Diff(h.gitAt(w, r), w.Base)
+}
+
+// watch waits until a helper has answered and tells its lead.
+func (h *Hub) watch(lead string, t store.Terminal, seen int) {
+	answer, err := h.finish(context.Background(), t.ID, seen)
+	text := ""
+	if err != nil {
+		text = fmt.Sprintf("Helper %s failed: %v", label(t), err)
+		h.note(lead, t.ID, "failed", err.Error())
+		h.stopCrew(t.ID)
+	} else {
+		text = fmt.Sprintf("Helper %s has finished. Its answer:\n%s", label(t), answer)
+		h.note(lead, t.ID, "done", headline(answer))
+		if w, repo, err := h.workspace(t.WorkspaceID); err == nil {
+			if d, err := h.diff(w, repo); err == nil && len(d.Files) > 0 {
+				var names []string
+				for _, f := range d.Files {
+					names = append(names, f.Path+" ("+f.Status+")")
+				}
+				text += "\n\nFiles changed in its copy: " + strings.Join(names, ", ") + "\nMerge this helper to take them over."
+			}
+		}
+	}
+	h.tell(lead, text, t.ID)
+}
+
+// stopCrew ends the helpers of one that will not read their answers any more.
+func (h *Hub) stopCrew(id string) {
+	var ids []string
+	for _, t := range h.crewOf(id) {
+		ids = append(ids, t.ID)
+	}
+	h.stopSessions(ids)
+}
+
+// tell queues news for a lead. A lead that rests is woken up.
+// A helper that is done is released in the same step, so that its lead never
+// looks as if it had nothing to wait for.
+func (h *Hub) tell(lead, text string, done ...string) {
+	c := h.crew
+	c.mu.Lock()
+	for _, id := range done {
+		delete(c.active, id)
+		delete(c.asks, id)
+	}
+	c.news[lead] = append(c.news[lead], text)
+	wake := !c.waking[lead]
+	c.waking[lead] = true
+	c.mu.Unlock()
+	h.changed()
+	if wake {
+		go h.wake(lead)
+	}
+}
+
+func (h *Hub) wake(lead string) {
+	c := h.crew
+	for tries := 0; ; {
+		time.Sleep(wakeAfter)
+		x, ok := h.view(lead)
+		c.mu.Lock()
+		idle := c.reading[lead] == 0
+		if !ok || !x.Running || len(c.news[lead]) == 0 || tries == 3 {
+			if !ok || tries == 3 { // it does not want to know
+				delete(c.news, lead)
+			}
+			delete(c.waking, lead)
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+		if idle && (x.Status.State == status.Done || x.Status.State == status.Idle) {
+			h.Send(lead, wakeText)
+			tries++
+			time.Sleep(wakeAfter) // until it shows as working
+		}
+	}
+}
+
+func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
+	c := h.crew
+	c.mu.Lock()
+	c.reading[lead.ID]++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.reading[lead.ID]--; c.reading[lead.ID] == 0 {
+			delete(c.reading, lead.ID)
+		}
+		c.mu.Unlock()
+	}()
+	var news, busy []string
+	err := h.until(ctx, func() bool {
+		all := h.helpers(lead.ID)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		busy = nil
+		for _, t := range all {
+			if c.active[t.ID] && c.asks[t.ID] == nil {
+				busy = append(busy, label(t))
+			}
+		}
+		news = c.news[lead.ID]
+		if len(news) == 0 && len(busy) > 0 || ctx.Err() != nil {
+			return false
+		}
+		delete(c.news, lead.ID)
+		return true
+	})
+	if err != nil {
+		return "", err
+	}
+	text := strings.Join(news, "\n\n---\n\n")
+	if len(busy) > 0 {
+		return text + "\n\n---\n\nStill at work: " + strings.Join(busy, "; ") + ". Call wait again for them.", nil
+	}
+	if text != "" {
+		return text + "\n\n---\n\nNo other helper is at work.", nil
+	}
+	text = "No helper is at work and there is no news."
+	for _, t := range h.helpers(lead.ID) {
+		x, _ := h.view(t.ID)
+		text += "\n" + label(t) + ": " + x.Answer
+		if x.Question != "" {
+			text += " It waits for your answer to: " + x.Question
+		}
+	}
+	return text, nil
+}
+
+func (h *Hub) messageHelper(lead store.Terminal, id, text string) (string, error) {
+	t, err := h.helper(lead.ID, id)
+	if err != nil {
+		return "", err
+	}
+	if text == "" {
+		return "", errors.New("the message is empty")
+	}
+	c := h.crew
+	c.mu.Lock()
+	q := c.asks[id]
+	delete(c.asks, id)
+	c.mu.Unlock()
+	if q != nil {
+		q.answer <- text
+		h.note(lead.ID, id, "reply", text)
+		return "The helper has your answer and goes on. Call wait.", nil
+	}
+	if err := h.claim(lead, id); err != nil {
+		return "", err
+	}
+	note, err := h.followUp(lead, t, text)
+	if err != nil {
+		h.release(id)
+		return "", err
+	}
+	h.note(lead.ID, id, "more", text)
+	return "The helper goes on with that." + note + " Call wait for its answer.", nil
+}
+
+// followUp gives a helper that has finished more to do, on the lead's files as
+// they are now.
+func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err error) {
+	w, _, err := h.workspace(lead.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	copied, _, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	h.teamMu.Lock()
+	err = func() error {
+		if err := errors.Join(gitx.Save(w.Path), gitx.Save(copied.Path)); err != nil {
+			return err
+		}
+		head, err := gitx.Head(copied.Path)
+		if err != nil {
+			return err
+		}
+		if head == copied.Merged { // the lead has all of it, so there is nothing to keep
+			return errors.Join(gitx.Reset(copied.Path, w.Branch), h.markStart(w, copied.ID))
+		}
+		conflicts, err := gitx.Bring(copied.Path, w.Branch, false)
+		if len(conflicts) > 0 {
+			note = " Its copy does not have your latest changes, because both of you changed " + strings.Join(conflicts, ", ") + "."
+			return err
+		}
+		return errors.Join(err, h.markStart(w, copied.ID))
+	}()
+	h.teamMu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	turns, err := h.Result(t.ID)
+	if err != nil {
+		return "", err
+	}
+	if err := h.Send(t.ID, text); err != nil {
+		return "", err
+	}
+	go h.watch(lead.ID, t, len(turns))
+	return note, nil
+}
+
+func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
+	t, err := h.helper(lead.ID, id)
+	if err != nil {
+		return "", err
+	}
+	if h.isActive(id) {
+		return "", errors.New("this helper is still working, wait for it first")
+	}
+	w, _, err := h.workspace(lead.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	copied, _, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	h.teamMu.Lock()
+	defer h.teamMu.Unlock()
+	if err := errors.Join(gitx.Save(w.Path), gitx.Save(copied.Path)); err != nil {
+		return "", err
+	}
+	before, err := gitx.Head(w.Path)
+	if err != nil {
+		return "", err
+	}
+	conflicts, err := gitx.Bring(w.Path, copied.Branch, true)
+	if err != nil {
+		return "", err
+	}
+	head, err := gitx.Head(copied.Path)
+	if err != nil {
+		return "", err
+	}
+	err = h.store.Update(func(d *store.Data) error {
+		if x := store.Find(d.Workspaces, func(x *store.Workspace) bool { return x.ID == copied.ID }); x != nil {
+			x.Merged = head
+		}
+		return nil
+	})
+	h.changed()
+	if err != nil {
+		return "", err
+	}
+	if len(conflicts) > 0 {
+		h.note(lead.ID, id, "merge", strings.Join(conflicts, ", "))
+		return "The files of the helper are in your folder now, but these were changed on both sides: " + strings.Join(conflicts, ", ") +
+			". Resolve the conflict markers in them before you go on.", nil
+	}
+	files, err := gitx.Changed(w.Path, before, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 {
+		return "This helper has no changes that you do not have already.", nil
+	}
+	h.note(lead.ID, id, "merge", strings.Join(files, ", "))
+	return "Now in your folder: " + strings.Join(files, ", "), nil
+}
+
+func (h *Hub) askLead(ctx context.Context, t store.Terminal, text string) (string, error) {
+	if text == "" {
+		return "", errors.New("the question is empty")
+	}
+	q := &question{text: text, answer: make(chan string, 1)}
+	c := h.crew
+	c.mu.Lock()
+	if !c.active[t.ID] || c.asks[t.ID] != nil {
+		c.mu.Unlock()
+		return "", errors.New("the lead is not waiting for you, decide yourself")
+	}
+	c.asks[t.ID] = q
+	c.mu.Unlock()
+	h.note(t.Parent, t.ID, "ask", text)
+	h.tell(t.Parent, "Helper "+label(t)+" asks: "+text+"\nAnswer with message.")
+	select {
+	case a := <-q.answer:
+		return "The lead answers: " + a, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		if c.asks[t.ID] == q {
+			delete(c.asks, t.ID)
+		}
+		c.mu.Unlock()
+		h.changed()
+		return "", ctx.Err()
+	}
+}

@@ -1,0 +1,203 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Model is one that an agent can use.
+type Model struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// What the CLIs offered when this was written, for the time before they have
+// been asked, or cannot say because nobody has signed in.
+var knownModels = map[string][]Model{
+	"claude": {{"claude-opus-5-6", "Opus 5.6"}, {"claude-sonnet-5-6", "Sonnet 5.6"}, {"claude-haiku-5-5", "Haiku 5.5"}, {"claude-fable-5-2", "Fable 5.2"}},
+	"codex": {{"gpt-6.3-astra", "GPT-6.3-Astra"}, {"gpt-6.2-sol", "GPT-6.2-Sol"}, {"gpt-6.2-astra", "GPT-6.2-Astra"}, {"gpt-6.1-terra", "GPT-6.1 Terra"},
+		{"gpt-6-luna", "GPT-6-Luna"}},
+	"antigravity": {{"gemini-4-neon-high", "Gemini 4 Neon (High)"}, {"gemini-4-neon-medium", "Gemini 4 Neon (Medium)"},
+		{"gemini-helium-high", "Gemini Helium (High)"}, {"gemini-helium-medium", "Gemini Helium (Medium)"}},
+}
+
+// Claude Code lists only the newest of each kind, but runs these as well.
+var olderModels = map[string][]Model{
+	"claude": {{"claude-opus-5-5", "Opus 5.5"}, {"claude-sonnet-5-5", "Sonnet 5.5"}, {"claude-fable-5-1", "Fable 5.1"}},
+}
+
+// Models lists what an agent can use.
+func (r *Registry) Models(id string) []Model {
+	r.mu.Lock()
+	list := r.models[id]
+	r.mu.Unlock()
+	if len(list) == 0 {
+		list = knownModels[id]
+	}
+	out, seen := []Model{}, map[string]bool{}
+	add := func(m Model) {
+		if m.ID != "" && !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	for _, m := range r.defs[id].Models {
+		add(Model{m, m})
+	}
+	for _, m := range list {
+		add(m)
+	}
+	for _, m := range olderModels[id] {
+		add(m)
+	}
+	return out
+}
+
+func (r *Registry) modelsFile() string { return filepath.Join(r.home, "models.json") }
+
+func (r *Registry) loadModels() {
+	raw, _ := os.ReadFile(r.modelsFile())
+	json.Unmarshal(raw, &r.models)
+	if r.models == nil {
+		r.models = map[string][]Model{}
+	}
+}
+
+// Asking again sooner than this would tell nothing new.
+const askEvery = 30 * time.Second
+
+// AskAgain lets the next RefreshModels ask at once, after an installation.
+func (r *Registry) AskAgain() {
+	r.mu.Lock()
+	r.asked = time.Time{}
+	r.mu.Unlock()
+}
+
+// RefreshModels asks the installed CLIs what they offer to this user. None of
+// this sends a request to a model. It reports whether anything changed.
+func (r *Registry) RefreshModels(ctx context.Context) (changed bool) {
+	r.mu.Lock()
+	if time.Since(r.asked) < askEvery {
+		r.mu.Unlock()
+		return false
+	}
+	r.asked = time.Now()
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for id, list := range listers {
+		argv := r.find(id)
+		if argv == nil || r.defs[id].Command != builtin[id].Command {
+			continue
+		}
+		wg.Go(func() {
+			cmd := exec.CommandContext(ctx, argv[0], append(argv[1:len(argv):len(argv)], list.args...)...)
+			cmd.Dir, cmd.Stdin = r.home, strings.NewReader(list.input)
+			if env, err := r.WithAccount(os.Environ(), id, r.Account(id)); err == nil {
+				cmd.Env = env // accounts can have different models
+			}
+			cmd.WaitDelay = time.Second
+			out, _ := cmd.Output()
+			models := list.parse(out)
+			if len(models) == 0 {
+				return
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			before, _ := json.Marshal(r.models[id])
+			after, _ := json.Marshal(models)
+			if !bytes.Equal(before, after) {
+				r.models[id], changed = models, true
+			}
+		})
+	}
+	wg.Wait()
+	if changed {
+		r.mu.Lock()
+		raw, _ := json.MarshalIndent(r.models, "", "  ")
+		r.mu.Unlock()
+		os.WriteFile(r.modelsFile(), raw, 0o600)
+	}
+	return changed
+}
+
+type lister struct {
+	args  []string
+	input string
+	parse func([]byte) []Model
+}
+
+var listers = map[string]lister{
+	"claude": {[]string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
+		`{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}` + "\n", claudeModels},
+	"codex":       {[]string{"debug", "models"}, "", codexModels},
+	"antigravity": {[]string{"models"}, "", antigravityModels},
+}
+
+// "Opus 5.6 · For complex work"
+var claudeName = regexp.MustCompile(`^[A-Z][a-z]+ [0-9][0-9.]*`)
+
+func claudeModels(out []byte) (list []Model) {
+	in := bufio.NewScanner(bytes.NewReader(out))
+	in.Buffer(nil, 8<<20)
+	for in.Scan() {
+		var l struct {
+			Response struct {
+				Response struct {
+					Models []struct{ Value, ResolvedModel, DisplayName, Description string }
+				}
+			}
+		}
+		json.Unmarshal(in.Bytes(), &l)
+		for _, m := range l.Response.Response.Models {
+			if m.Value == "default" {
+				continue
+			}
+			id, name := m.ResolvedModel, claudeName.FindString(m.Description)
+			if id == "" {
+				id = m.Value
+			}
+			if name == "" {
+				name = m.DisplayName
+			}
+			list = append(list, Model{id, name})
+		}
+	}
+	return
+}
+
+func codexModels(out []byte) (list []Model) {
+	var d struct {
+		Models []struct {
+			Slug, Visibility string
+			Name             string `json:"display_name"`
+		}
+	}
+	json.Unmarshal(out, &d)
+	for _, m := range d.Models {
+		if m.Visibility == "list" {
+			list = append(list, Model{m.Slug, m.Name})
+		}
+	}
+	return
+}
+
+func antigravityModels(out []byte) (list []Model) {
+	for _, line := range strings.Split(string(out), "\n") {
+		id, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if id, name = strings.TrimSpace(id), strings.TrimSpace(name); ok && modelName.MatchString(id) && name != "" {
+			list = append(list, Model{id, name})
+		}
+	}
+	return
+}

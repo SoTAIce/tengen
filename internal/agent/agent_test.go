@@ -1,0 +1,229 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"narwhal/internal/store"
+)
+
+func TestConfigOverridesAndArgv(t *testing.T) {
+	home := t.TempDir()
+	cfg := `{"agents":{"claude":{"command":"true","args":["--model","x"]},"mine":{"command":"true"}}}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Argv(Start{Agent: "claude", Prompt: "--help; rm -rf /", Session: "S"})
+	if want := []string{"true", "--model", "x", "--session-id", "S", "--", "--help; rm -rf /"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%q %v", got, err)
+	}
+	got, _ = r.Argv(Start{Agent: "claude", Prompt: "more", Session: "S", Resume: true, Worktree: true})
+	if want := []string{"true", "--model", "x", "--permission-mode", "acceptEdits", "--resume", "S", "--", "more"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%q", got)
+	}
+	got, _ = r.Argv(Start{Agent: "claude", Prompt: "do it", Session: "S", Worktree: true, Planning: true})
+	if p := strings.Join(got, " "); !strings.Contains(p, "--permission-mode plan") || strings.Contains(p, "acceptEdits") || WithoutNote(got[len(got)-1]) != "do it" {
+		t.Errorf("%q", got)
+	}
+	for _, task := range []string{"add a limit", "加上限流"} {
+		got, _ = r.Argv(Start{Agent: "claude", Prompt: task, Session: "S", Subagents: true})
+		if p := got[len(got)-1]; p == task || WithoutNote(p) != task {
+			t.Errorf("%q", p)
+		}
+	}
+	if _, err := r.Argv(Start{Agent: "mine", Prompt: "task"}); err == nil {
+		t.Error("a task was silently dropped")
+	}
+	if _, err := r.Argv(Start{Agent: "nope"}); err == nil {
+		t.Error("unknown agent accepted")
+	}
+	t.Setenv("PATH", home) // nothing is installed here
+	got, err = r.Argv(Start{Agent: "antigravity", Prompt: "p"})
+	if want := []string{r.self, RunCommand, "antigravity", "--no-server", "--prompt-interactive", "p"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("missing agent: %q %v", got, err)
+	}
+	if err := r.Check("claude"); err == nil {
+		t.Error("offered to install a command the user replaced")
+	}
+	if builtin["claude"].Command != "claude" {
+		t.Error("config leaked into the built-in table")
+	}
+}
+
+func TestConnect(t *testing.T) {
+	home := t.TempDir()
+	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"agents":{"claude":{"command":"true"},"codex":{"command":"true"},"antigravity":{"command":"true"},"mine":{"command":"true"}}}`), 0o600)
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Delegates("claude"); len(got) != 2 || got[0].ID != "antigravity" || got[1].ID != "codex" {
+		t.Errorf("%+v", got)
+	}
+	if len(r.Delegates("mine"))+len(r.Delegates(Shell)) != 0 {
+		t.Error("an agent without the tool may delegate")
+	}
+	env := map[string]string{"NARWHAL_HOME": `/a "b"`, "NARWHAL_TERMINAL_ID": "T"}
+	for _, id := range []string{"claude", "codex", "antigravity"} {
+		args := r.Connect(id, env, home, true, false)
+		if len(args) == 0 {
+			t.Errorf("%s cannot delegate", id)
+		}
+		argv, _ := r.Argv(Start{Agent: id, Prompt: "做这个", Session: "S", Subagents: true, Delegate: true, Extra: args})
+		if p := argv[len(argv)-1]; WithoutNote(p) != "做这个" || p == "做这个" {
+			t.Errorf("%q", p)
+		}
+	}
+}
+
+func TestTeamNotes(t *testing.T) {
+	home := t.TempDir()
+	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"agents":{"claude":{"command":"true"},"codex":{"command":"true"},"antigravity":{"command":"true"},"mine":{"command":"true"}}}`), 0o600)
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := []store.Member{{Agent: "codex", Model: "small"}, {Agent: "claude"}}
+	for _, id := range []string{"claude", "codex", "antigravity"} {
+		for _, role := range []string{Lead, Helper} {
+			for _, task := range []string{"check it\n\nwell", "检查一下"} {
+				argv, err := r.Argv(Start{Agent: id, Prompt: task, Session: "S", Role: role, Team: team, PlanFirst: true, Model: "m-1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := argv[len(argv)-1]
+				if p == task || WithoutNote(p) != task || role == Lead && !strings.Contains(p, "codex (small), claude") {
+					t.Errorf("%s %s: %q", id, role, p)
+				}
+				if line := strings.Join(argv, " "); !strings.Contains(line, "--model m-1") {
+					t.Error(line)
+				}
+			}
+		}
+	}
+	for _, bad := range []store.Member{{Agent: "mine"}, {Agent: "shell"}, {Agent: "none"}, {Agent: "codex", Model: "-x"}, {Agent: "codex", Model: "a b"}} {
+		if r.CheckMember(bad) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+func TestAntigravitySettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.self = "/opt/narwhal"
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	os.MkdirAll(dir, 0o755)
+	planning := false
+	get := func(user string, tools bool) string {
+		os.WriteFile(filepath.Join(dir, "settings.json"), []byte(user), 0o600)
+		args := r.Connect("antigravity", map[string]string{"NARWHAL_REPO_PATH": "/w/repo"}, "/n/worktrees/repo-1/new", tools, planning)
+		if len(args) != 2 || args[0] != "--settings" {
+			t.Fatalf("%q", args)
+		}
+		return args[1]
+	}
+	if got := get("", false); got != `{"agentViewOnStart":false,"title":{"command":"narwhal agy-state"}}` {
+		t.Error(got)
+	}
+	// The user's own rules stay in force, and only our two commands are added.
+	got := get(`{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"]},"trustedWorkspaces":["/elsewhere"]}`, true)
+	if !strings.Contains(got, `"allow":["command(ls)","command(narwhal delegate)","command(narwhal team)"],"deny":["command(rm)"]`) || strings.Contains(got, "trusted") {
+		t.Error(got)
+	}
+	// While it plans, a rule that comes before the user's own keeps it from writing.
+	planning = true
+	if got := get(`{"permissions":{"allow":["write_file(*)"],"deny":["command(rm)"]}}`, false); !strings.Contains(got, `"deny":["command(rm)","write_file(/n/worktrees/repo-1/new)"]`) || !strings.Contains(got, `"agentMode":""`) {
+		t.Error(got)
+	}
+	planning = false
+	// A folder is trusted once the user has said so for it or an earlier copy.
+	for _, before := range []string{"/w/repo", "/n/worktrees/repo-1/old"} {
+		if got := get(`{"trustedWorkspaces":["`+before+`"]}`, false); !strings.Contains(got, `"trustedWorkspaces":["`+before+`","/n/worktrees/repo-1/new"]`) {
+			t.Error(got)
+		}
+	}
+	if got := get(`{"trustedWorkspaces":["/n/worktrees/other-2/old","/w"]}`, false); strings.Contains(got, "trusted") {
+		t.Error(got)
+	}
+}
+
+func TestModels(t *testing.T) {
+	home := t.TempDir()
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := range listers {
+		if len(r.Models(id)) < 4 {
+			t.Errorf("%s: %v", id, r.Models(id))
+		}
+	}
+	got := claudeModels([]byte(`{"type":"control_response","response":{"response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default","description":"x"},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","description":"Opus 5.6 · For complex work"},{"value":"new","displayName":"New","description":"something"}]}}}` + "\n"))
+	if want := []Model{{"claude-opus-5-6", "Opus 5.6"}, {"new", "New"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", got)
+	}
+	got = codexModels([]byte(`{"models":[{"slug":"gpt-6","display_name":"GPT-6","visibility":"list"},{"slug":"x","display_name":"X","visibility":"hide"}]}`))
+	if want := []Model{{"gpt-6", "GPT-6"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", got)
+	}
+	got = antigravityModels([]byte("Fetching available models...\r\ngemini-4-neon-high\tGemini 4 Neon (High)\r\n\tx\r\nError: no\r\n"))
+	if want := []Model{{"gemini-4-neon-high", "Gemini 4 Neon (High)"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", got)
+	}
+
+	// What a CLI lists replaces the built-in list and survives a restart.
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\nprintf 'one\\tOne\\ntwo\\tTwo\\n'\n"), 0o755)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	t.Setenv("HOME", home)
+	if !r.RefreshModels(t.Context()) || r.RefreshModels(t.Context()) {
+		t.Error("asked never, or too often")
+	}
+	again, _ := Load(home)
+	if want := []Model{{"one", "One"}, {"two", "Two"}}; !reflect.DeepEqual(again.Models("antigravity"), want) {
+		t.Errorf("%v", again.Models("antigravity"))
+	}
+}
+
+func TestCodexKeepsNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "codex")
+	write := func(help string) {
+		os.WriteFile(path, []byte("#!/bin/sh\necho run >> "+home+"/runs\necho '"+help+"'\n"), 0o755)
+	}
+	write("--no-daemon")
+	t.Setenv("PATH", home+":/bin:/usr/bin")
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Start{Agent: "codex", Prompt: "go", Session: "S", Resume: true, Planned: true}
+	for range 2 {
+		if got, _ := r.Argv(o); strings.Join(got[1:], " ") != "--no-daemon --sandbox workspace-write --ask-for-approval on-request resume S -- go" {
+			t.Errorf("%q", got)
+		}
+	}
+	if raw, _ := os.ReadFile(home + "/runs"); string(raw) != "run\n" {
+		t.Errorf("asked again: %q", raw)
+	}
+	write("an older version")
+	os.Chtimes(path, time.Now(), time.Now().Add(time.Hour))
+	o.Planned = false
+	if got, _ := r.Argv(o); strings.Join(got[1:], " ") != "resume S -- go" {
+		t.Errorf("%q", got)
+	}
+}

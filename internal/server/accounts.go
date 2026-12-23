@@ -1,0 +1,172 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"narwhal/internal/agent"
+	"narwhal/internal/term"
+)
+
+// AgentAccounts is what clients see of the sign-ins of an agent.
+type AgentAccounts struct {
+	Agent     string          `json:"agent"`
+	Name      string          `json:"name"`
+	CanSwitch bool            `json:"canSwitch"` // it can have several at a time
+	Accounts  []agent.Account `json:"accounts"`
+	Login     *Login          `json:"login,omitempty"`
+}
+
+// Login is a terminal in which an agent signs in or out.
+type Login struct {
+	Terminal string `json:"terminal"`
+	Account  string `json:"account"`
+	Out      bool   `json:"out"`
+	Running  bool   `json:"running"`
+	ExitCode int    `json:"exitCode"`
+}
+
+// agents that can tell about their sign-in
+var signsIn = []string{"claude", "codex", "antigravity"}
+
+func (h *Hub) accounts() []AgentAccounts {
+	out := []AgentAccounts{}
+	installed := map[string]string{}
+	for _, a := range h.agents.List() {
+		if a.Installed {
+			installed[a.ID] = a.Name
+		}
+	}
+	for _, id := range signsIn {
+		if installed[id] == "" {
+			continue
+		}
+		x := AgentAccounts{Agent: id, Name: installed[id], CanSwitch: h.agents.CanSwitch(id), Accounts: h.agents.Accounts(id)}
+		h.mu.Lock()
+		if l, ok := h.logins[id]; ok {
+			if s := h.sessions[l.Terminal]; s != nil {
+				info := s.Info()
+				l.Running, l.ExitCode = !info.Exited, info.ExitCode
+			}
+			x.Login = &l
+		}
+		h.mu.Unlock()
+		out = append(out, x)
+	}
+	return out
+}
+
+const (
+	usageEvery = 5 * time.Minute
+	usageLeast = 15 * time.Second
+)
+
+// watchUsage keeps the numbers fresh while somebody looks at the page.
+func (h *Hub) watchUsage() {
+	for {
+		h.mu.Lock()
+		closing := h.closing
+		h.mu.Unlock()
+		if closing {
+			return
+		}
+		if h.screens.Load() > 0 {
+			h.refreshUsage(usageEvery)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+// refreshUsage asks again unless the last answers are younger than age.
+func (h *Hub) refreshUsage(age time.Duration) {
+	h.usageMu.Lock()
+	defer h.usageMu.Unlock()
+	if time.Since(h.usageAt) < age {
+		return
+	}
+	h.agents.RefreshUsage(context.Background())
+	h.usageAt = time.Now()
+	h.changed()
+}
+
+// UseAccount switches an agent to another account. Conversations that are open
+// change with their next message.
+func (h *Hub) UseAccount(id, account string) error {
+	if err := h.agents.UseAccount(id, account); err != nil {
+		return err
+	}
+	h.changed()
+	h.agents.AskAgain()
+	h.refreshModels()
+	return nil
+}
+
+func (h *Hub) RemoveAccount(id, account string) error {
+	if account == "" {
+		return errors.New("your own account cannot be removed, sign out instead")
+	}
+	for _, t := range h.Snapshot().Terminals {
+		if t.Agent == id && t.Account == account && t.Running {
+			if t.Status.State == "working" || t.Status.State == "blocked" {
+				return errors.New("an agent works with this account, wait for it or stop it first")
+			}
+			h.stopSessions([]string{t.ID})
+		}
+	}
+	h.EndLogin(id)
+	defer h.changed()
+	return h.agents.RemoveAccount(id, account)
+}
+
+// Login opens a terminal in which the agent signs in, or out.
+func (h *Hub) Login(id, account string, out bool) (*Login, error) {
+	argv, err := h.agents.SignIn(id, out)
+	if err != nil {
+		return nil, err
+	}
+	env, err := h.agents.WithAccount(append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor"), id, account)
+	if err != nil {
+		return nil, err
+	}
+	h.EndLogin(id)
+	l := Login{Terminal: "login-" + id, Account: account, Out: out}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return nil, errors.New("the daemon is shutting down")
+	}
+	s, err := term.Start(term.Options{Argv: argv, Dir: h.home, Env: env, OnChange: func() { h.changed() }})
+	if err != nil {
+		return nil, err
+	}
+	h.sessions[l.Terminal], h.logins[id] = s, l
+	go func() {
+		<-s.Done()
+		h.refreshUsage(0)
+		if !out && s.Info().ExitCode == 0 {
+			for _, a := range h.agents.Accounts(id) {
+				if a.ID == account && a.Usage != nil && a.Usage.SignedIn {
+					h.UseAccount(id, account)
+				}
+			}
+		}
+		h.agents.AskAgain()
+		h.refreshModels()
+	}()
+	l.Running = true
+	return &l, nil
+}
+
+// EndLogin closes the terminal for signing in.
+func (h *Hub) EndLogin(id string) {
+	h.mu.Lock()
+	l, ok := h.logins[id]
+	delete(h.logins, id)
+	h.mu.Unlock()
+	if ok {
+		h.stopSessions([]string{l.Terminal})
+		h.changed()
+	}
+}

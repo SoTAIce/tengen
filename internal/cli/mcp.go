@@ -1,0 +1,239 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"narwhal/internal/server"
+)
+
+// progressEvery keeps clients from giving up on a call that takes long.
+var progressEvery = 15 * time.Second
+
+type rpc struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+// cmdDelegate and cmdTeam are for agents that cannot use the MCP server.
+func cmdDelegate(c *client, args []string) error {
+	if len(args) < 2 {
+		return errors.New(`usage: narwhal delegate <agent> "task"`)
+	}
+	return c.tool("delegate", server.ToolArgs{Agent: args[0], Task: strings.Join(args[1:], " ")})
+}
+
+const teamUsage = `usage, for agents that work in a team:
+  narwhal team plan "who does what"                       submit a plan to the user
+  narwhal team start [--name N] [--model M] <agent> "task"
+  narwhal team wait                                       for news from helpers
+  narwhal team message <helper> "text"                    answer it or ask for more
+  narwhal team merge <helper>                             take over its files
+  narwhal team ask "question"                             ask your lead`
+
+func cmdTeam(c *client, args []string) error {
+	usage := errors.New(teamUsage)
+	if len(args) == 0 {
+		return usage
+	}
+	name, rest := args[0], args[1:]
+	var a server.ToolArgs
+	switch {
+	case name == "plan" && len(rest) > 0:
+		a.Plan = strings.Join(rest, " ")
+	case name == "start":
+		fl := flag.NewFlagSet("start", flag.ContinueOnError)
+		fl.StringVar(&a.Name, "name", "", "")
+		fl.StringVar(&a.Model, "model", "", "")
+		if err := fl.Parse(rest); err != nil || fl.NArg() < 2 {
+			return usage
+		}
+		a.Agent, a.Task = fl.Arg(0), strings.Join(fl.Args()[1:], " ")
+	case name == "wait" && len(rest) == 0:
+	case name == "message" && len(rest) > 1:
+		a.Helper, a.Message = rest[0], strings.Join(rest[1:], " ")
+	case name == "merge" && len(rest) == 1:
+		a.Helper = rest[0]
+	case name == "ask" && len(rest) > 0:
+		name, a.Question = "ask_lead", strings.Join(rest, " ")
+	default:
+		return usage
+	}
+	return c.tool(name, a)
+}
+
+func (c *client) tool(name string, a server.ToolArgs) error {
+	if os.Getenv("NARWHAL_TERMINAL_ID") == "" {
+		return errors.New("only agents in a Narwhal task can use this")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	go func() { // CLIs end commands that stay silent for minutes
+		for range time.Tick(time.Minute) {
+			fmt.Fprintln(os.Stderr, "still waiting…")
+		}
+	}()
+	var out struct{ Text string }
+	if err := c.callFor(ctx, "POST", toolsPath()+"/"+name, a, &out); err != nil {
+		return err
+	}
+	fmt.Println(out.Text)
+	return nil
+}
+
+// serveMCP is an MCP server on stdin and stdout. Its tools are those that the
+// daemon offers to the agent in this terminal.
+func serveMCP(in io.Reader, out io.Writer) error {
+	var mu sync.Mutex
+	write := func(v map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		v["jsonrpc"] = "2.0"
+		json.NewEncoder(out).Encode(v)
+	}
+	all, stop := context.WithCancel(context.Background())
+	var calls sync.WaitGroup
+	defer calls.Wait()
+	defer stop() // the client is gone, so nobody waits for the answers
+	running := map[string]context.CancelFunc{}
+
+	lines := bufio.NewReader(in)
+	for {
+		line, err := lines.ReadBytes('\n')
+		var m rpc
+		if len(line) > 0 && json.Unmarshal(line, &m) == nil {
+			switch {
+			case m.Method == "notifications/cancelled":
+				var p struct {
+					RequestID json.RawMessage `json:"requestId"`
+				}
+				json.Unmarshal(m.Params, &p)
+				mu.Lock()
+				if cancel := running[string(p.RequestID)]; cancel != nil {
+					cancel()
+				}
+				mu.Unlock()
+			case m.Method == "" || len(m.ID) == 0: // an answer or another notification
+			case m.Method == "tools/call":
+				ctx, cancel := context.WithCancel(all)
+				key := string(m.ID)
+				mu.Lock()
+				running[key] = cancel
+				mu.Unlock()
+				calls.Go(func() {
+					result := callTool(ctx, m.Params, write)
+					mu.Lock()
+					delete(running, key)
+					mu.Unlock()
+					if ctx.Err() == nil {
+						write(map[string]any{"id": m.ID, "result": result})
+					}
+					cancel()
+				})
+			default:
+				result, code, err := answer(m)
+				if err != nil {
+					write(map[string]any{"id": m.ID, "error": map[string]any{"code": code, "message": err.Error()}})
+				} else {
+					write(map[string]any{"id": m.ID, "result": result})
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func answer(m rpc) (any, int, error) {
+	switch m.Method {
+	case "initialize":
+		var p struct{ ProtocolVersion string }
+		json.Unmarshal(m.Params, &p)
+		if p.ProtocolVersion == "" {
+			p.ProtocolVersion = "2025-06-18"
+		}
+		return map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": struct{}{}},
+			"serverInfo": map[string]string{"name": "narwhal", "version": "1"}}, 0, nil
+	case "ping":
+		return struct{}{}, 0, nil
+	case "tools/list":
+		tools, err := listTools()
+		return map[string]any{"tools": tools}, -32603, err
+	}
+	return nil, -32601, fmt.Errorf("unknown method %s", m.Method)
+}
+
+// listTools asks the daemon, which knows the part of this agent in the task.
+func listTools() ([]any, error) {
+	c, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	var list []server.Tool
+	if err := c.call("GET", toolsPath(), nil, &list); err != nil {
+		return nil, err
+	}
+	out := []any{}
+	for _, t := range list {
+		out = append(out, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.InputSchema,
+			"_meta": map[string]any{"anthropic/alwaysLoad": true}}) // Claude Code hides rarely used tools behind a search
+	}
+	return out, nil
+}
+
+func toolsPath() string { return "/api/terminals/" + os.Getenv("NARWHAL_TERMINAL_ID") + "/tools" }
+
+func callTool(ctx context.Context, params json.RawMessage, write func(map[string]any)) any {
+	text := func(s string, failed bool) any {
+		return map[string]any{"content": []any{map[string]string{"type": "text", "text": s}}, "isError": failed}
+	}
+	var p struct {
+		Name      string
+		Arguments server.ToolArgs
+		Meta      struct{ ProgressToken json.RawMessage } `json:"_meta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return text("invalid arguments: "+err.Error(), true)
+	}
+	c, err := connect()
+	if err != nil {
+		return text(err.Error(), true)
+	}
+	if token := p.Meta.ProgressToken; len(token) > 0 && string(token) != "null" {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			for n := 1; ; n++ {
+				select {
+				case <-done:
+					return
+				case <-time.After(progressEvery):
+					write(map[string]any{"method": "notifications/progress", "params": map[string]any{"progressToken": token, "progress": n, "message": "still waiting"}})
+				}
+			}
+		}()
+	}
+	var out struct{ Text string }
+	err = c.callFor(ctx, "POST", toolsPath()+"/"+url.PathEscape(p.Name), p.Arguments, &out)
+	if err != nil {
+		return text(err.Error(), true)
+	}
+	return text(out.Text, false)
+}

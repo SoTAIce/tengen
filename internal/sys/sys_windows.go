@@ -1,0 +1,113 @@
+// Package sys holds what differs between operating systems.
+package sys
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// ErrLocked means that another process holds the lock.
+var ErrLocked = errors.New("locked by another process")
+
+// Lock takes an exclusive lock on f until it is closed. Without wait it fails
+// with ErrLocked when somebody else has it.
+func Lock(f *os.File, wait bool) error {
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+	if !wait {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
+	err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &windows.Overlapped{})
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
+		return ErrLocked
+	}
+	return err
+}
+
+// Become runs another program in place of this one. Windows cannot replace a
+// process, so this one stays until the other ends, and ends the same way.
+func Become(argv, env []string) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, os.Stdout, os.Stderr
+	signal.Ignore(os.Interrupt) // Ctrl+C is for the other program
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return err
+	}
+	os.Exit(cmd.ProcessState.ExitCode())
+	return nil
+}
+
+// EnableEscapes makes the console understand escape sequences.
+func EnableEscapes() {
+	h := windows.Handle(os.Stdout.Fd())
+	var mode uint32
+	if windows.GetConsoleMode(h, &mode) == nil {
+		windows.SetConsoleMode(h, mode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+	}
+}
+
+// Retry repeats f for a while when it fails: virus scanners and programs that
+// are just ending hold files for a moment.
+func Retry(f func() error) error {
+	err := f()
+	for wait := 50 * time.Millisecond; err != nil && wait < 2*time.Second; wait *= 2 {
+		time.Sleep(wait)
+		err = f()
+	}
+	return err
+}
+
+// Hidden tells whether the system hides this file besides by a dot.
+func Hidden(path string) bool {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	a, err := windows.GetFileAttributes(p)
+	return err == nil && a&(windows.FILE_ATTRIBUTE_HIDDEN|windows.FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+// Drives lists the tops of the file system when there are several.
+func Drives() (out []string) {
+	mask, _ := windows.GetLogicalDrives()
+	for i := range 26 {
+		if mask&(1<<i) != 0 {
+			out = append(out, string(rune('A'+i))+`:\`)
+		}
+	}
+	return
+}
+
+// LinkDir makes link another name for the folder dir. Symbolic links need a
+// privilege that users normally do not have, a junction does not.
+func LinkDir(dir, link string) error {
+	works := func() bool { info, err := os.Stat(link); return err == nil && info.IsDir() }
+	if os.Symlink(dir, link) == nil && works() {
+		return nil
+	}
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c mklink /J "` + link + `" "` + dir + `"`}
+	if out, err := cmd.CombinedOutput(); err != nil || !works() {
+		return errors.Join(fmt.Errorf("cannot link %s: %s", link, strings.TrimSpace(string(out))), err)
+	}
+	return nil
+}
+
+// IsLink tells whether path is a link or junction and not a folder of its own.
+func IsLink(path string) bool {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	attrs, err := syscall.GetFileAttributes(p)
+	return err == nil && attrs&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
