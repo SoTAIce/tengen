@@ -6,7 +6,7 @@
 
 ### Windows
 
-解压后双击 `Narwhal.exe`，会打开一个独立窗口。需要 Windows 10（1809）或更新版本，不用装 Go、Git、Node.js 或任何 agent 的 CLI：缺少的会在第一次使用时下载到 `%USERPROFILE%\.narwhal`，每样只装一次，所有文件夹共用；你自己装过的会直接使用。
+从[发布页](https://github.com/SoTAIce/narwhal/releases)下载 `Narwhal-Windows.zip`，解压后双击 `Narwhal.exe`，会打开一个独立窗口。需要 Windows 10（1809）或更新版本，不用装 Go、Git、Node.js 或任何 agent 的 CLI：缺少的会在第一次使用时下载到 `%USERPROFILE%\.narwhal`，每样只装一次，所有文件夹共用；你自己装过的会直接使用。
 
 关闭窗口时，如果还有 agent 在工作，会问你要不要让它们在后台继续。窗口由系统自带的 Edge 显示；没有 Edge 时用 Chrome 或默认浏览器。
 
