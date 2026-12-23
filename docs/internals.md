@@ -1,0 +1,66 @@
+# 工作原理和开发
+
+[返回首页](../README.md) · [使用指南](guide.md)
+
+## 状态是怎么来的
+
+agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己的状态，Narwhal 应答探测并解析。如果这些信号没有传到（旧版 Windows 的控制台可能会丢掉），就看标题和输出，再看会话记录里最后一个请求有没有回答：停下来却没有回答，就算在等你。其他 agent 按输出推测：有输出算工作中，安静 3 秒算完成，因此可能误判。
+
+最终回答读自各 CLI 保存在本机的会话记录（`~/.claude`、`~/.codex`、`~/.gemini/antigravity-cli`），Narwhal 只读不改。这些格式没有公开承诺，CLI 大改版后可能需要跟着更新；读不到时仍可看终端。
+
+## 批准是怎么做的
+
+各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选菜单和需要打字的提问不会显示成按钮。
+
+## 额度和账号是怎么来的
+
+数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Narwhal 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
+
+添加的账号各有一个配置文件夹，在 `~/.narwhal/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
+
+## 委托是怎么做的
+
+启动 Claude Code 和 Codex 时，Narwhal 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`start`、`wait`、`message`、`merge`，帮手是 `ask_lead`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `narwhal delegate` 和 `narwhal team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `narwhal agy-state` 报告，这是它官方提供的窗口标题脚本接口。
+
+可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。
+
+## 代码结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `internal/status` | 终端流扫描与 OSC 7501 解析 |
+| `cmd/narwhal-desktop` | Windows 桌面启动程序 |
+| `internal/sys` | 各操作系统的差异 |
+| `internal/term` | PTY 会话、回放、多屏共享，读取和回答画面上的菜单（用 [charmbracelet/x/vt](https://github.com/charmbracelet/x)，MIT） |
+| `internal/gitx` | worktree、diff、提交与合并 |
+| `internal/agent` | 各 agent 的启动参数 |
+| `internal/tools` | 安装 agent CLI |
+| `internal/result` | 从会话记录读取最终回答 |
+| `internal/store` | JSON 状态文件 |
+| `internal/server` | 后台服务、HTTP 与 WebSocket 接口 |
+| `internal/cli` | 命令行 |
+| `web` | 界面（原生 JS，无需构建），内含 [xterm.js](https://xtermjs.org)（MIT）和 [Codicons](https://github.com/microsoft/vscode-codicons) 图标（CC BY 4.0）。agent 的标志来自 Codicons，其余图标为自绘。深浅色默认跟随系统 |
+
+## 编译和测试
+
+命令行和网页界面：
+
+```bash
+go install ./cmd/narwhal
+```
+
+Windows 桌面版由两个程序组成，`narwhal.exe` 要放在 `Narwhal.exe` 旁边的 `bin` 文件夹里：
+
+```bash
+GOOS=windows go build -ldflags "-s -w -H windowsgui" -o Narwhal/Narwhal.exe ./cmd/narwhal-desktop
+```
+
+```bash
+GOOS=windows go build -ldflags "-s -w" -o Narwhal/bin/narwhal.exe ./cmd/narwhal
+```
+
+测试：
+
+```bash
+go test -race ./...
+```
