@@ -163,8 +163,10 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 | `internal/cli` | 命令行 |
 | `web` | 界面（原生 JS，无需构建），内含 [xterm.js](https://xtermjs.org)（MIT）和 [Codicons](https://github.com/microsoft/vscode-codicons) 图标（CC BY 4.0）。agent 的标志来自 Codicons，其余图标为自绘。深浅色默认跟随系统 |
 
-所用开源组件的许可声明在 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
-
 ```bash
 go test -race ./...
 ```
+
+## 许可证
+
+[MIT](LICENSE)。所用开源组件的许可声明在 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
