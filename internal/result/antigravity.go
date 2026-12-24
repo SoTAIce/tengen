@@ -75,7 +75,7 @@ func antigravity(next lines) ([]Turn, error) {
 			t.answer(l.Content, false)
 			t.seen(l.CreatedAt, l.Model[strings.LastIndex(l.Model, "/")+1:])
 			for _, c := range l.ToolCalls {
-				if c.Name == "update_steps" || c.Name == "manage_task" {
+				if c.Name == "update_steps" || c.Name == "manage_task" || c.Name == "ask_question" {
 					continue
 				}
 				for k, v := range c.Args { // each argument is written as JSON in a string

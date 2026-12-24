@@ -126,6 +126,37 @@ func TestChat(t *testing.T) {
 	expect(all...)
 	settled()
 
+	// Put away, renamed, and back again with the next message.
+	task := "/api/tasks/" + made[0].TaskID
+	yes, name := true, "  another \n name "
+	e.must("PATCH", task, TaskEdit{Name: &name, Archived: &yes, Pinned: &yes}, nil)
+	if s := e.hub.Snapshot(); !s.Workspaces[1].Archived || !s.Workspaces[1].Pinned || s.Workspaces[1].Name != "another name" || s.Workspaces[0].Archived || s.Terminals[len(s.Terminals)-1].Running {
+		t.Errorf("%+v", s.Workspaces)
+	}
+	if empty := " "; e.call("PATCH", task, TaskEdit{Name: &empty}, nil) == nil || e.call("PATCH", "/api/tasks/none", TaskEdit{Pinned: &yes}, nil) == nil {
+		t.Error("accepted a bad edit")
+	}
+	say("sixth", "claude", "")
+	all = append(all, "claude|sixth|claude default: sixth")
+	expect(all...)
+	settled()
+	if e.hub.Snapshot().Workspaces[1].Archived {
+		t.Error("goes on in the archive")
+	}
+	last := func() string { s := e.hub.Snapshot(); return s.Terminals[len(s.Terminals)-1].ID }
+	e.must("PATCH", task, TaskEdit{Archived: &yes}, nil)
+	e.must("POST", "/api/terminals/"+last()+"/restart", map[string]bool{"resume": true}, nil)
+	if e.hub.Snapshot().Workspaces[1].Archived {
+		t.Error("runs in the archive")
+	}
+	e.until("restart", func(s State) bool { return s.Terminals[len(s.Terminals)-1].Running })
+	say("slow", "claude", "")
+	e.until("work again", func(s State) bool { return s.Terminals[len(s.Terminals)-1].Status.State == status.Working })
+	if e.call("PATCH", task, TaskEdit{Archived: &yes}, nil) == nil {
+		t.Error("stopped an agent at work without asking")
+	}
+	e.must("POST", "/api/terminals/"+e.hub.Snapshot().Terminals[2].ID+"/interrupt", struct{}{}, nil)
+
 	for _, bad := range []store.Message{{Text: " "}, {Text: "x", Agent: "nobody"}, {Text: "x", Model: "-bad"}} {
 		if e.call("POST", path, bad, nil) == nil {
 			t.Errorf("accepted %+v", bad)

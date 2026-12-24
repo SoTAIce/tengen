@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -134,14 +135,37 @@ type Prompt struct {
 	ID      string   `json:"id"` // changes with everything that is shown
 	Text    string   `json:"text"`
 	Cut     bool     `json:"cut,omitempty"` // it began above the top of the screen
-	Options []string `json:"options"`
-	at      int      // the option that is marked now
+	Options []Option `json:"options"`
+	Multi   bool     `json:"multi,omitempty"` // several options can be ticked
+	loose   string   // the ID without the last option, which changes while an answer is written there
+	own     *string  // what stands where an own answer goes, nil if there is no place for it yet
+	at      int      // the option that is marked now, or len(Options) for the submit row
+	submit  bool     // there is such a row
+}
+
+// Option is one line of a menu.
+type Option struct {
+	Label string `json:"label"`
+	More  string `json:"more,omitempty"`  // what stands below it
+	On    bool   `json:"on,omitempty"`    // it is ticked
+	Write bool   `json:"write,omitempty"` // the user writes an answer
+}
+
+// Choice is an answer: one option, or some of them, or a text.
+type Choice struct {
+	Option  int    `json:"option"`
+	Options []int  `json:"options"`
+	Text    string `json:"text"`
 }
 
 var (
 	optionLine = regexp.MustCompile(`^[\s│┃|]*([❯›>▶→•●]\s*)?([1-9])[.)]\s+(\S.*?)[\s│┃|]*$`)
 	ruleLine   = regexp.MustCompile(`^[\s│┃]*[─━═╌╍┄┅▔▁╭╮╰╯┌┐└┘-]{8,}[\s│┃]*$`)
-	checkbox   = regexp.MustCompile(`^(\[[ xX✓✔]?\]|[☐☑☒◯◉○◻◼])`)
+	checkbox   = regexp.MustCompile(`^(\[([ xX✓✔*]?)\]|[☐☑☒◯◉○◻◼])\s*`)
+	writeIn    = regexp.MustCompile(`(?i)^(type something( else)?|write-in|other)\s*(\.{1,3}|…|:)?$`)
+	ticks      = regexp.MustCompile(`\s*[✔✓☑☒☐]`)
+	submitLine = regexp.MustCompile(`^[\s│┃|]*([❯›>▶→•●]\s*)?(?:Submit|Next)[\s│┃|]*$`)
+	answerKeys = regexp.MustCompile(`(?i)^\s*enter submit\b.*\besc\b`)
 	edges      = regexp.MustCompile(`^\s*[│┃]\s?|\s*[│┃]\s*$`)
 )
 
@@ -149,7 +173,7 @@ var (
 const maxPromptLines = 40
 
 // findPrompt looks for the last menu on the screen: options numbered from 1, of
-// which one is marked. Menus with several choices at once are not for buttons.
+// which one is marked.
 func findPrompt(lines []string) *Prompt {
 	for end := len(lines) - 1; end >= 0; end-- {
 		if m := optionLine.FindStringSubmatch(lines[end]); m == nil || m[2] == "1" {
@@ -164,7 +188,7 @@ func findPrompt(lines []string) *Prompt {
 
 func menuEndingAt(lines []string, end int) *Prompt {
 	last, _ := strconv.Atoi(optionLine.FindStringSubmatch(lines[end])[2])
-	p := &Prompt{Options: make([]string, last), at: -1}
+	p := &Prompt{Options: make([]Option, last), at: -1}
 	first, want := -1, last
 	below := 0 // lines of text since the option under it
 	for i := end; i >= 0 && want > 0; i-- {
@@ -181,19 +205,17 @@ func menuEndingAt(lines []string, end int) *Prompt {
 		if n, _ := strconv.Atoi(m[2]); n != want {
 			return nil
 		}
-		if checkbox.MatchString(m[3]) {
-			return nil
+		o := &p.Options[want-1]
+		o.Label = m[3]
+		if box := checkbox.FindStringSubmatch(o.Label); box != nil {
+			p.Multi = true
+			o.On = strings.TrimSpace(box[2]) != "" || strings.ContainsAny(box[1], "☑☒◉◼")
+			o.Label = o.Label[len(box[0]):]
 		}
-		text := m[3]
+		o.Write = want == last && writeIn.MatchString(o.Label)
 		// A long option goes on in the next lines, further in than its number. A
-		// description looks the same, and helps as well.
-		for _, l := range lines[i+1 : min(i+1+below, len(lines))] {
-			if l = strings.TrimSpace(edges.ReplaceAllString(l, "")); l == "" {
-				break
-			}
-			text += " " + l
-		}
-		p.Options[want-1] = text
+		// description looks the same.
+		o.More = rest(lines[i+1 : min(i+1+below, len(lines))])
 		if m[1] != "" {
 			if p.at >= 0 {
 				return nil
@@ -203,17 +225,23 @@ func menuEndingAt(lines []string, end int) *Prompt {
 		first, below = i, 0
 		want--
 	}
-	if want != 0 || p.at < 0 {
+	if want != 0 {
 		return nil
 	}
-	// The last option may go on below as well.
-	for _, l := range lines[end+1 : min(end+3, len(lines))] {
-		if t := strings.TrimSpace(edges.ReplaceAllString(l, "")); t == "" || ruleLine.MatchString(l) || !strings.HasPrefix(edges.ReplaceAllString(l, ""), "  ") {
+	for i := end + 1; i < min(end+4, len(lines)); i++ {
+		if m := submitLine.FindStringSubmatch(lines[i]); m != nil {
+			p.submit = true
+			if m[1] != "" && p.at < 0 {
+				p.at = last
+			}
 			break
-		} else {
-			p.Options[last-1] += " " + t
 		}
 	}
+	if p.at < 0 {
+		return nil
+	}
+	p.Options[last-1].More = rest(lines[end+1 : min(end+3, len(lines))])
+	p.own = ownAnswer(p.Options[last-1].Label, lines[end+1:min(end+10, len(lines))])
 	// What it is about stands above, up to a line across the screen that has
 	// something on both sides of it.
 	from, seen := first, 0
@@ -247,60 +275,219 @@ func menuEndingAt(lines []string, end int) *Prompt {
 		}
 	}
 	p.Text = strings.TrimRight(strings.Join(text, "\n"), "\n ")
-	sum := sha256.Sum256([]byte(p.Text + "\x00" + strings.Join(p.Options, "\x00")))
-	p.ID = hex.EncodeToString(sum[:8])
+	// Ticks do not make it another question, nor does an answer that is being
+	// written, for which the last option is.
+	id := []string{ticks.ReplaceAllString(p.Text, ""), strconv.Itoa(last), strconv.FormatBool(p.Multi)}
+	for _, o := range p.Options[:last-1] {
+		id = append(id, o.Label, o.More)
+	}
+	p.loose = hash(id)
+	if o := p.Options[last-1]; !o.Write {
+		id = append(id, o.Label, o.More)
+	}
+	p.ID = hash(id)
 	return p
+}
+
+// ownAnswer reads an answer that is being written: in the line of the last
+// option, or for "Write-in..." below a line that says so.
+func ownAnswer(label string, below []string) *string {
+	if !strings.HasPrefix(strings.ToLower(label), "write-in") {
+		return &label
+	}
+	for i, l := range below {
+		if strings.TrimSpace(edges.ReplaceAllString(l, "")) != "Your answer:" {
+			continue
+		}
+		var out strings.Builder
+		for _, l := range below[i+1:] {
+			if ruleLine.MatchString(l) || answerKeys.MatchString(l) {
+				break
+			}
+			out.WriteString(edges.ReplaceAllString(l, ""))
+		}
+		own := out.String()
+		return &own
+	}
+	return nil
+}
+
+func hash(parts []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:8])
 }
 
 var errPromptGone = errors.New("the agent asks something else by now, look again")
 
-// Answer chooses an option of the menu that the user has seen. It moves the
-// mark there and looks at the screen again before it presses Enter, so nothing
-// else can be confirmed by accident.
-func (s *Session) Answer(id string, option int) error {
-	s.inputMu.Lock()
-	defer s.inputMu.Unlock()
-	now := func() *Prompt {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.screen == nil {
+// rest joins the lines that belong to an option above them.
+func rest(lines []string) string {
+	var out []string
+	for _, l := range lines {
+		l = edges.ReplaceAllString(l, "")
+		if strings.TrimSpace(l) == "" || !strings.HasPrefix(l, "  ") || submitLine.MatchString(l) || ruleLine.MatchString(l) {
+			break
+		}
+		out = append(out, strings.TrimSpace(l))
+	}
+	return strings.Join(out, " ")
+}
+
+// menu is a menu that is being answered. It looks at the screen after every key,
+// so nothing else can be confirmed by accident.
+type menu struct {
+	s       *Session
+	p       *Prompt
+	written bool // the last option is being changed by us
+}
+
+// wait looks until the menu is as it should be. While it is drawn again it can
+// be gone for a moment.
+func (m *menu) wait(limit time.Duration, ok func(*Prompt) bool) error {
+	id, loose := m.p.ID, m.p.loose
+	for end := time.Now().Add(limit); ; time.Sleep(20 * time.Millisecond) {
+		m.s.mu.Lock()
+		var now *Prompt
+		if m.s.screen != nil {
+			now = m.s.screen.prompt()
+		}
+		m.s.mu.Unlock()
+		same := now != nil && (now.ID == id || m.written && now.loose == loose)
+		if same && ok(now) {
+			m.p = now
 			return nil
 		}
-		return s.screen.prompt()
-	}
-	p := now()
-	for end := time.Now().Add(300 * time.Millisecond); (p == nil || p.ID != id) && time.Now().Before(end); p = now() {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if p == nil || p.ID != id {
-		return errPromptGone
-	}
-	if option < 0 || option >= len(p.Options) {
-		return errors.New("there is no such option")
-	}
-	for try := 0; p.at != option; try++ {
-		if try == 2*len(p.Options) {
+		if time.Now().After(end) {
+			if !same {
+				return errPromptGone
+			}
 			return errors.New("the menu does not react, answer it in the command line")
 		}
-		key, before := "\x1b[B", p.at
-		if p.at > option {
+	}
+}
+
+func (m *menu) moveTo(at int) error {
+	for m.p.at != at {
+		key, before := "\x1b[B", m.p.at
+		if before > at {
 			key = "\x1b[A"
 		}
-		s.mu.Lock()
-		if s.scan.Mode(1) { // application cursor keys
+		m.s.mu.Lock()
+		if m.s.scan.Mode(1) { // application cursor keys
 			key = strings.Replace(key, "[", "O", 1)
 		}
-		s.mu.Unlock()
-		if err := s.write([]byte(key)); err != nil {
+		m.s.mu.Unlock()
+		if err := m.s.write([]byte(key)); err != nil {
 			return err
 		}
-		// While it is drawn again the menu can be gone for a moment.
-		for end := time.Now().Add(time.Second); (p == nil || p.ID != id || p.at == before) && time.Now().Before(end); p = now() {
-			time.Sleep(20 * time.Millisecond)
+		if err := m.wait(time.Second, func(p *Prompt) bool { return p.at != before }); err != nil {
+			return err
 		}
-		if p == nil || p.ID != id {
-			return errPromptGone
+	}
+	return nil
+}
+
+func (m *menu) tick(i int, on bool) error {
+	if m.p.Options[i].On == on {
+		return nil
+	}
+	if err := m.moveTo(i); err != nil {
+		return err
+	}
+	if err := m.s.write([]byte(" ")); err != nil {
+		return err
+	}
+	return m.wait(time.Second, func(p *Prompt) bool { return p.Options[i].On == on })
+}
+
+// fill writes an answer of the user's own into the line that is there for it.
+func (m *menu) fill(text string) error {
+	at := slices.IndexFunc(m.p.Options, func(o Option) bool { return o.Write })
+	if at < 0 {
+		return errors.New("this question takes no text")
+	}
+	if err := m.moveTo(at); err != nil {
+		return err
+	}
+	m.written = true
+	if strings.HasPrefix(strings.ToLower(m.p.Options[at].Label), "write-in") { // it opens a line below first
+		if err := m.s.write([]byte("\r")); err != nil {
+			return err
 		}
+		if err := m.wait(time.Second, func(p *Prompt) bool { return p.at == at && p.own != nil }); err != nil {
+			return err
+		}
+	}
+	if err := m.s.write([]byte(text)); err != nil {
+		return err
+	}
+	// It has to stand in its line before Enter sends it. Terminals break and pad
+	// lines, so spaces do not count.
+	bare := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	begin := []rune(bare(text))
+	begin = begin[:min(len(begin), 12)]
+	there := func(p *Prompt) bool {
+		return p.at == at && p.own != nil && strings.HasPrefix(bare(*p.own), string(begin))
+	}
+	if err := m.wait(2*time.Second, there); err != nil {
+		return err
+	}
+	// An Enter that follows typing at once is taken for a part of it.
+	time.Sleep(200 * time.Millisecond)
+	return m.wait(0, there)
+}
+
+// Answer gives the answer to the menu that the user has seen.
+func (s *Session) Answer(id string, c Choice) error {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	m := &menu{s: s, p: &Prompt{ID: id}}
+	if err := m.wait(300*time.Millisecond, func(*Prompt) bool { return true }); err != nil {
+		return err
+	}
+	c.Text = strings.Join(strings.Fields(sanitize(c.Text)), " ")
+	for _, i := range append([]int{c.Option}, c.Options...) {
+		if i < 0 || i >= len(m.p.Options) {
+			return errors.New("there is no such option")
+		}
+	}
+	switch {
+	case m.p.Multi:
+		for i, o := range m.p.Options {
+			if o.Write {
+				continue
+			}
+			if err := m.tick(i, slices.Contains(c.Options, i)); err != nil {
+				return err
+			}
+		}
+		if c.Text != "" {
+			if err := m.fill(c.Text); err != nil {
+				return err
+			}
+		}
+		if m.p.submit {
+			if err := m.wait(time.Second, func(*Prompt) bool { return true }); err != nil {
+				return err
+			}
+			if err := m.moveTo(len(m.p.Options)); err != nil {
+				return err
+			}
+		}
+	case c.Text != "":
+		if err := m.fill(c.Text); err != nil {
+			return err
+		}
+	case m.p.Options[c.Option].Write:
+		return errors.New("write an answer first")
+	default:
+		if err := m.moveTo(c.Option); err != nil {
+			return err
+		}
+	}
+	// Once more, right before it counts.
+	at := m.p.at
+	if err := m.wait(0, func(p *Prompt) bool { return p.at == at }); err != nil {
+		return err
 	}
 	return s.write([]byte("\r"))
 }

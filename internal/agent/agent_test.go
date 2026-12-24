@@ -100,7 +100,7 @@ func TestTeamNotes(t *testing.T) {
 					t.Fatal(err)
 				}
 				p := argv[len(argv)-1]
-				if p == task || WithoutNote(p) != task || role == Lead && !strings.Contains(p, "codex (small), claude") {
+				if p == task || WithoutNote(p) != task || role == Lead && !strings.Contains(p, "codex (OpenAI GPT) small, claude") {
 					t.Errorf("%s %s: %q", id, role, p)
 				}
 				if line := strings.Join(argv, " "); !strings.Contains(line, "--model m-1") {

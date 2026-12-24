@@ -13,6 +13,7 @@ import (
 	"narwhal/internal/result"
 	"narwhal/internal/status"
 	"narwhal/internal/store"
+	"narwhal/internal/term"
 )
 
 // A conversation belongs to a workspace. It can go on with another model, and
@@ -137,7 +138,7 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	}
 	if m.Agent != t.Agent {
 		switch {
-		case isLead(t):
+		case isLead(t) && t.Agent != "gemini": // which its successor takes over from
 			return errors.New("the lead of a team stays the same, but you can change its model")
 		case !result.Supported(t.Agent):
 			return fmt.Errorf("what %s said cannot be read, so nobody else can go on with it", t.Agent)
@@ -154,6 +155,7 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 		return h.editTerminal(t.ID, func(t *store.Terminal) { t.Queued = &m })
 	}
 	h.setHalted(t.ID, false)
+	h.unarchive(workspaceID)
 	switch {
 	case same:
 		return h.Send(t.ID, m.Text)
@@ -186,7 +188,8 @@ func (h *Hub) handOver(from store.Terminal, m store.Message, planning bool) erro
 	}
 	h.stopSessions([]string{from.ID})
 	_, err = h.OpenTerminal(store.Terminal{WorkspaceID: from.WorkspaceID, Agent: m.Agent, Model: m.Model,
-		Prompt: agent.HandOver(m.Text, before), Subagents: from.Subagents, Delegate: from.Delegate, Planning: planning}, "")
+		Prompt: agent.HandOver(m.Text, before), Subagents: from.Subagents, Delegate: from.Delegate, Planning: planning,
+		Team: from.Team, Levels: from.Levels}, "")
 	return err
 }
 
@@ -244,12 +247,12 @@ func (h *Hub) refreshModels() {
 }
 
 // Answer chooses an option of the menu in which an agent waits.
-func (h *Hub) Answer(id, prompt string, option int) error {
+func (h *Hub) Answer(id, menu string, c term.Choice) error {
 	s, err := h.session(id)
 	if err != nil {
 		return err
 	}
-	return s.Answer(prompt, option)
+	return s.Answer(menu, c)
 }
 
 // Interrupt stops what an agent is doing now. The conversation stays open.

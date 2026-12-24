@@ -57,38 +57,41 @@ type Workspace struct {
 	Path      string    `json:"path"`
 	Base      string    `json:"base"`
 	Main      bool      `json:"main"`
-	Parent    string    `json:"parent,omitempty"` // for the copy of a helper, the workspace of its lead
-	From      string    `json:"from,omitempty"`   // the commit a helper got its current task on
-	Merged    string    `json:"merged,omitempty"` // last commit of a helper that its lead has taken
-	Accepted  bool      `json:"accepted"`         // its changes were merged at least once
+	Parent    string    `json:"parent,omitempty"`   // for the copy of a helper, the workspace of its lead
+	From      string    `json:"from,omitempty"`     // the commit a helper got its current task on
+	Merged    string    `json:"merged,omitempty"`   // last commit of a helper that its lead has taken
+	Accepted  bool      `json:"accepted"`           // its changes were merged at least once
+	Archived  bool      `json:"archived,omitempty"` // put away by the user, with everything in it
+	Pinned    bool      `json:"pinned,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
 type Terminal struct {
-	ID          string    `json:"id"`
-	WorkspaceID string    `json:"workspaceId"`
-	Agent       string    `json:"agent"`
-	Prompt      string    `json:"prompt"`
-	Subagents   bool      `json:"subagents"`        // the task may be split among subagents
-	Delegate    bool      `json:"delegate"`         // parts may go to agents of other models
-	Parent      string    `json:"parent,omitempty"` // the terminal whose agent delegated this
-	Name        string    `json:"name,omitempty"`   // what a helper is there for
-	Model       string    `json:"model,omitempty"`
-	Account     string    `json:"account,omitempty"` // the sign-in it was started with, empty for the user's own
-	Team        []Member  `json:"team,omitempty"`    // whom a lead may start as helpers
-	Levels      int       `json:"levels,omitempty"`  // how deep helpers may nest below it, 1 if not set
-	PlanFirst   bool      `json:"planFirst,omitempty"`
-	Planning    bool      `json:"planning,omitempty"` // it may look, but not change anything yet
-	Planned     bool      `json:"planned,omitempty"`  // it has planned in this conversation before
-	Briefed     bool      `json:"briefed,omitempty"`  // it was told that it may use other models
-	Plan        string    `json:"plan,omitempty"`
-	PlanState   string    `json:"planState,omitempty"` // "pending", "approved" or "changes"
-	PlanNote    string    `json:"planNote,omitempty"`  // what the user said about it
-	Log         []Event   `json:"log,omitempty"`       // what happened between it and its helpers
-	Queued      *Message  `json:"queued,omitempty"`
-	SessionID   string    `json:"sessionId"`
-	CreatedAt   time.Time `json:"createdAt"`
-	StartedAt   time.Time `json:"startedAt"` // when its current conversation began
+	ID          string     `json:"id"`
+	WorkspaceID string     `json:"workspaceId"`
+	Agent       string     `json:"agent"`
+	Prompt      string     `json:"prompt"`
+	Subagents   bool       `json:"subagents"`        // the task may be split among subagents
+	Delegate    bool       `json:"delegate"`         // parts may go to agents of other models
+	Parent      string     `json:"parent,omitempty"` // the terminal whose agent delegated this
+	Name        string     `json:"name,omitempty"`   // what a helper is there for
+	Model       string     `json:"model,omitempty"`
+	Account     string     `json:"account,omitempty"` // the sign-in it was started with, empty for the user's own
+	Team        []Member   `json:"team,omitempty"`    // whom a lead may start as helpers
+	Levels      int        `json:"levels,omitempty"`  // how deep helpers may nest below it, 1 if not set
+	PlanFirst   bool       `json:"planFirst,omitempty"`
+	Planning    bool       `json:"planning,omitempty"` // it may look, but not change anything yet
+	Planned     bool       `json:"planned,omitempty"`  // it has planned in this conversation before
+	Briefed     bool       `json:"briefed,omitempty"`  // it was told that it may use other models
+	Plan        string     `json:"plan,omitempty"`
+	PlanAt      *time.Time `json:"planAt,omitempty"`    // when it was submitted
+	PlanState   string     `json:"planState,omitempty"` // "pending", "approved" or "changes"
+	PlanNote    string     `json:"planNote,omitempty"`  // what the user said about it
+	Log         []Event    `json:"log,omitempty"`       // what happened between it and its helpers
+	Queued      *Message   `json:"queued,omitempty"`
+	SessionID   string     `json:"sessionId"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	StartedAt   time.Time  `json:"startedAt"` // when its current conversation began
 }
 
 // Note is a review comment on one line of a diff.
@@ -124,7 +127,21 @@ func Open(home string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s, json.Unmarshal(raw, &s.data)
+	if err := json.Unmarshal(raw, &s.data); err != nil {
+		return nil, err
+	}
+	// Antigravity took the place of Gemini CLI. Teams from before go on with it.
+	for _, t := range s.data.Terminals {
+		if t.Queued != nil && t.Queued.Agent == "gemini" {
+			t.Queued.Agent, t.Queued.Model = "antigravity", ""
+		}
+		for i, m := range t.Team {
+			if m.Agent == "gemini" {
+				t.Team[i] = Member{Agent: "antigravity"}
+			}
+		}
+	}
+	return s, nil
 }
 
 // View runs f with read access. f must not keep pointers to records.

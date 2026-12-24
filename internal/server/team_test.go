@@ -152,7 +152,7 @@ func testTeam(t *testing.T, folder bool) {
 
 	// Helpers work on copies and see what the lead has so far.
 	os.WriteFile(filepath.Join(e.ws.Path, "draft.txt"), []byte("from lead\n"), 0o644)
-	e.refused("not in your team", "start", ToolArgs{Agent: "gemini", Task: "true"})
+	e.refused("not in your team", "start", ToolArgs{Agent: "Gemini", Task: "true"})
 	e.refused("not a model name", "start", ToolArgs{Agent: "codex", Task: "true", Model: "--evil"})
 	one := e.begin(ToolArgs{Task: "cat draft.txt; echo one > one.txt; sed -i s/1/one/ a.txt", Name: "first part"})
 	e.ok("did it: from lead", "wait", ToolArgs{})

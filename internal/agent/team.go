@@ -44,6 +44,32 @@ func (r *Registry) CheckModel(id, model string) error {
 	return nil
 }
 
+// Agents and users know these agents by the names of their makers and models too.
+var otherNames = map[string]string{"gemini": "antigravity", "google": "antigravity", "agy": "antigravity", "gemini cli": "antigravity", "antigravity cli": "antigravity",
+	"gpt": "codex", "chatgpt": "codex", "openai": "codex", "codex cli": "codex", "claude code": "claude", "anthropic": "claude"}
+
+// ByName returns the id that is meant by a name.
+func (r *Registry) ByName(name string) string {
+	if _, ok := r.defs[name]; ok {
+		return name
+	}
+	if id := otherNames[strings.ToLower(strings.TrimSpace(name))]; id != "" {
+		return id
+	}
+	return name
+}
+
+// Known adds to an id what it is better known for.
+func Known(id string) string {
+	switch id {
+	case "antigravity":
+		return id + " (Google Gemini)"
+	case "codex":
+		return id + " (OpenAI GPT)"
+	}
+	return id
+}
+
 // Every note begins with one of these, by which WithoutNote finds it.
 var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH}
 
@@ -81,9 +107,9 @@ func roleNote(o Start) string {
 	}
 	var team []string
 	for _, m := range o.Team {
-		s := m.Agent
+		s := Known(m.Agent)
 		if m.Model != "" {
-			s += " (" + m.Model + ")"
+			s += " " + m.Model
 		}
 		team = append(team, s)
 	}
@@ -94,6 +120,7 @@ func roleNote(o Start) string {
 	} else {
 		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
+	b.WriteString(pick("Never run the programs claude, codex or agy yourself: the user cannot follow or answer what happens there. ", "不要自己运行 claude、codex 或 agy 这些程序，那样用户看不到过程，也没法回答它们的提问。"))
 	if o.PlanFirst {
 		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
 	}

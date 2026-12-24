@@ -1,6 +1,7 @@
 package term
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,7 +22,6 @@ func TestFindPrompt(t *testing.T) {
 			"  Would you like to run the following command?\n\n  $ rm x", []string{"Yes, proceed (y)", "No (esc)"}, 1},
 		"boxed":               {"╭" + rule + "╮\n│ Trust it?  │\n│ > 1. Yes   │\n│   2. No    │\n╰" + rule + "╯", " Trust it?", []string{"Yes", "No"}, 0},
 		"a list in an answer": {"● Steps:\n  1. first\n  2. second\n\n> ", "", nil, 0},
-		"several choices":     {"Which?\n❯ 1. [ ] a\n  2. [x] b", "", nil, 0},
 		"text above a list":   {"1. x\n\nChoose\n❯ 1. a\n  2. b", "1. x\n\nChoose", []string{"a", "b"}, 0},
 	} {
 		p := findPrompt(strings.Split(c.screen, "\n"))
@@ -31,7 +31,13 @@ func TestFindPrompt(t *testing.T) {
 			}
 			continue
 		}
-		if p == nil || p.Text != strings.TrimPrefix(c.text, "x") && strings.TrimSpace(p.Text) != strings.TrimSpace(c.text) || !reflect.DeepEqual(p.Options, c.options) || p.at != c.at {
+		var got []string
+		if p != nil {
+			for _, o := range p.Options {
+				got = append(got, strings.TrimSpace(o.Label+" "+o.More))
+			}
+		}
+		if p == nil || p.Text != strings.TrimPrefix(c.text, "x") && strings.TrimSpace(p.Text) != strings.TrimSpace(c.text) || !reflect.DeepEqual(got, c.options) || p.at != c.at {
 			t.Errorf("%s: %+v", name, p)
 		}
 	}
@@ -42,7 +48,7 @@ func TestFindPrompt(t *testing.T) {
 }
 
 // A menu like those of the agents, which changes what it asks after a while.
-const menu = `
+const fakeMenu = `
 printf '\033]7501;state=blocked:kind=permission\033\\'
 at=1; ask="delete $1"
 draw() { printf '\033[H\033[2J%s?\r\n' "$ask"; for i in 1 2 3; do [ $at = $i ] && printf '> ' || printf '  '; printf '%s. option %s\r\n' $i $i; done; }
@@ -58,7 +64,7 @@ done
 `
 
 func TestAnswer(t *testing.T) {
-	s, err := Start(Options{Argv: []string{"bash", "-c", menu, "menu", "one"}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color"}})
+	s, err := Start(Options{Argv: []string{"bash", "-c", fakeMenu, "menu", "one"}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +92,10 @@ func TestAnswer(t *testing.T) {
 		t.Errorf("after a resize: %+v", p)
 	}
 	v.Close()
-	if s.Answer(old.ID, 0) == nil || s.Answer(now.ID, 3) == nil || s.Info().Prompt == nil {
+	if s.Answer(old.ID, Choice{}) == nil || s.Answer(now.ID, Choice{Option: 3}) == nil || s.Answer(now.ID, Choice{Text: "x"}) == nil || s.Info().Prompt == nil {
 		t.Error("answered what the user has not seen")
 	}
-	if err := s.Answer(now.ID, 2); err != nil {
+	if err := s.Answer(now.ID, Choice{Option: 2}); err != nil {
 		t.Fatal(err)
 	}
 	wait("end", func(i Info) bool { return i.Prompt == nil })
@@ -107,5 +113,124 @@ func TestTitlesDoNotShow(t *testing.T) {
 	}
 	if got := strings.TrimRight(strings.Join(s.lines(), "|"), "| "); got != "one|two|three!" {
 		t.Errorf("%q", got)
+	}
+}
+
+// The questions of Claude Code and Antigravity, as they draw them.
+func TestQuestions(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	claude := func(tabs, a, b, own, submit string) []string {
+		return strings.Split(rule+"\n  Ask "+tabs+"\n\n  Which parts?\n\n  "+a+" One\n           first\n  "+b+" Two\n    3. "+own+"\n   "+submit+"Submit\n\n  ↑/↓ to navigate", "\n")
+	}
+	p := findPrompt(claude("· Parts", "❯ 1. [ ]", "  2. [ ]", "[ ] Type something else", "    "))
+	if p == nil || !p.Multi || !p.submit || p.at != 0 || len(p.Options) != 3 || p.Options[0] != (Option{Label: "One", More: "first"}) || !p.Options[2].Write {
+		t.Fatalf("%+v", p)
+	}
+	q := findPrompt(claude("· Parts ✔", "  1. [ ]", "  2. [✔]", "[✔] my own", "❯   "))
+	if q == nil || q.ID == p.ID || q.loose != p.loose || !q.Options[1].On || q.Options[0].On || q.at != 3 {
+		t.Errorf("%+v", q)
+	}
+	if o := findPrompt(claude("· Other", "❯ 1. [ ]", "  2. [ ]", "[ ] Type something else", "    ")); o == nil || o.ID == p.ID {
+		t.Errorf("another question looks the same: %+v", o)
+	}
+	agy := findPrompt(strings.Split(rule+"\nQuestion 1/1: Which?\n\n> 1. A\n  2. B\n  3. Write-in...\n\n  ↑/↓ Navigate", "\n"))
+	if agy == nil || agy.Multi || agy.submit || !agy.Options[2].Write || agy.own != nil {
+		t.Errorf("%+v", agy)
+	}
+	for _, own := range []string{"", "enter it"} {
+		w := findPrompt(strings.Split(rule+"\nQuestion 1/1: Which?\n\n  1. A\n  2. B\n> 3. Write-in...\n\n  Your answer:\n  "+own+"\n\n  enter Submit · esc Back", "\n"))
+		if w == nil || w.own == nil || strings.TrimSpace(*w.own) != own || w.ID != agy.ID {
+			t.Errorf("%q: %+v", own, w)
+		}
+	}
+}
+
+func TestWhatIsAsked(t *testing.T) {
+	ask := func(options ...string) *Prompt {
+		lines := []string{strings.Repeat("─", 40), "", "  Run it?", ""}
+		for i, o := range options {
+			mark := " "
+			if i == 0 {
+				mark = "❯"
+			}
+			lines = append(lines, fmt.Sprintf("%s %d. %s", mark, i+1, o))
+		}
+		p := findPrompt(append(lines, "", "  Enter to confirm · Esc to cancel"))
+		if p == nil {
+			t.Fatalf("no menu in %q", options)
+		}
+		return p
+	}
+	for _, options := range [][]string{{"Yes", "Other command", "No"}, {"Yes", "No", "Other SQL database"}, {"Other", "No"}, {"Type something.", "No"}} {
+		for _, o := range ask(options...).Options {
+			if o.Write {
+				t.Errorf("%q takes text in %q", o.Label, options)
+			}
+		}
+	}
+	for _, own := range []string{"Type something.", "Type something else", "Write-in...", "Other", "Other:"} {
+		if p := ask("Yes", "No", own); !p.Options[2].Write {
+			t.Errorf("%q takes no text", own)
+		}
+	}
+	a, b := ask("Yes", "No"), ask("Yes", "Yes, and always allow everything")
+	if a.ID == b.ID {
+		t.Error("another last option looks the same")
+	}
+	if c := ask("[ ] Yes", "[ ] No"); c.ID == a.ID {
+		t.Error("several choices look like one")
+	}
+}
+
+// A question with a line for an own answer. What is typed there stands in the
+// line, unless it is deaf.
+const fakeQuestion = `
+printf '\033]7501;state=blocked:kind=question\033\\'
+stty -echo -icanon
+at=1 own=
+draw() {
+	printf '\033[2J\033[H────────────────────────────────────────\n\n  yes or no?\n\n'
+	n=1
+	for o in Yes No "${own:-Type something.}"; do
+		m=' '; [ $n = $at ] && m='❯'
+		printf '%s %d. %s\n' "$m" $n "$o"; n=$((n+1))
+	done
+	printf '\n  Enter to select · Esc to cancel\n'
+}
+draw
+while IFS= read -rsn1 k; do
+	case "$k" in
+	$'\033') read -rsn2 k; [ "$k" = '[B' ] && at=$((at+1)); [ "$k" = '[A' ] && at=$((at-1));;
+	'') printf '\033[2J\033[Hsent %s: %s\n' $at "$own"; sleep 5; exit;;
+	*) [ $at = 3 ] && [ "$1" != deaf ] && own="$own$k";;
+	esac
+	draw
+done
+`
+
+func TestOwnAnswer(t *testing.T) {
+	for _, kind := range []string{"hears", "deaf"} {
+		s, err := Start(Options{Argv: []string{"bash", "-c", fakeQuestion, "ask", kind}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LC_ALL=C.UTF-8"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Stop()
+		var p *Prompt
+		for end := time.Now().Add(5 * time.Second); p == nil && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			p = s.Info().Prompt
+		}
+		if p == nil || !p.Options[2].Write {
+			t.Fatalf("%+v\n%s", p, s.Text())
+		}
+		// "yes" stands on the screen already, which must not count as arrived.
+		err = s.Answer(p.ID, Choice{Text: "yes"})
+		time.Sleep(300 * time.Millisecond)
+		sent := strings.Contains(s.Text(), "sent ")
+		if kind == "deaf" && (err == nil || sent) {
+			t.Errorf("sent what has not arrived: %v\n%s", err, s.Text())
+		}
+		if kind == "hears" && (err != nil || !strings.Contains(s.Text(), "sent 3: yes")) {
+			t.Errorf("%v\n%s", err, s.Text())
+		}
 	}
 }

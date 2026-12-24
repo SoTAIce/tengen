@@ -24,6 +24,8 @@ const (
 	startLimit = 20 * time.Second
 	openLimit  = 90 * time.Second
 	closedFor  = 4 // seconds without a page until the window counts as closed
+
+	browserFlag = "--browser" // show the page with Edge or Chrome
 )
 
 var chinese = func() bool {
@@ -108,23 +110,49 @@ func run() error {
 
 	name, _ := windows.UTF16PtrFromString("Narwhal desktop")
 	_, mutexErr := windows.CreateMutex(nil, false, name)
-	first := !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
-	if !first && raise() {
-		return nil
+	inBrowser := len(os.Args) > 1 && os.Args[1] == browserFlag
+	first := inBrowser || !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
+	if !first {
+		// The other one shows its window only when the engine is up.
+		for end := time.Now().Add(startLimit); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+			if raise() {
+				return nil
+			}
+		}
 	}
 
 	d, err := connect(home, engine)
 	if err != nil {
 		return err
 	}
-	if err := show(home, d.URL+"/#token="+d.Token); err != nil {
-		return err
+	link := d.URL + "/#token=" + d.Token
+	own := errNoWebView
+	if !inBrowser {
+		own = ownWindow(home, link, func(err error) { note(home, err); again() })
+	}
+	if own != nil {
+		if !inBrowser {
+			note(home, own)
+		}
+		if err := show(home, link); err != nil {
+			return err
+		}
 	}
 	if !first {
 		return nil // the other one watches over the windows
 	}
-	if !watch(d) {
+	if own != nil && !watch(d) {
 		return nil
+	}
+	// The page may be open in a browser as well.
+	for closed := 0; own == nil && closed < closedFor; time.Sleep(time.Second) {
+		p, err := d.presence()
+		if err != nil {
+			return nil
+		}
+		if closed++; p.Screens > 0 {
+			closed = 0
+		}
 	}
 	p, err := d.presence()
 	if err != nil {
@@ -214,6 +242,17 @@ func browser() string {
 	return ""
 }
 
+// note writes down why the window of a browser is used.
+func note(home string, err error) {
+	os.WriteFile(filepath.Join(home, "window.log"), []byte(time.Now().Format(time.RFC3339)+" "+err.Error()+"\n"), 0o600)
+}
+
+func openInBrowser(link string) error {
+	verb, _ := windows.UTF16PtrFromString("open")
+	target, _ := windows.UTF16PtrFromString(link)
+	return windows.ShellExecute(0, verb, target, nil, nil, windows.SW_SHOWNORMAL)
+}
+
 func show(home, link string) error {
 	if path := browser(); path != "" {
 		profile := filepath.Join(home, "window")
@@ -225,9 +264,7 @@ func show(home, link string) error {
 			return nil
 		}
 	}
-	verb, _ := windows.UTF16PtrFromString("open")
-	target, _ := windows.UTF16PtrFromString(link)
-	if err := windows.ShellExecute(0, verb, target, nil, nil, windows.SW_SHOWNORMAL); err != nil {
+	if err := openInBrowser(link); err != nil {
 		return fmt.Errorf(t("没能打开浏览器：%w", "No browser could be opened: %w"), err)
 	}
 	return nil
@@ -268,7 +305,8 @@ func raise() bool {
 		var class, title [128]uint16
 		windows.GetClassName(w, &class[0], int32(len(class)))
 		getWindowText.Call(uintptr(w), uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
-		if windows.IsWindowVisible(w) && strings.HasPrefix(windows.UTF16ToString(class[:]), "Chrome_WidgetWin") && strings.HasSuffix(windows.UTF16ToString(title[:]), "Narwhal") {
+		if windows.IsWindowVisible(w) && (windows.UTF16ToString(class[:]) == windowClass ||
+			strings.HasPrefix(windows.UTF16ToString(class[:]), "Chrome_WidgetWin") && strings.HasSuffix(windows.UTF16ToString(title[:]), "Narwhal")) {
 			found = w
 			return 0
 		}

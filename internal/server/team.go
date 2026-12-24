@@ -145,7 +145,8 @@ func (h *Hub) proposePlan(ctx context.Context, lead store.Terminal, plan string)
 	if plan == "" {
 		return "", errors.New("the plan is empty")
 	}
-	if err := h.editTerminal(lead.ID, func(t *store.Terminal) { t.Plan, t.PlanState, t.PlanNote = plan, "pending", "" }); err != nil {
+	at := time.Now()
+	if err := h.editTerminal(lead.ID, func(t *store.Terminal) { t.Plan, t.PlanState, t.PlanNote, t.PlanAt = plan, "pending", "", &at }); err != nil {
 		return "", err
 	}
 	h.mu.Lock()

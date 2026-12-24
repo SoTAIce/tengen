@@ -10,7 +10,7 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 批准是怎么做的
 
-各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选菜单和需要打字的提问不会显示成按钮。
+各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选时逐项勾选，每一步都看画面确认；自己写的答案要先出现在画面上，才会提交。读不出来的提问仍在命令行里回答。
 
 ## 额度和账号是怎么来的
 
@@ -29,7 +29,7 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 | 目录 | 内容 |
 | --- | --- |
 | `internal/status` | 终端流扫描与 OSC 7501 解析 |
-| `cmd/narwhal-desktop` | Windows 桌面启动程序 |
+| `cmd/narwhal-desktop` | Windows 桌面程序：启动引擎，用 [go-webview2](https://github.com/wailsapp/go-webview2)（MIT）显示无边框窗口 |
 | `internal/sys` | 各操作系统的差异 |
 | `internal/term` | PTY 会话、回放、多屏共享，读取和回答画面上的菜单（用 [charmbracelet/x/vt](https://github.com/charmbracelet/x)，MIT） |
 | `internal/gitx` | worktree、diff、提交与合并 |

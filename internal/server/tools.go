@@ -84,8 +84,8 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 				param{name: "plan", about: "The plan in Markdown, in the language of the user"}))
 		}
 		return append(out,
-			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation.",
-				param{name: "agent", about: "Which agent", oneOf: ids},
+			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation. Always use this instead of running claude, codex or agy in a shell, where the user cannot follow them.",
+				param{name: "agent", about: "Which agent: " + known(ids), oneOf: ids},
 				param{name: "task", about: "The complete task, with all context, file names and what to report back"},
 				param{name: "name", about: "A few words that tell the user what this helper does", optional: true},
 				param{name: "model", about: "Another model of that agent, only if the user or the task asks for one." + models, optional: true}),
@@ -104,7 +104,7 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 	return []Tool{tool("delegate", "Hand a self-contained part of your work to a coding agent of another model ("+strings.Join(names, ", ")+") and get its final answer. "+
 		"It works in the same folder as you, can read and edit the files there, and sees nothing of this conversation. "+
 		"The call returns when it is done, which can take many minutes. Calls can run in parallel if the agents do not edit the same files.",
-		param{name: "agent", about: "Which agent should do it", oneOf: ids},
+		param{name: "agent", about: "Which agent should do it: " + known(ids), oneOf: ids},
 		param{name: "task", about: "The complete task, with all context, file paths and what to report back"})}
 }
 
@@ -127,6 +127,7 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question} {
 		*s = strings.TrimSpace(*s)
 	}
+	a.Agent = h.agents.ByName(a.Agent)
 	switch name {
 	case "plan":
 		return h.proposePlan(ctx, t, a.Plan)
@@ -142,4 +143,12 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 		return h.askLead(ctx, t, a.Question)
 	}
 	return h.Delegate(ctx, id, a.Agent, a.Task)
+}
+
+func known(ids []string) string {
+	var out []string
+	for _, id := range ids {
+		out = append(out, agent.Known(id))
+	}
+	return strings.Join(out, ", ")
 }

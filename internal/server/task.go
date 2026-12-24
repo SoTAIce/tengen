@@ -1,0 +1,79 @@
+package server
+
+import (
+	"cmp"
+	"errors"
+	"strings"
+
+	"narwhal/internal/agent"
+	"narwhal/internal/status"
+	"narwhal/internal/store"
+)
+
+// TaskEdit changes what the user calls a conversation and where it is listed.
+// What is nil stays as it is.
+type TaskEdit struct {
+	Name     *string `json:"name"`
+	Pinned   *bool   `json:"pinned"`
+	Archived *bool   `json:"archived"`
+}
+
+// EditTask applies an edit to all workspaces of a task. Archiving keeps files
+// and conversation, and ends the agents, which use memory while they rest.
+func (h *Hub) EditTask(id string, e TaskEdit) error {
+	in, own := map[string]bool{}, false
+	h.store.View(func(d *store.Data) {
+		for _, w := range d.Workspaces {
+			if (w.TaskID == id || w.TaskID == "" && w.ID == id) && id != "" && !w.Main {
+				in[w.ID], own = true, true
+			}
+		}
+	})
+	if !own {
+		return errNotFound
+	}
+	if e.Name != nil {
+		if *e.Name = shorten(strings.Join(strings.Fields(*e.Name), " "), 60); *e.Name == "" {
+			return errors.New("the name is empty")
+		}
+	}
+	if e.Archived != nil && *e.Archived {
+		var stop []string
+		for _, t := range h.Snapshot().Terminals {
+			if !in[t.WorkspaceID] {
+				continue
+			}
+			if t.Agent != agent.Shell && t.Running && t.Status.State == status.Working {
+				return errors.New("an agent is still at work in this conversation, stop it first")
+			}
+			stop = append(stop, t.ID)
+		}
+		h.stopSessions(stop)
+	}
+	defer h.changed()
+	return h.store.Update(func(d *store.Data) error {
+		for _, w := range d.Workspaces {
+			if !in[w.ID] {
+				continue
+			}
+			if e.Name != nil && w.Parent == "" {
+				w.Name = *e.Name
+			}
+			if e.Pinned != nil {
+				w.Pinned = *e.Pinned
+			}
+			if e.Archived != nil {
+				w.Archived = *e.Archived
+			}
+		}
+		return nil
+	})
+}
+
+// unarchive brings a conversation back that goes on.
+func (h *Hub) unarchive(workspaceID string) {
+	if w, _, err := h.workspace(workspaceID); err == nil && w.Archived {
+		no := false
+		h.EditTask(cmp.Or(w.TaskID, w.ID), TaskEdit{Archived: &no})
+	}
+}

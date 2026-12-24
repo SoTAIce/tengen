@@ -662,6 +662,7 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 		t.ID = store.NewID()
 	}
 	t.Prompt, t.CreatedAt, t.StartedAt = strings.TrimSpace(t.Prompt), now, now
+	h.unarchive(t.WorkspaceID)
 	t.Planned, t.Account = t.Planning, h.agents.Account(t.Agent)
 	t.Briefed = t.Prompt != "" && len(h.Tools(t)) > 0
 	if h.agents.PicksSession(t.Agent) {
@@ -956,6 +957,7 @@ func (h *Hub) relaunch(t store.Terminal, resume bool) error {
 	h.stopSessions([]string{t.ID})
 	defer h.changed()
 	t.Account = h.agents.Account(t.Agent)
+	h.unarchive(t.WorkspaceID)
 	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Account = t.Account }); err != nil {
 		return err
 	}

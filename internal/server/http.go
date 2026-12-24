@@ -133,6 +133,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	}) (any, error) {
 		return nil, h.DecidePlan(r.PathValue("id"), in.Approve, in.Note)
 	}))
+	api.HandleFunc("PATCH /api/tasks/{id}", handle(func(r *http.Request, in TaskEdit) (any, error) {
+		return nil, h.EditTask(r.PathValue("id"), in)
+	}))
 	api.HandleFunc("GET /api/workspaces/{id}/chat", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return h.Chat(r.PathValue("id"))
 	}))
@@ -180,10 +183,10 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	}))
 	api.HandleFunc("POST /api/models", handle(func(*http.Request, struct{}) (any, error) { h.refreshModels(); return nil, nil }))
 	api.HandleFunc("POST /api/terminals/{id}/answer", handle(func(r *http.Request, in struct {
-		Menu   string
-		Option int
+		Menu string
+		term.Choice
 	}) (any, error) {
-		return nil, h.Answer(r.PathValue("id"), in.Menu, in.Option)
+		return nil, h.Answer(r.PathValue("id"), in.Menu, in.Choice)
 	}))
 	api.HandleFunc("POST /api/terminals/{id}/interrupt", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Interrupt(r.PathValue("id"))

@@ -287,6 +287,9 @@ func claude(next lines) ([]Turn, error) {
 			}
 			t.seen(l.Timestamp, "")
 		case "assistant": // one message is spread over several lines
+			if l.Message.Model == "<synthetic>" && s == "No response requested." {
+				return // written when a conversation is opened again
+			}
 			t.answer(s, l.Message.ID != "" && l.Message.ID == current)
 			if s != "" {
 				current = l.Message.ID
@@ -298,7 +301,7 @@ func claude(next lines) ([]Turn, error) {
 			}
 			json.Unmarshal(l.Message.Content, &parts)
 			for _, p := range parts {
-				if p.Type == "tool_use" && p.Name != "ToolSearch" && p.Name != "TodoWrite" {
+				if p.Type == "tool_use" && p.Name != "ToolSearch" && p.Name != "TodoWrite" && p.Name != "AskUserQuestion" {
 					t.step(describe(p.Name, p.Input))
 				}
 			}
