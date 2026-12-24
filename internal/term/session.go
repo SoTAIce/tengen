@@ -539,6 +539,9 @@ func (s *Session) Send(text string) error {
 	s.mu.Lock()
 	paste := s.scan.Mode(2004)
 	s.mu.Unlock()
+	if s.asks() {
+		return ErrAsks
+	}
 	first, rest, multi := strings.Cut(text, "\n")
 	if multi && !paste {
 		// Without bracketed paste each newline would submit on its own.
@@ -557,6 +560,59 @@ func (s *Session) Send(text string) error {
 	// drop an Enter that comes too soon.
 	time.Sleep(200*time.Millisecond + min(time.Duration(len(text))*time.Millisecond/4, time.Second))
 	s.settle(len(text) > 300)
+	if s.asks() { // since a moment ago, and Enter would say yes
+		go s.enterLater()
+		return nil
+	}
+	return s.enter()
+}
+
+// ErrAsks is returned for messages to a program that asks for permission.
+var ErrAsks = errors.New("the agent waits for an answer first")
+
+// asks tells whether Enter would answer a question for permission. The question
+// can be on the screen a moment before the program reports it. When no report
+// comes it is an old one, or a text that looks alike.
+func (s *Session) asks() bool {
+	for end := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+		s.mu.Lock()
+		st, shown := s.statusLocked(), false
+		if s.screen != nil && st.State == status.Working && !s.exited {
+			p := s.screen.prompt()
+			shown = p != nil && permits.MatchString(p.Text)
+		}
+		exited := s.exited
+		s.mu.Unlock()
+		if exited || !shown || time.Now().After(end) {
+			return !exited && st.State == status.Blocked && st.Kind == "permission"
+		}
+	}
+}
+
+var permits = regexp.MustCompile(`(?im)^\s*(do you want to [^\n]*\?|run this command\?|allow [^\n]*\?|would you like to (run|make) the\b.*)\s*$`)
+
+// enterLater sends what was typed once the question that came in between is
+// answered.
+func (s *Session) enterLater() {
+	for clear := 0; clear < 8; time.Sleep(50 * time.Millisecond) {
+		clear++
+		if s.asks() {
+			clear = 0
+		}
+		if s.Info().Exited {
+			return
+		}
+	}
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if s.asks() {
+		go s.enterLater()
+		return
+	}
+	s.enter()
+}
+
+func (s *Session) enter() error {
 	err := s.write([]byte("\r"))
 	// What follows Enter is work, not echo.
 	s.mu.Lock()

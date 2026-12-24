@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,14 +20,6 @@ import (
 // about most other things, and leaves to the user whatever can do harm outside
 // of that copy. Neither ever allows more than this one time.
 
-type risk int
-
-const (
-	harmless risk = iota // only looks at files of its own copy
-	unclear              // the lead decides
-	serious              // only the user decides
-)
-
 // leadTime is how long a lead may take before the user is asked.
 var leadTime = 3 * time.Minute
 
@@ -36,6 +27,7 @@ var leadTime = 3 * time.Minute
 type request struct {
 	menu     string
 	what     string // the command, or the file
+	whole    string // the command without the breaks of the terminal, if known
 	file     bool
 	once, no int
 }
@@ -43,7 +35,7 @@ type request struct {
 var (
 	yesOnce     = regexp.MustCompile(`(?i)^yes(, (proceed|run( the)? command|run it|allow( once| (creation|edit)( of this file)?)?|continue|accept|create|make this edit))?( ?\(y\))?$`)
 	noOption    = regexp.MustCompile(`(?i)^no\b`)
-	claudeAsks  = regexp.MustCompile(`(?is)^\s*bash command\n([^\n]*\n)*?\s*\n(.+?)\n\s*\n\s*do you want to proceed\?\s*$`)
+	claudeAsks  = regexp.MustCompile(`(?is)^\s*(?:bash|powershell) command\n([^\n]*\n)*?\s*\n(.+?)\n\s*\n\s*do you want to proceed\?\s*$`)
 	codexAsks   = regexp.MustCompile(`(?is)^\s*would you like to run the following\s+command\?\s*\n(.*?\n)??\s*\$ (.+?)\s*$`)
 	agyAsks     = regexp.MustCompile(`(?is)^\s*requesting permission for:\n(.+?)\n\s*\n\s*run this command\?\s*$`)
 	claudeFile  = regexp.MustCompile(`(?is)^\s*(?:create|edit|overwrite|update) file\n\s*([^\n]+)\n`)
@@ -72,16 +64,18 @@ func readRequest(p *term.Prompt, msg string) (request, error) {
 	if r.once < 0 || r.no < 0 {
 		return r, unsure
 	}
-	for _, ask := range []*regexp.Regexp{claudeAsks, codexAsks, agyAsks} {
-		if m := ask.FindStringSubmatch(p.Text); m != nil {
-			r.what = dedent(m[len(m)-1])
-			// The terminal breaks long lines. What the CLI reports is whole.
-			bare := func(s string) string { return strings.Join(strings.Fields(s), "") }
-			if said := askedOnMenu.ReplaceAllString(msg, ""); said != msg && bare(said) == bare(r.what) {
-				r.what = strings.TrimSpace(said)
-			}
+	if shown, ok := shownCommand(p.Text); ok {
+		r.what, r.whole = shown, shown
+		// Codex does not report what it asks, but shows its question from the
+		// beginning, and only one. The others report it.
+		if codexAsks.MatchString(p.Text) && !askedOnMenu.MatchString(msg) {
 			return r, nil
 		}
+		r.what, r.whole, ok = reported(shown, msg)
+		if !ok {
+			return r, unsure
+		}
+		return r, nil
 	}
 	for _, ask := range []*regexp.Regexp{claudeFile, agyFile} {
 		if m := ask.FindStringSubmatch(p.Text); m != nil {
@@ -92,161 +86,58 @@ func readRequest(p *term.Prompt, msg string) (request, error) {
 	return r, unsure
 }
 
+func shownCommand(text string) (string, bool) {
+	for _, ask := range []*regexp.Regexp{claudeAsks, codexAsks, agyAsks} {
+		if m := ask.FindStringSubmatch(text); m != nil {
+			return dedent(m[len(m)-1]), true
+		}
+	}
+	return "", false
+}
+
+func bare(s string) string { return strings.Join(strings.Fields(s), "") }
+
+// reported compares a command on the screen with what the CLI reports. On the
+// screen the terminal breaks long lines, a warning can follow, and the command
+// can hold lines that look like another question. In the report all is there,
+// but in one line.
+func reported(shown, msg string) (what, whole string, ok bool) {
+	said := askedOnMenu.ReplaceAllString(msg, "")
+	if said == msg || bare(said) == "" {
+		return "", "", false
+	}
+	parts := strings.Split(shown, "\n\n")
+	for i := range parts {
+		if what = strings.Join(parts[:i+1], "\n\n"); bare(what) == bare(said) {
+			return what, strings.TrimSpace(said), true
+		}
+	}
+	return "", "", false
+}
+
+// doubtful tells whether a question shows something else than the CLI reports.
+// Then the user has to look at the terminal.
+func doubtful(p *term.Prompt, msg string) bool {
+	if !askedOnMenu.MatchString(msg) || p.Multi {
+		return false
+	}
+	shown, ok := shownCommand(p.Text)
+	if !ok {
+		return true
+	}
+	if _, _, ok = reported(shown, msg); ok {
+		return false
+	}
+	said, short := strings.CutSuffix(askedOnMenu.ReplaceAllString(msg, ""), "…") // only its beginning is reported
+	return !short || !strings.HasPrefix(bare(shown), bare(said))
+}
+
 func dedent(s string) string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		out = append(out, strings.TrimSpace(l))
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
-}
-
-// harmful finds words that may do damage wherever they stand in a command, also
-// inside of quotes, where another shell may run them.
-var harmful = regexp.MustCompile(`(?i)(^|[^\w.-])(` + strings.Join([]string{
-	`rm`, `rmdir`, `unlink`, `shred`, `del`, `erase`, `rd`, `remove-\w+`, `clear-\w+`, `format-\w+`, `format\s+[a-z]:`, `mkfs\S*`, `dd`, `truncate`, `fdisk`, `diskpart`,
-	`sudo`, `su`, `doas`, `runas`, `start-process`, `chmod`, `chown`, `icacls`, `takeown`, `set-acl`, `set-executionpolicy`,
-	`curl`, `wget`, `invoke-\w+`, `iwr`, `irm`, `iex`, `certutil`, `bitsadmin`, `ssh`, `scp`, `sftp`, `rsync`, `ftp`, `nc`, `ncat`, `telnet`,
-	`apt`, `apt-get`, `yum`, `dnf`, `brew`, `choco`, `winget`, `scoop`, `snap`, `pacman`, `install`, `npx`, `pnpx`, `bunx`, `uvx`, `pipx`, `dlx`, `publish`, `deploy`,
-	`(npm|pnpm|yarn|bun|cargo|poetry|uv|composer|dotnet|go|gem|pip3?)\s+(add|i|ci|get|update|upgrade|up|link|login|global|exec|x|create|init)`,
-	`git\b.*\s(push|pull|fetch|clone|remote|config|clean|reset|rebase|filter-\w+|stash|worktree|update-ref|reflog|gc|prune|submodule|replace|notes|hook|credential)`, `git\b.*\s(branch|tag)\s.*-\w*`,
-	`kill`, `pkill`, `killall`, `taskkill`, `stop-\w+`, `shutdown`, `reboot`, `restart-\w+`, `systemctl`, `launchctl`, `crontab`, `at`, `schtasks`, `reg`, `regedit`, `setx`, `sc`, `net`, `netsh`, `ln`, `mklink`, `new-item\b.*link`,
-	`docker`, `podman`, `kubectl`, `terraform`, `aws`, `gcloud`, `az`, `gh`, `heroku`, `vercel`, `netlify`, `mysql`, `psql`, `mongo\w*`, `redis-cli`, `eval`, `exec`, `source`,
-	`rmtree`, `rmsync`, `unlinksync`, `removeall`, `os\.(remove|system|unlink)`, `subprocess`, `child_process`, `shutil`, `requests`, `urllib\S*`, `fetch`, `base64`, `frombase64string`, `-enc\w*`, `narwhal`, `claude`, `codex`, `agy`,
-	`tokens?`, `secrets?`, `passwords?`, `credentials?`, `id_rsa\S*`,
-}, `|`) + `)($|[^\w-])|-delete\b|--force\b|--hard\b|\.env\b|\.ssh\b|\.aws\b|\.npmrc|\.netrc|\.git[/\\]`)
-
-// readers only show something. For some, options that write are excluded below.
-var readers = strings.Fields(`ls dir pwd cat type head tail wc grep egrep fgrep rg findstr find tree file stat du df date echo printf sort uniq cut nl diff cmp basename dirname which where whoami uname true test
-	get-childitem gci get-content gc select-string get-location get-item test-path measure-object select-object sort-object format-table format-list out-string`)
-
-var gitReaders = strings.Fields(`status log diff show blame ls-files ls-tree rev-parse describe shortlog cat-file grep`)
-
-// judge tells how much harm a command can do that runs in dir.
-func judge(command, dir string) risk {
-	switch command = strings.TrimSpace(command); {
-	case command == "" || leaves(command, dir):
-		return serious
-	case onlyReads(command):
-		return harmless
-	case harmful.MatchString(command):
-		return serious
-	}
-	return unclear
-}
-
-// onlyReads is true for commands that are certain to change and to start
-// nothing.
-func onlyReads(command string) bool {
-	// Anything that a shell would work out first cannot be read here.
-	if strings.ContainsAny(command, "`$<>\n\r{}!^%\\") {
-		return false
-	}
-	parts, ok := split(command)
-	if !ok {
-		return false
-	}
-	for _, words := range parts {
-		name, rest := strings.ToLower(words[0]), words[1:]
-		if name == "git" && len(rest) > 0 && slices.Contains(gitReaders, rest[0]) {
-			rest = rest[1:]
-		} else if !slices.Contains(readers, name) {
-			return false
-		}
-		if slices.ContainsFunc(rest, does) {
-			return false
-		}
-	}
-	return true
-}
-
-// does finds options with which readers write a file or run something.
-func does(word string) bool { return acting.MatchString(word) }
-
-var acting = regexp.MustCompile(`(?i)^(-o.*|--output.*|-delete|-exec.*|-ok.*|-fprint.*|-fls|--pre.*|--ext-diff|--textconv|--open-files.*|--files0-from.*|--compress-program.*|-T.*|--temporary.*|-s|--set.*|-C|--no-index|-outvariable|-ov|-pipelinevariable)$`)
-
-// split cuts a command into its parts, and these into words. Quotes only keep
-// words together; everything else that is special has been refused before.
-func split(command string) (parts [][]string, ok bool) {
-	var words []string
-	var word strings.Builder
-	quote, open := rune(0), false
-	end := func() {
-		if open {
-			words = append(words, word.String())
-		}
-		word.Reset()
-		open = false
-	}
-	part := func() bool {
-		end()
-		if len(words) == 0 {
-			return false
-		}
-		parts, words = append(parts, words), nil
-		return true
-	}
-	runes := []rune(command)
-	for i := 0; i < len(runes); i++ {
-		switch c := runes[i]; {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			} else {
-				word.WriteRune(c)
-			}
-		case c == '"' || c == '\'':
-			quote, open = c, true
-		case c == ' ' || c == '\t':
-			end()
-		case c == '&' && (i+1 >= len(runes) || runes[i+1] != '&'):
-			return nil, false // runs on in the background
-		case c == '&' || c == '|' || c == ';':
-			if !part() {
-				return nil, false
-			}
-			if i+1 < len(runes) && runes[i+1] == c && c != ';' {
-				i++
-			}
-		case c == '(' || c == ')':
-			return nil, false
-		default:
-			word.WriteRune(c)
-			open = true
-		}
-	}
-	return parts, quote == 0 && part()
-}
-
-var switches = regexp.MustCompile(`^/[a-zA-Z?]$`)
-
-var somePath = regexp.MustCompile(`(?i)(?:^|[\s"'=:(,;|&<>@])((?:[a-z]:[\\/]|\\\\|/|~|\.\.(?:[\\/]|$|[\s"']))[^\s"'|;&<>()]*)`)
-
-var home = regexp.MustCompile(`(?i)\$\{?home\b|\$\{?env:|\$\{?(userprofile|appdata|tmpdir|temp)\b|%\w+%`)
-
-// leaves tells whether a command names a place outside of dir.
-func leaves(command, dir string) bool {
-	if home.MatchString(command) {
-		return true
-	}
-	for _, m := range somePath.FindAllStringSubmatch(command, -1) {
-		if p := m[1]; !inFolder(p, dir) && p != "/dev/null" && !switches.MatchString(p) { // switches of Windows programs
-			return true
-		}
-	}
-	return false
-}
-
-func inFolder(p, dir string) bool {
-	slash := func(s string) string { return strings.ReplaceAll(s, `\`, "/") }
-	p, dir = slash(p), path.Clean(slash(dir))
-	if strings.HasPrefix(p, "~") || strings.Contains(p, "..") || strings.HasPrefix(p, "//") {
-		return false
-	}
-	p = path.Clean(p)
-	if len(dir) > 1 && dir[1] == ':' { // Windows does not tell cases apart
-		p, dir = strings.ToLower(p), strings.ToLower(dir)
-	}
-	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 // pending is a permission that a lead decides on now.
@@ -295,10 +186,16 @@ func (h *Hub) guard(ctx context.Context, lead string, t store.Terminal) {
 		if err != nil {
 			return true
 		}
+		// Only the lead of the whole team decides, or a helper could allow its own
+		// wishes to a helper of its own.
+		decides := h.top(p).Decides
 		c := h.crew
 		c.mu.Lock()
-		c.guarded[t.ID] = p.Decides
+		c.guarded[t.ID] = decides
 		now := c.judging[t.ID]
+		if now != nil && !now.user && !decides {
+			now.user, now.why = true, "" // switched off while the lead was thinking
+		}
 		if !asks(x) || x.Menu == nil {
 			// Between two questions it is not blocked for a moment, so that the same
 			// one can come again.
@@ -325,28 +222,31 @@ func (h *Hub) guard(ctx context.Context, lead string, t store.Terminal) {
 			return false
 		}
 		c.mu.Unlock()
-		h.consider(p, t, x)
+		h.consider(p, t, x, decides)
 		return false
 	})
 }
 
 // consider decides who answers a new question for permission.
-func (h *Hub) consider(lead, t store.Terminal, x TerminalView) {
+func (h *Hub) consider(lead, t store.Terminal, x TerminalView, decides bool) {
 	r, err := readRequest(x.Menu, x.Status.Msg)
 	now := &pending{request: r, since: time.Now(), user: true}
 	w, _, werr := h.workspace(t.WorkspaceID)
 	level := serious
-	if lead.Decides && err == nil && werr == nil {
+	if decides && err == nil && werr == nil {
 		switch {
 		case !r.file:
-			level = judge(r.what, w.Path)
+			level = max(judge(r.what, w.Path), judge(r.whole, w.Path))
 		case path.IsAbs(strings.ReplaceAll(r.what, `\`, "/")) && inFolder(r.what, w.Path) || len(r.what) > 2 && r.what[1] == ':' && inFolder(r.what, w.Path):
 			level = unclear
 		}
 	}
 	now.user = level == serious
-	if now.user && lead.Decides && err == nil {
+	if now.user && decides && err == nil {
 		now.why = "risk"
+	}
+	if level == unclear && lead.Parent != "" {
+		level, now.user = serious, true
 	}
 	c := h.crew
 	c.mu.Lock()
@@ -389,10 +289,13 @@ func (h *Hub) decide(lead store.Terminal, id, decision, reason string) (string, 
 	if err != nil {
 		return "", err
 	}
+	if lead, err = h.terminal(lead.ID); err != nil {
+		return "", err
+	}
 	c := h.crew
 	c.mu.Lock()
 	now := c.judging[id]
-	if now == nil || now.user {
+	if now == nil || now.user || !lead.Decides || lead.Parent != "" {
 		c.mu.Unlock()
 		if now != nil {
 			return "", errors.New("the user decides on this one, call wait")

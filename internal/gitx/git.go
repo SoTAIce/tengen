@@ -171,6 +171,13 @@ func RemoveWorktree(repo, path, branch, base string, force bool) (kept bool, err
 	return err != nil, nil
 }
 
+// RepairWorktrees tells a repository and its worktrees where they are after any
+// of them has been moved.
+func RepairWorktrees(repo string, paths []string) error {
+	_, err := git(repo, append([]string{"worktree", "repair"}, paths...)...)
+	return err
+}
+
 // Dirty reports uncommitted or untracked files.
 func Dirty(dir string) (bool, error) {
 	out, err := git(dir, "status", "--porcelain")

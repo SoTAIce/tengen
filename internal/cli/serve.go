@@ -55,6 +55,9 @@ func serve(args []string) error {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
+	if moving(home) {
+		return errors.New("the data is being moved to another place, wait until that is done")
+	}
 	lock, err := os.OpenFile(filepath.Join(home, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err

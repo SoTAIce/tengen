@@ -202,11 +202,15 @@ var (
 	ticks      = regexp.MustCompile(`\s*[✔✓☑☒☐]`)
 	submitLine = regexp.MustCompile(`^[\s│┃|]*([❯›>▶→•●]\s*)?(?:Submit|Next)[\s│┃|]*$`)
 	answerKeys = regexp.MustCompile(`(?i)^\s*enter submit\b.*\besc\b`)
-	edges      = regexp.MustCompile(`^\s*[│┃]\s?|\s*[│┃]\s*$`)
+	// asksToRun begins a question for permission. The command below it can hold
+	// the same words, and lines across the screen, to look like another one.
+	asksToRun   = regexp.MustCompile(`(?i)^\s*((bash|powershell) command|would you like to (run|make) the\b.*|requesting permission for:)\s*$`)
+	hiddenLines = regexp.MustCompile(`(?i)[…⋯]\s*\(?\+?\d+ (more )?lines?\b`)
+	edges       = regexp.MustCompile(`^\s*[│┃]\s?|\s*[│┃]\s*$`)
 )
 
 // maxPromptLines is how much is shown of what a menu is about.
-const maxPromptLines = 40
+const maxPromptLines = 200
 
 // findPrompt looks for the last menu on the screen: options numbered from 1, of
 // which one is marked.
@@ -298,20 +302,31 @@ func menuEndingAt(lines []string, end int) *Prompt {
 		}
 		from--
 	}
-	p.Cut = from == 0 && seen > 1 && strings.TrimSpace(lines[0]) != ""
+	p.Cut = from == 0 && seen > 1 && strings.TrimSpace(lines[0]) != "" || first-from == maxPromptLines
+	heads, head := 0, 0
+	for i, l := range lines[:first] {
+		if asksToRun.MatchString(edges.ReplaceAllString(l, "")) {
+			heads, head = heads+1, i
+		}
+	}
+	if heads == 1 { // Codex draws no line above its question
+		from, p.Cut = head, false
+	} else if heads > 1 {
+		p.Cut = true // one of them is not real
+	}
 	var text []string
 	for _, l := range lines[from:first] {
-		if ruleLine.MatchString(l) {
+		if ruleLine.MatchString(l) && (heads == 0 || !strings.Contains(l, "--")) {
 			continue
 		}
+		p.Cut = p.Cut || hiddenLines.MatchString(l)
 		l = strings.TrimRight(edges.ReplaceAllString(l, ""), " ")
 		if l == "" && (len(text) == 0 || text[len(text)-1] == "") {
 			continue
 		}
 		text = append(text, l)
 	}
-	// Codex draws no line above its question.
-	for i := len(text) - 1; i > 0; i-- {
+	for i := len(text) - 1; i > 0 && heads == 0; i-- {
 		if strings.HasPrefix(strings.TrimSpace(text[i]), "Would you like to ") {
 			text, p.Cut = text[i:], false
 			break

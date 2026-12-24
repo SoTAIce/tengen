@@ -193,6 +193,10 @@ func (h *Hub) Snapshot() State {
 				t.Status = exitStatus(info)
 			}
 		}
+		if asks(*t) && t.Menu != nil && !t.Menu.Cut && doubtful(t.Menu, t.Status.Msg) {
+			menu := *t.Menu
+			menu.Cut, t.Menu = true, &menu
+		}
 		t.Question, t.Judge = h.crew.question(t.ID), h.crew.judge(t.ID, asks(*t))
 		if t.PlanState == "pending" && t.Running {
 			t.Status = term.Status{State: status.Blocked, Kind: "plan", Reported: true}

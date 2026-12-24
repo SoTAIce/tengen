@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,10 @@ func (h *Hub) servePage(w http.ResponseWriter, r *http.Request) {
 	hd.Set("Referrer-Policy", "no-referrer")
 	hd.Set("Cross-Origin-Resource-Policy", "same-origin")
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if strings.ContainsAny(name, `\:`) && runtime.GOOS == "windows" { // these separate names there as well
+		http.NotFound(w, r)
+		return
+	}
 	for _, part := range strings.Split(name, "/") {
 		if strings.EqualFold(part, ".git") || strings.HasPrefix(strings.ToLower(part), ".env") {
 			http.NotFound(w, r)

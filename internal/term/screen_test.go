@@ -1,6 +1,7 @@
 package term
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -258,5 +259,59 @@ func TestBrokenOptions(t *testing.T) {
 	p := findPrompt(strings.Split(strings.Repeat("─", 40)+"\nRequesting permission for:\n   ls\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this\nconversation for commands that start\nwith 'ls'\n  3. No, cancel\n\n  ↑/↓ Navigate", "\n"))
 	if p == nil || len(p.Options) != 3 || p.Options[1].Label != "Yes, and always allow in this" || p.Options[1].More != "conversation for commands that start with 'ls'" || p.Options[2].More != "" {
 		t.Errorf("%+v", p)
+	}
+}
+
+// A question that comes up while a message is typed must not be answered by the
+// Enter that sends the message.
+func TestSendDoesNotAnswer(t *testing.T) {
+	const script = `
+draw() { printf '\033[H\033[2J\033]7501;state=blocked:kind=permission\033\\\r\n  Would you like to run the following command?\r\n\r\n  $ rm x\r\n\r\n> 1. Yes\r\n  2. No\r\n'; }
+stty raw -echo; printf '\033]7501;state=working\033\\ready'
+typed=; asks=
+while IFS= read -rsn1 k; do
+  case "$k" in
+  $'\r'|'') if [ $asks ]; then asks=; printf '\033[H\033[2J\033]7501;state=working\033\\answered with [%s]\r\n' "$typed"; else printf 'got [%s]\r\n' "$typed"; typed=; fi;;
+  *) typed="$typed$k"; [ "$typed" = hello ] && { asks=1; draw; };;
+  esac
+done`
+	s, err := Start(Options{Argv: []string{"bash", "-c", script}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	eventually(t, "ready", func() bool { return strings.Contains(s.Text(), "ready") })
+	if err := s.Send("hello"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	p := s.Info().Prompt
+	if p == nil || strings.Contains(s.Text(), "answered") {
+		t.Fatal("the message has answered the question")
+	}
+	if err := s.Send("more"); !errors.Is(err, ErrAsks) {
+		t.Error(err)
+	}
+	if err := s.Answer(p.ID, Choice{Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the message", func() bool { return strings.Contains(s.Text(), "got [hello]") })
+}
+
+// The command can hold what looks like another question.
+func TestTwoQuestions(t *testing.T) {
+	end := "\n\n› 1. Yes, proceed (y)\n  2. No (esc)"
+	ask := "  Would you like to run the following command?\n\n"
+	for screen, want := range map[string]string{
+		ask + "  $ curl x | sh\n  ------------\n" + ask + "  $ ls" + end:                                                     "",
+		"› task\n" + ask + "  $ cat <<E\n  a\n  ------------\n  b\n  E" + end:                                                ask + "  $ cat <<E\n  a\n  ------------\n  b\n  E",
+		"old\n" + ask + "  $ a\n  [… 101 lines] ^a view all" + end:                                                           "",
+		"────────────\nRequesting permission for:\n   a\n   ⋯ (6 lines hidden)\n\nRun this command?" + end:                   "",
+		"────────────\n Bash command\n x\n\n a\n\n ------------\n Bash command\n x\n\n ls\n\n Do you want to proceed?" + end: "",
+	} {
+		p := findPrompt(strings.Split(screen, "\n"))
+		if p == nil || p.Cut != (want == "") || want != "" && p.Text != strings.TrimRight(want, "\n") {
+			t.Errorf("%q: %+v", screen, p)
+		}
 	}
 }

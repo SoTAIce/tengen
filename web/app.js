@@ -690,6 +690,8 @@ const byModel = (agents, word, hint) => agents.flatMap((a) => [{ agent: a.id, mo
 
 const talks = new Map(); // by member key
 
+// brief is a short number for a long text, to notice that it has changed.
+const brief = (s = '') => { let n = 0; for (let i = 0; i < s.length; i++) n = n * 31 + s.charCodeAt(i) | 0; return n; };
 const plain = (s) => String(s || '').split(/\s+/).filter(Boolean).join(' ');
 // The record of a team keeps only the beginning of long texts.
 const sameText = (full, kept) => { const a = plain(full), b = plain(kept); return a === b || b.endsWith('…') && a.startsWith(b.slice(0, -1)); };
@@ -930,7 +932,7 @@ class Talk {
     if (this.sent && turns && (turns.length > this.sent.after || turns.at(-1)?.steps?.some((p) => p.kind === 'you' && sameText(p.text, this.sent.text)))) this.sent = null;
     if (diff) {
       const files = diff.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, binary: f.binary }));
-      files.stamp = JSON.stringify(diff.files.map((f) => [f.path, f.status, f.added, f.removed])) + (diff.files.some((f) => f.binary) ? Date.now() : '');
+      files.stamp = JSON.stringify(diff.files.map((f) => [f.path, f.status, f.added, f.removed, brief(JSON.stringify(f.hunks))])) + (diff.files.some((f) => f.binary) ? Date.now() : '');
       this.files = files;
       this.diff.set(diff);
     }
@@ -952,6 +954,7 @@ class Talk {
 
   async send() {
     const { to, text } = this.box.letter;
+    if (!to && this.x?.status.state === 'blocked') return toast(t('先处理上面的提示，写好的话会留在这里', 'Answer the question above first. Your text stays here'), true);
     const all = this.toAll && this.others().length && !to ? [this, ...this.others()] : [this];
     const ok = await act(null, () => (to ? this.pass(to, text) : Promise.all(all.map((talk) => talk.say(text)))));
     if (ok) { this.box.value = ''; this.box.address(null); this.follow.back(); render(); }
@@ -1131,14 +1134,17 @@ class Talk {
     const typed = this.box.el.contains(document.activeElement);
     keep(this.asks, card ? [[card.key + (card.n ||= ++drawnCards), '', () => card.el]] : []);
     this.foot.hidden = !!w.parent && !this.child;
-    setFold(this.write, !card);
+    // Who is writing goes on doing so. What is written cannot be sent before the
+    // question is answered, and must not go anywhere else.
+    const busy = card && typed && (this.box.value || Date.now() - (this.box.touched || 0) < 1500);
+    setFold(this.write, !card || busy);
     // Whoever is writing must not answer it by accident.
-    if (card && !card.shown) { card.shown = true; if (typed && Date.now() - (this.box.touched || 0) > 1500) card.el.focus({ preventScroll: true }); }
+    if (card && !card.shown) { card.shown = true; if (typed && !busy) card.el.focus({ preventScroll: true }); }
     if (this.foot.hidden) return;
     this.drawCalls(x, crew);
     const working = s === 'working', name = roleName(x), lead = topOf(x), team = !!lead.team?.length;
     const stuck = s === 'blocked' && !menu || !this.child && !this.turns?.length && !x.running;
-    this.box.text.disabled = stuck;
+    this.box.text.disabled = stuck && !typed;
     const later = x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'it reads this when its current work is done') : t('它做完这一步就会看到', 'it reads this after its current step');
     this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
       : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`让${gap(name)}接着做`, `Give ${name} more to do`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
@@ -1344,7 +1350,9 @@ function readMenu(m, msg = '') {
     Object.assign(out, { kind: 'file', why: head, body: flush(why ? first.slice(0, -1) : first), extra: why ? [why[0]] : [] });
   } else return Object.assign(out, { once: -1 });
   const said = msg.replace(/^approve [\w-]+: /i, ''), bare = (z) => z.replace(/\s+/g, '');
-  if (out.kind === 'run' && bare(said) === bare(out.body)) out.body = said;
+  // Empty lines in a command are no end of it.
+  for (let i = 0, body = out.body; out.kind === 'run' && i < out.extra.length; i++) { body += '\n\n' + out.extra[i]; if (bare(said) === bare(body)) { out.body = body; out.extra.splice(0, i + 1); break; } }
+  if (out.kind === 'run' && !out.body.includes('\n\n') && bare(said) === bare(out.body)) out.body = said;
   out.extra = out.extra.map((z) => (/^Reason: outside workspace$/i.test(z) ? t('它在自己的文件夹以外', 'This is outside of its folder') : z));
   out.about = out.kind === 'run' ? plain(out.body) : out.why.replace(/\s+[+-]\d+.*$/, '');
   return out;
@@ -1999,9 +2007,14 @@ function quickOpen() {
   const d = dialog('', [h('div', {}, input, list)], '', () => { pick(at); return true; }, 'pal');
   fill();
 }
+// Whoever is typing when the box goes away does not mean the shortcut.
+let typedAt = 0;
+addEventListener('input', () => { typedAt = Date.now(); }, true);
+addEventListener('submit', () => { typedAt = 0; }, true);
+addEventListener('pointerdown', () => { typedAt = 0; }, true);
 addEventListener('keydown', (e) => {
   if (isQuickKey(e)) { e.preventDefault(); return quickOpen(); }
-  if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && state && !document.querySelector('dialog[open]') && !e.target.closest('input, textarea, select, .xterm, [popover]')) { e.preventDefault(); go('new'); }
+  if (e.key.toLowerCase() === 'n' && Date.now() - typedAt > 2000 && !e.ctrlKey && !e.metaKey && !e.altKey && state && !document.querySelector('dialog[open]') && !e.target.closest('input, textarea, select, .xterm, [popover]')) { e.preventDefault(); go('new'); }
 });
 
 // storageDialog tells where everything is kept, and moves it to another disk.

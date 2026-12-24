@@ -73,27 +73,21 @@ func Dir(dir, to string, progress func(done, all int64)) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	all, files := Size(real)
+	all, _ := Size(real)
 	if free, err := sys.Free(parent); err == nil && int64(free) < all+all/20 {
 		return fmt.Errorf("not enough room in %s: %d MB are needed, %d MB are free", parent, (all+all/20)>>20, free>>20)
 	}
-	part := to + ".part"
-	if err := os.RemoveAll(part); err != nil {
+	part, err := os.MkdirTemp(parent, filepath.Base(to)+".part-*")
+	if err != nil {
 		return err
 	}
 	var done int64
-	err = copyTree(real, part, func(n int64) {
-		done += n
-		if progress != nil {
-			progress(done, all)
+	c := &copier{from: real, link: dir, seen: map[string]stamp{}, wrote: func(n int64) {
+		if done += n; progress != nil {
+			progress(min(done, all), all)
 		}
-	})
-	if err == nil {
-		if bytes, n := Size(part); bytes != all || n != files {
-			err = fmt.Errorf("the copy is not complete: %d of %d files", n, files)
-		}
-	}
-	if err == nil {
+	}}
+	if err = c.tree(real, part); err == nil {
 		err = os.Rename(part, to)
 	}
 	if err != nil {
@@ -101,28 +95,54 @@ func Dir(dir, to string, progress func(done, all int64)) error {
 		return err
 	}
 
-	// From here on the copy is what counts.
-	undo := func(err error) error { return errors.Join(err, os.RemoveAll(to)) }
-	if real != dir { // dir is the link of an earlier move
-		if err := os.Remove(dir); err != nil {
-			return undo(err)
-		}
-		if err := sys.LinkDir(to, dir); err != nil {
-			return undo(errors.Join(err, sys.LinkDir(real, dir)))
-		}
-		return leftover(real)
+	undo := func(errs ...error) error { return errors.Join(append(errs, os.RemoveAll(to))...) }
+	moved := sys.IsLink(dir) // by an earlier move; real is not dir also when a folder above it is a link
+	source := dir
+	if moved {
+		source = real
 	}
-	old := dir + ".old"
-	if err := os.RemoveAll(old); err != nil {
+	old, err := unused(source + ".old")
+	if err != nil {
 		return undo(err)
 	}
-	if err := retry(func() error { return os.Rename(dir, old) }); err != nil {
-		return undo(fmt.Errorf("a program still uses %s: %w", dir, err))
+	if err := retry(func() error { return os.Rename(source, old) }); err != nil {
+		return undo(fmt.Errorf("a program still uses %s: %w", source, err))
+	}
+	// Nobody finds the old files any more. What was written since they were
+	// copied is copied now.
+	c.wrote = func(int64) {}
+	if err := c.tree(old, to); err != nil {
+		return undo(err, os.Rename(old, source))
+	}
+	if moved {
+		if err := os.Remove(dir); err != nil {
+			return undo(err, os.Rename(old, source))
+		}
 	}
 	if err := sys.LinkDir(to, dir); err != nil {
-		return undo(errors.Join(err, os.Rename(old, dir)))
+		err = undo(err, os.Rename(old, source))
+		if moved {
+			err = errors.Join(err, sys.LinkDir(real, dir))
+		}
+		return err
+	}
+	if err := c.tree(old, to); err != nil { // by a program that had a file open
+		return fmt.Errorf("%w, they are in %s: %v", ErrLeftover, old, err)
 	}
 	return leftover(old)
+}
+
+// unused finds a name that does not exist yet.
+func unused(name string) (string, error) {
+	for i := 1; i < 1000; i++ {
+		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+		name = fmt.Sprintf("%s%d", strings.TrimRight(name, "0123456789"), i)
+	}
+	return "", errors.New("no name is free for the old files")
 }
 
 // ErrLeftover is returned when all is moved, but the old files are still there.
@@ -156,14 +176,30 @@ func retry(f func() error) (err error) {
 	return err
 }
 
-func copyTree(from, to string, wrote func(int64)) error {
-	type stamp struct {
+type stamp struct {
+	size int64
+	time time.Time
+}
+
+// copier copies a folder, and when asked again what has changed since.
+type copier struct {
+	from  string // where the files really are at first
+	link  string // the path that will always lead to them
+	seen  map[string]stamp
+	wrote func(int64)
+}
+
+func (c *copier) tree(from, to string) error {
+	type folder struct {
 		path string
 		info fs.FileInfo
 	}
-	var dirs []stamp
+	var dirs []folder
 	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && path != from {
+				return nil // deleted meanwhile
+			}
 			return err
 		}
 		rel, err := filepath.Rel(from, path)
@@ -172,21 +208,42 @@ func copyTree(from, to string, wrote func(int64)) error {
 		}
 		target := filepath.Join(to, rel)
 		info, err := d.Info()
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && path != from {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		switch {
 		case sys.IsLink(path) && path != from:
-			err := copyLink(path, target)
-			if err == nil && d.IsDir() {
+			if _, there := c.seen[rel]; !there {
+				os.Remove(target)
+				if err := c.copyLink(path, target); err != nil {
+					return err
+				}
+				c.seen[rel] = stamp{}
+			}
+			if d.IsDir() {
 				return fs.SkipDir
 			}
-			return err
 		case d.IsDir():
-			dirs = append(dirs, stamp{target, info})
+			dirs = append(dirs, folder{target, info})
 			return os.MkdirAll(target, 0o700)
 		case info.Mode().IsRegular():
-			return copyFile(path, target, info, wrote)
+			now := stamp{info.Size(), info.ModTime()}
+			before, there := c.seen[rel]
+			if there && before.size == now.size && before.time.Equal(now.time) {
+				return nil
+			}
+			if there {
+				os.Chmod(target, 0o600) // Windows deletes nothing that is read-only
+			}
+			if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := copyFile(path, target, info, c.wrote); err != nil {
+				return err
+			}
+			c.seen[rel] = now
 		}
 		return nil // sockets and the like belong to programs that run
 	})
@@ -197,7 +254,7 @@ func copyTree(from, to string, wrote func(int64)) error {
 	return err
 }
 
-func copyLink(from, to string) error {
+func (c *copier) copyLink(from, to string) error {
 	target, err := os.Readlink(from)
 	if err != nil {
 		return err
@@ -205,6 +262,12 @@ func copyLink(from, to string) error {
 	full := target
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(filepath.Dir(from), full)
+	} else if inside(target, c.from) { // these files will be gone from there
+		rel, err := filepath.Rel(c.from, target)
+		if err != nil {
+			return err
+		}
+		target = filepath.Join(c.link, rel)
 	}
 	if info, err := os.Stat(full); err == nil && info.IsDir() && filepath.IsAbs(target) {
 		return sys.LinkDir(target, to)

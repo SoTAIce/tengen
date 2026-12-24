@@ -88,3 +88,67 @@ func TestDir(t *testing.T) {
 		t.Error("files behind a link were deleted")
 	}
 }
+
+func TestDirKeepsWhatIsNotItsOwn(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	from, to := filepath.Join(root, "data"), filepath.Join(root, "d", "data")
+	write(t, filepath.Join(from, "log"), "one\n", 0o644)
+	write(t, filepath.Join(from, "big"), string(make([]byte, 1<<20)), 0o644)
+	write(t, filepath.Join(from, "sub", "x"), "x", 0o644)
+	sys.LinkDir(filepath.Join(from, "sub"), filepath.Join(from, "to-sub"))
+	write(t, from+".old/mine", "mine", 0o644)
+	write(t, to+".part/mine", "mine", 0o644)
+	// Another program goes on writing while the files are copied.
+	once := false
+	err := Dir(from, to, func(done, all int64) {
+		if !once {
+			once = true
+			f, _ := os.OpenFile(filepath.Join(from, "log"), os.O_APPEND|os.O_WRONLY, 0)
+			f.WriteString("two\n")
+			f.Close()
+			write(t, filepath.Join(from, "sub", "new"), "new", 0o644)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(path, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(path); string(got) != want {
+			t.Errorf("%s: %q %v", path, got, err)
+		}
+	}
+	has(from+".old/mine", "mine")
+	has(to+".part/mine", "mine")
+	has(filepath.Join(from, "log"), "one\ntwo\n")
+	has(filepath.Join(from, "sub", "new"), "new")
+	// A link to its own files leads to them after the next move as well.
+	if err := Dir(from, filepath.Join(root, "e"), nil); err != nil {
+		t.Fatal(err)
+	}
+	has(filepath.Join(from, "to-sub", "x"), "x")
+	has(filepath.Join(from, "log"), "one\ntwo\n")
+	if left, _ := filepath.Glob(filepath.Join(root, "*", "*.part-*")); left != nil {
+		t.Error(left)
+	}
+}
+
+func TestDirBelowLink(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	write(t, filepath.Join(root, "dotfiles", "projects", "a"), "a", 0o644)
+	if err := sys.LinkDir(filepath.Join(root, "dotfiles"), filepath.Join(root, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	from := filepath.Join(root, "claude", "projects")
+	for _, to := range []string{"one", "two"} {
+		if err := Dir(from, filepath.Join(root, to), nil); err != nil {
+			t.Fatal(err)
+		}
+		if real, _ := filepath.EvalSymlinks(from); real != filepath.Join(root, to) {
+			t.Error(real)
+		}
+		if got, _ := os.ReadFile(filepath.Join(from, "a")); string(got) != "a" {
+			t.Errorf("%q", got)
+		}
+	}
+}

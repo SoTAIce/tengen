@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"narwhal/internal/gitx"
 	"narwhal/internal/move"
+	"narwhal/internal/store"
 	"narwhal/internal/sys"
 )
 
@@ -44,7 +47,29 @@ func cmdMove(args []string) error {
 	return exec.Command(*then).Start()
 }
 
+// While the data is moved, a file next to it keeps Narwhal from starting. A lock
+// inside would be moved as well.
+func movingFile(home string) string { return filepath.Clean(home) + ".moving" }
+
+func moving(home string) bool {
+	f, err := os.OpenFile(movingFile(home), os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(sys.Lock(f, false), sys.ErrLocked)
+}
+
 func moveAll(home, to string, transcripts, wait bool) error {
+	hold, err := os.OpenFile(movingFile(home), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(hold.Name()) // after it is closed
+	defer hold.Close()
+	if err := sys.Lock(hold, false); err != nil {
+		return fmt.Errorf("the data is being moved already: %w", err)
+	}
 	// The daemon and its window may need a moment to end.
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(300 * time.Millisecond) {
 		lock, err := os.OpenFile(filepath.Join(home, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -80,7 +105,42 @@ func moveAll(home, to string, transcripts, wait bool) error {
 		} else if err != nil {
 			return fmt.Errorf("%s stays where it is: %w", p.Path, err)
 		}
+		if p.Own {
+			repairCopies(home)
+		}
 	}
 	fmt.Println("Done.")
 	return nil
+}
+
+// repairCopies tells Git where the copies of files are now. It writes down where
+// they really are, not the link that leads there.
+func repairCopies(home string) {
+	raw, err := os.ReadFile(filepath.Join(home, "state.json"))
+	if err != nil {
+		return // nothing was done with Narwhal yet
+	}
+	var d store.Data
+	if err := json.Unmarshal(raw, &d); err != nil {
+		fmt.Println("  cannot read the list of copies:", err)
+		return
+	}
+	for _, r := range d.Repos {
+		var paths []string
+		for _, w := range d.Workspaces {
+			if _, err := os.Stat(w.Path); err == nil && w.RepoID == r.ID && !w.Main {
+				paths = append(paths, w.Path)
+			}
+		}
+		dir := r.Path
+		if r.Folder {
+			dir = gitx.HiddenPath(filepath.Join(home, "folders"), r.ID, r.Name)
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		if err := gitx.RepairWorktrees(dir, paths); err != nil {
+			fmt.Printf("  Git could not be told where the copies of %s are now, run \"git worktree repair\" there: %v\n", r.Name, err)
+		}
+	}
 }

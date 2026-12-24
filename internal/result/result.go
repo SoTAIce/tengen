@@ -520,6 +520,9 @@ func discover(q Query, dir string, parse parser, begin func(Query, []byte) start
 		path string
 	}
 	var all []found
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real // it can be a link to another disk, which WalkDir would not follow
+	}
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil // a folder that vanished or does not exist yet is not a failure
