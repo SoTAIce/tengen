@@ -107,7 +107,7 @@ async function api(method, path, body) {
   const res = await fetch('/api' + path, {
     method,
     headers: { Authorization: 'Bearer ' + (localStorage.token || '') },
-    body: method === 'POST' || method === 'PATCH' ? JSON.stringify(body || {}) : undefined,
+    body: method === 'POST' || method === 'PATCH' || method === 'PUT' ? JSON.stringify(body || {}) : undefined,
   });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(out.error || res.statusText), { status: res.status });
@@ -125,6 +125,9 @@ function explain(s) {
     [/^the history has changed since then/, () => t('采用之后，Git 历史被改写过，不能自动撤销。', 'The history was rewritten since then, so this cannot be undone by itself.')],
     [/^(the original files have|the folder has) changed in the same places/, () => t('任务开始后，项目里的同一处也被改过，所以没有采用。可以对 AI 说：“把最新的内容合进来，解决冲突，再检查一遍”。', 'The project was changed in the same places since this task began, so nothing was applied. Tell the agent: “Bring in the latest state, resolve the conflicts and check again.”')],
     [/^merge aborted, nothing changed/, () => t('任务开始后，项目里的同一处也被改过，所以没有采用。可以对 AI 说：“把最新的内容合进来，解决冲突，再检查一遍”。', 'The project was changed in the same places since this task began, so nothing was applied. Tell the agent: “Bring in the latest state, resolve the conflicts and check again.”')],
+    [/^the address of the dashboard has to begin/, () => t('看板地址要以 http:// 或 https:// 开头，里面不要写口令。', 'The address has to begin with http:// or https:// and must not have the token in it.')],
+    [/^the token of the dashboard is missing/, () => t('还没有填口令。', 'The token is missing.')],
+    [/^the token of the dashboard has characters/, () => t('口令里有不能用的字符，检查是不是多复制了内容。', 'The token has characters that cannot be in it. Check what you copied.')],
     [/^an agent is still at work in this conversation/, () => t('还有 AI 在工作，先停止它。', 'An agent is still at work. Stop it first.')],
   ];
   for (const [re, say] of known) { const m = s.match(re); if (m) return say(m); }
@@ -1468,14 +1471,19 @@ const windowName = (w) => [w.minutes === 300 ? t('5 小时', '5 hours') : w.minu
 const usedNow = (w) => (w.resets && new Date(w.resets) < Date.now() ? 0 : w.used);
 const meter = (used) => h('span', { className: 'meter' + (used >= 90 ? ' high' : used >= 75 ? ' some' : ''), role: 'img', 'aria-label': t(`已用 ${Math.round(used)}%`, `${Math.round(used)}% used`) }, h('i', { style: `width:${Math.min(100, used)}%` }));
 
+// After a failure an account is left alone for a while.
+const rests = (u) => u?.retry && new Date(u.retry) > Date.now();
+
 let accountsBox = null, naming = ''; // the open dialog, and the agent that gets another account
 function accountsDialog() {
   api('POST', '/usage').catch(() => {});
   const body = h('div', { className: 'acc' });
-  const d = dialog(t('额度与账号', 'Usage and accounts'), [body], '', null, 'wide');
+  const board = h('div', { className: 'acc' });
+  const d = dialog(t('额度与账号', 'Usage and accounts'), [body, board], '', null, 'wide');
   d.addEventListener('close', () => { accountsBox = null; naming = ''; render(); });
   accountsBox = body;
   drawAccounts();
+  boardSettings(d, board);
   render();
 }
 
@@ -1507,12 +1515,13 @@ function drawAccounts() {
           u.windows.map((w) => h('div', { className: 'win' }, h('span', { className: 'el' }, windowName(w)), meter(usedNow(w)), h('span', { className: 'num' }, Math.round(usedNow(w)) + '%'), h('span', { className: 'dim' }, w.resets ? inTime(w.resets) : ''))),
           u.windows.length ? '' : h('p', { className: 'dim' }, t('这个账号没有提供额度数字，例如用 API key 时。', 'There are no numbers for this account, for example with an API key.')),
           u.error ? h('p', { className: 'dim' }, t(`这是 ${clock(u.at)} 的数字，最新的没有读到：${u.error}`, `From ${clock(u.at)}. The latest could not be read: ${u.error}`)) : ''],
+        rests(u) ? h('p', { className: 'dim' }, t(`为了不再被限制，${clock(u.retry)} 之后才会再读，在那之前手动更新也不读。`, `To not be limited again, this is not read before ${clock(u.retry)}, not even if you ask for it.`)) : '',
         x.login && x.login.account === a.id ? signInBox(x) : '');
     }),
     naming === x.agent ? h('div', { className: 'one name' }, h('input', { type: 'text', maxLength: 40, placeholder: t('给它起个名字，例如“工作”', 'A name for it, such as “Work”'), 'aria-label': t('账号名称', 'Name of the account'), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.nextSibling.click(); } } }),
       h('button', { type: 'button', className: 'btn p', onclick: async (e) => { const name = e.currentTarget.previousSibling.value; if (await act(e.currentTarget, async () => { const { id } = await api('POST', `/agents/${x.agent}/accounts`, { name }); await api('POST', `/agents/${x.agent}/login`, { account: id }); })) { naming = ''; drawAccounts(); } } }, t('添加并登录', 'Add and sign in'))) : '',
     x.canSwitch ? '' : h('p', { className: 'dim' }, t(`${x.name} 同一时间只能登录一个账号，换账号请先退出再登录。`, `${x.name} has one account at a time. Sign out first to change it.`)))),
-  h('p', { className: 'dim' }, t('数字由各家 CLI 提供，打开这里时更新。切换账号后，已有的对话从下一条消息起用新账号，之前的内容都在。', 'The CLIs provide these numbers, updated when you open this. After a switch, open conversations use the new account from their next message on and keep everything said so far.')));
+  h('p', { className: 'dim' }, t('数字由各家 CLI 提供，打开这里时更新，Claude 最多每分钟一次。切换账号后，已有的对话从下一条消息起用新账号，之前的内容都在。', 'The CLIs provide these numbers, updated when you open this, those of Claude at most once a minute. After a switch, open conversations use the new account from their next message on and keep everything said so far.')));
   const field = accountsBox.querySelector('.name input');
   if (field && typed) field.value = typed;
   if (inside) for (const x of list) if (x.login) panes.get(x.login.terminal)?.focus();
@@ -1528,7 +1537,100 @@ const signInBox = (x) => h('div', { className: 'signbox' }, h('p', {}, x.login.r
 function quota() {
   const rows = (state.accounts || []).map((x) => ({ x, w: x.accounts.find((a) => a.active)?.usage?.windows || [] })).filter((y) => y.w.length);
   return h('div', { className: 'quota' }, h('button', { type: 'button', className: 'g1', title: t('额度与账号', 'Usage and accounts'), 'data-id': 'quota', onclick: accountsDialog }, rows.length ? [h('span', {}, t('已用', 'Used')), rows.map(({ x, w }) => { const top = Math.round(Math.max(...w.map(usedNow))); return h('span', { className: 'uq' + (top >= 90 ? ' red' : top >= 75 ? ' amb' : ''), title: `${x.name} ${top}%` }, agentIcon(x.agent), h('span', {}, String(top), h('small', {}, '%'))); })] : t('额度与账号', 'Usage and accounts')),
-    rows.length ? button('again', t('更新额度', 'Update the usage'), () => act(null, () => api('POST', '/usage'), t('正在更新', 'Updating'))) : '');
+    rows.length ? button('again', t('更新额度', 'Update the usage'), () => {
+      const all = (state.accounts || []).map((x) => x.accounts.find((a) => a.active)?.usage), late = all.filter(rests).map((u) => u.retry).sort();
+      return act(null, () => api('POST', '/usage'), late.length && late.length === all.length ? t(`上次没有读到，${clock(late[0])} 之后再试`, `The last try failed. The next one is after ${clock(late[0])}`) : t('正在更新', 'Updating'));
+    }) : '');
+}
+
+// ---------- the dashboard on the phone ----------
+
+const LEVELS = () => [
+  ['state', t('仅状态', 'State only'), t('在工作、在等你还是做完了，以及项目名。', 'Whether it works, waits for you or is done, and the name of the project.')],
+  ['summary', t('摘要', 'Summary'), t('再加上：指令的开头、等你批准的命令、AI 的提问和选项、回复的开头、型号。', 'Also the beginning of your request, commands that wait for your approval, questions with their options, the beginning of the answer, and the model.')],
+  ['full', t('完整', 'Everything'), t('再加上：正在运行的命令、正在改的文件名、出错信息和最近约 20 条对话。', 'Also the commands it runs, the names of files it changes, error messages and about the last 20 messages.')],
+];
+const boardProblem = (e) => ({
+  dns: t('找不到这个地址，检查有没有写错。', 'This address was not found. Check the spelling.'),
+  refused: t('那台电脑在这个端口上没有服务：看板没有在运行，或端口不对。', 'Nothing runs at this port: the dashboard is not running, or it has another port.'),
+  timeout: t('没有回应，检查网络、地址和防火墙。', 'No response. Check the network, the address and the firewall.'),
+  tls: t('安全连接没有建立：检查证书，或地址是不是该用 http://。', 'No secure connection. Check the certificate, or whether the address should begin with http://.'),
+  network: t('网络不通', 'The network does not work') + (e.detail ? ': ' + e.detail : ''),
+  redirect: t('这个地址会跳转到别处。请填写跳转后的地址，Tengen 不会带着口令跟过去。', 'This address leads to another one. Enter that one: Tengen does not follow with the token.'),
+  token: t('口令不对。要填看板的 INGEST_TOKEN，不是查看用的口令。', 'Wrong token. It is the INGEST_TOKEN of the dashboard, not the one for viewing.'),
+  path: t('那里有服务，但不是看板，检查地址和端口。', 'Something is there, but not the dashboard. Check the address and the port.'),
+  other: t('那里有回应，但不是看板，检查地址和端口。', 'Something answers there, but not the dashboard. Check the address and the port.'),
+  size: t('看板没有接受内容', 'The dashboard refused the content') + ` (${e.detail})`,
+  status: t('看板或它前面的代理出错了', 'The dashboard or a proxy before it has an error') + ` (${e.detail})`,
+}[e.code] || e.code);
+// Without https, others on the way can read along. On this computer nobody is.
+const isPlain = (address) => { try { const u = new URL(address); return u.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(u.hostname); } catch { return false; } };
+const plainNote = () => h('p', { className: 'amb' }, t('这个地址没有加密：口令和内容会明文传输，同一网络里的人可能看到。只在你信任的网络里这样用，或改用 https://。', 'This address is not encrypted: others on the way can read the token and the content. Use it only in a network you trust, or use https://.'));
+
+// boardSettings is at the bottom of the usage dialog. The fields stay as they
+// are while the state above them goes on.
+function boardSettings(d, box) {
+  let now = null, form = null;
+  const top = h('header', {}), info = h('div', { className: 'board' }), under = h('div', {});
+  box.append(h('section', { 'aria-label': t('手机看板', 'Dashboard on the phone') }, top, info, under));
+  const save = (button, edit) => act(button, async () => {
+    now = await api('PUT', '/push', { on: now.on, server: now.server, device: now.device, level: now.level, ...edit });
+    form = null; under.replaceChildren(); draw(); setTimeout(load, 700);
+  });
+  const test = async (button, edit, say) => {
+    button.disabled = true;
+    say.className = 'dim'; say.textContent = t('正在连接…', 'Connecting…');
+    try {
+      const r = await api('POST', '/push/test', edit);
+      say.className = r.ok ? '' : 'red'; say.textContent = r.ok ? t('连接成功，口令也对。', 'It works, and the token is right.') : boardProblem(r.error);
+    } catch (e) { say.className = 'red'; say.textContent = explain(e.message); }
+    button.disabled = false;
+  };
+  const edit = () => {
+    const line = (props) => h('input', { type: 'text', autocomplete: 'off', spellcheck: false, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } }, oninput: () => check(), ...props });
+    const server = line({ value: now.server, placeholder: 'https://', inputMode: 'url' });
+    const token = line({ type: 'password', autocomplete: 'new-password', placeholder: now.hasToken ? t('已保存，不改就留空', 'Saved. Leave empty to keep it') : '' });
+    const device = line({ value: now.device, maxLength: 60 });
+    const levels = LEVELS().map(([id, name, what]) => h('label', { className: 'opt1' }, h('input', { type: 'radio', name: 'level', value: id, checked: now.level === id }), h('span', {}, name, h('span', { className: 'dim' }, what))));
+    const plain = h('div', {}), say = h('p', { role: 'status' });
+    const values = () => ({ server: server.value, token: token.value, device: device.value, level: under.querySelector('[name=level]:checked').value });
+    const ok = h('button', { type: 'button', className: 'btn p', onclick: (e) => save(e.currentTarget, { ...values(), on: true }) }, now.on ? t('保存', 'Save') : t('保存并开启', 'Save and turn on'));
+    const tryIt = h('button', { type: 'button', className: 'btn', onclick: (e) => test(e.currentTarget, values(), say) }, t('测试连接', 'Test the connection'));
+    const check = () => { paint(plain, isPlain(server.value.trim()) ? plainNote() : ''); ok.disabled = tryIt.disabled = !server.value.trim() || !(token.value.trim() || now.hasToken); };
+    form = h('div', { className: 'one' },
+      field(t('看板地址', 'Address of the dashboard'), server), plain,
+      field(t('口令', 'Token'), token, t('看板的 INGEST_TOKEN。只存在这台电脑上，保存后不会再显示。', 'The INGEST_TOKEN of the dashboard. It is kept on this computer and never shown again.')),
+      field(t('这台电脑的名字', 'Name of this computer'), device),
+      h('div', { className: 'field', role: 'radiogroup', 'aria-label': t('上传什么', 'What is uploaded') }, h('span', {}, t('上传什么', 'What is uploaded')), h('div', {}, levels), h('small', { className: 'dim' }, t('不管选哪个，额度和 token 用量（按型号）都会上传；Tengen 不会附上你的邮箱和项目的完整路径。', 'Whichever you choose, the usage of your plans and tokens by model are uploaded. Tengen never adds your email address or the full path of a project.'))),
+      say, h('div', { className: 'ops end' }, h('button', { type: 'button', className: 'btn', onclick: () => { form = null; under.replaceChildren(); draw(); } }, t('取消', 'Cancel')), tryIt, ok));
+    under.replaceChildren(form);
+    check(); draw();
+    server.focus({ preventScroll: true });
+    form.scrollIntoView({ block: 'nearest' });
+  };
+  function draw() {
+    const v = now, set = v.server && v.hasToken;
+    const look = !v.on ? ['dim', t('没有开启', 'Off')] : v.error ? ['red', t('连接失败', 'Not connected')] : v.okAt ? ['', t('已连接', 'Connected')] : ['dim', t('正在连接…', 'Connecting…')];
+    paint(top, icon('web'), h('b', {}, t('手机看板', 'Dashboard on the phone')), h('span', { className: look[0], role: 'status' }, look[1]), h('span', { className: 'g1' }),
+      form ? '' : [
+        set ? h('button', { type: 'button', className: 'btn', onclick: edit }, t('设置', 'Settings')) : '',
+        v.on ? h('button', { type: 'button', className: 'btn', onclick: (e) => save(e.currentTarget, { on: false }) }, t('停止推送', 'Turn off')) : h('button', { type: 'button', className: 'btn', onclick: (e) => (set ? save(e.currentTarget, { on: true }) : edit()) }, set ? t('开始推送', 'Turn on') : t('设置', 'Set up'))]);
+    const got = v.plans.filter((p) => p.at), wait = v.plans.filter((p) => !p.at), names = (l) => l.map((p) => p.name).join(t('、', ', '));
+    paint(info, !v.on ? h('p', { className: 'dim' }, set ? t(`开启后推送到 ${v.server}。`, `Sends to ${v.server} when it is on.`) : t('把额度、任务进度和 token 用量推送到你自己搭的 ai-dashboard，在手机上看，要你批准时会提醒。', 'Sends your usage, the progress of tasks and token counts to your own ai-dashboard, to see on the phone. It tells you when an agent needs you.')) : [
+      v.error ? h('p', { className: 'red' }, boardProblem(v.error)) : '',
+      v.error && v.retryAt ? h('p', { className: 'dim' }, new Date(v.retryAt) - Date.now() < 60000 ? t('马上会自动再试。', 'Tries again in a moment.') : t(`${clock(v.retryAt)} 左右自动再试。`, `Tries again at about ${clock(v.retryAt)}.`), v.okAt ? t(`上次送到是 ${clock(v.okAt)}。`, ` It last worked at ${clock(v.okAt)}.`) : '') : '',
+      h('p', {}, v.server, h('span', { className: 'dim' }, [' ', v.device, (LEVELS().find((l) => l[0] === v.level) || [])[1], !v.error && v.okAt ? t(`${clock(v.okAt)} 送到`, `sent at ${clock(v.okAt)}`) : ''].filter(Boolean).join(' · '))),
+      form ? '' : h('p', { className: 'dim' }, t('会话上传：', 'About conversations: '), LEVELS().slice(0, LEVELS().findIndex((l) => l[0] === v.level) + 1).map((l) => l[2]).join(t('', ' '))),
+      got.length ? h('p', { className: 'dim' }, t('额度已送到：', 'Usage sent: '), got.map((p) => t(`${p.name}（${clock(p.at)} 读到的）`, `${p.name} (read at ${clock(p.at)})`)).join(t('、', ', '))) : '',
+      wait.length && !v.error ? h('p', { className: 'dim' }, t(`额度还没送到：${names(wait)}。看板只收 10 分钟内的数字，下次读到时会送去。`, `Usage not sent yet: ${names(wait)}. The dashboard only takes numbers of the last 10 minutes, so this waits for the next reading.`)) : '',
+      !form && isPlain(v.server) ? plainNote() : '']);
+  }
+  const load = async () => {
+    try { now = await api('GET', '/push'); if (d.open) draw(); } catch { /* the page says itself when Tengen is gone */ }
+  };
+  load();
+  const timer = setInterval(load, 3000);
+  d.addEventListener('close', () => clearInterval(timer));
 }
 
 // ---------- a question of an agent ----------

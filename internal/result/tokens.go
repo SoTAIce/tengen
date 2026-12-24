@@ -38,8 +38,22 @@ type Used struct {
 	Tokens
 }
 
+// Request is one of which it may be known who answered it.
+type Request struct {
+	Used
+	Model string
+}
+
 // Spread counts requests for the turns in which they were made.
 func Spread(turns []Turn, list []Used) {
+	var all []Request
+	for _, u := range list {
+		all = append(all, Request{Used: u})
+	}
+	spread(turns, all)
+}
+
+func spread(turns []Turn, list []Request) {
 	for _, u := range list {
 		at := 0
 		for i := range turns {
@@ -49,6 +63,10 @@ func Spread(turns []Turn, list []Used) {
 		}
 		if len(turns) > 0 {
 			turns[at].Tokens = turns[at].Tokens.Add(&u.Tokens)
+			if u.Model == "" {
+				u.Model = turns[at].Model
+			}
+			turns[at].Requests = append(turns[at].Requests, u)
 		}
 	}
 }
@@ -89,10 +107,10 @@ var (
 type subFile struct {
 	size int64
 	at   time.Time
-	used []Used
+	used []Request
 }
 
-func claudeSubagents(transcript string) (all []Used) {
+func claudeSubagents(transcript string) (all []Request) {
 	filepath.WalkDir(filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
@@ -106,19 +124,26 @@ func claudeSubagents(transcript string) (all []Used) {
 		subMu.Unlock()
 		if !ok || f.size != info.Size() || !f.at.Equal(info.ModTime()) {
 			f = subFile{info.Size(), info.ModTime(), nil}
-			seen := counter{}
+			seen, known := counter{}, map[string]int{}
 			parseFile(path, func(next lines) ([]Turn, error) {
 				return nil, each(next, func(l struct {
 					Timestamp time.Time
 					Message   struct {
-						ID    string
-						Usage *claudeUsage
+						ID, Model string
+						Usage     *claudeUsage
 					}
 				}) {
 					if u := l.Message.Usage; u != nil {
-						if t := seen.more(l.Message.ID, u.tokens()); t != (Tokens{}) {
-							f.used = append(f.used, Used{l.Timestamp, t})
+						t := seen.more(l.Message.ID, u.tokens())
+						if t == (Tokens{}) {
+							return
 						}
+						if i, ok := known[l.Message.ID]; ok && l.Message.ID != "" {
+							f.used[i].Tokens = f.used[i].plus(t)
+							return
+						}
+						known[l.Message.ID] = len(f.used)
+						f.used = append(f.used, Request{Used{l.Timestamp, t}, l.Message.Model})
 					}
 				})
 			})

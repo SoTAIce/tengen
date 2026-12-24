@@ -112,6 +112,11 @@ type Registry struct {
 	options  map[string]bool // see hasOption
 	accounts accounts
 	usage    map[string]*Usage // by agent and account
+	asks     map[string]*asked // the same, see RefreshUsage
+
+	usageMu sync.Mutex             // writing usage.json
+	reading map[string]*sync.Mutex // by agent, while its usage is read
+	source  Source
 }
 
 // Load merges the built-in agents with config.json in home. A config entry
@@ -121,8 +126,13 @@ func Load(home string) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Registry{home: home, self: self, defs: map[string]Def{}, models: map[string][]Model{}, defaults: map[string]string{}, options: map[string]bool{}, usage: map[string]*Usage{}}
+	r := &Registry{home: home, self: self, defs: map[string]Def{}, models: map[string][]Model{}, defaults: map[string]string{}, options: map[string]bool{}, usage: map[string]*Usage{}, asks: map[string]*asked{}, reading: map[string]*sync.Mutex{}}
+	for id := range usageReaders() {
+		r.reading[id] = &sync.Mutex{}
+	}
+	r.source = Source{Has: r.hasUsage, Read: r.askUsage, Now: time.Now}
 	r.loadAccounts()
+	r.loadUsage()
 	r.loadModels()
 	for id, d := range builtin {
 		r.defs[id] = d

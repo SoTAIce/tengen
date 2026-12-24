@@ -39,8 +39,8 @@ button:disabled { cursor: default; }
 .ib { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); flex: none; }
 .ib:hover { background: var(--up); color: var(--ink); }
 kbd { font: 11.5px var(--ui); color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; line-height: 17px; white-space: nowrap; }
-input:not([type]), input[type=text], textarea, select { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); outline-offset: -1px; }
-input:not([type]), input[type=text] { height: 30px; padding: 0 9px; }
+input:not([type]), input[type=text], input[type=password], textarea, select { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); outline-offset: -1px; }
+input:not([type]), input[type=text], input[type=password] { height: 30px; padding: 0 9px; }
 textarea { padding: 7px 10px; resize: none; display: block; }
 input:hover, textarea:hover { border-color: var(--edge); }
 ::placeholder { color: var(--dim); opacity: 1; }
@@ -294,8 +294,9 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
   .panes:not(.slim1) { flex-direction: column; overflow: auto; } .panes:not(.slim1) > .talk { flex: 1 0 auto; min-width: 0; min-height: min(100%, 460px); border: 0; border-bottom: 1px solid var(--line); } .panes:not(.slim1) > .talk > .split { flex: 1 1 420px; }
   .x { display: none; } .hd { flex-wrap: wrap; padding-inline: 12px; } .th { padding-inline: 14px; } .cp { padding: 0 10px 10px; } .new { padding: 14px; }
 }
-@media (pointer: coarse) { .btn, .ib, .it, .seg button, .pill, .go, .opts button, .fb .f { min-height: 36px; } .fb { height: 44px; } .fd .ib, .by .ib { opacity: 1; } .box textarea, input:not([type]), input[type=text], textarea { font-size: 16px; } }
+@media (pointer: coarse) { .btn, .ib, .it, .seg button, .pill, .go, .opts button, .fb .f { min-height: 36px; } .fb { height: 44px; } .fd .ib, .by .ib { opacity: 1; } .box textarea, input:not([type]), input[type=text], input[type=password], textarea { font-size: 16px; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+.opt1 input { flex: none; } .board { display: grid; gap: 5px; overflow-wrap: anywhere; } .board p, .one .field + div p { line-height: 1.5; } .one > div:empty, .one > p:empty { display: none; }
 @media (max-width: 640px) { .win { grid-template-columns: 84px 1fr 38px; } .win .dim { grid-column: 1 / -1; } }
 
 /* The title bar, which the page draws in the Windows app */

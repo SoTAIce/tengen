@@ -35,6 +35,8 @@ type Turn struct {
 	// of the work: that is no answer yet.
 	Unfinished bool    `json:"unfinished,omitempty"`
 	Tokens     *Tokens `json:"tokens,omitempty"` // nil if that is not known
+	// Requests are what Tokens is the sum of.
+	Requests []Request `json:"-"`
 }
 
 // Call is something an agent has begun to do, and what it says that is for.
@@ -77,7 +79,7 @@ func Read(q Query) ([]Turn, string, error) {
 			return nil, q.Session, err
 		}
 		turns, err := parseFile(paths[0], claude)
-		Spread(turns, claudeSubagents(paths[0]))
+		spread(turns, claudeSubagents(paths[0]))
 		return turns, q.Session, err
 	case "antigravity":
 		turns, err := readAntigravity(q.Session)
@@ -166,7 +168,8 @@ func text(raw json.RawMessage) string {
 
 type talk struct {
 	turns []Turn
-	now   time.Time // of the line that is being read
+	now   time.Time         // of the line that is being read
+	known map[string][2]int // where a message is in Requests: the turn, and the place there
 }
 
 func (t *talk) ask(s string, at time.Time) {
@@ -196,11 +199,24 @@ func (t *talk) seen(at time.Time, model string) {
 	}
 }
 
-// took counts tokens for the present turn.
-func (t *talk) took(n Tokens) {
-	if len(t.turns) > 0 {
-		t.last().Tokens = t.last().Tokens.Add(&n)
+// took counts tokens for the present turn. One request can be told in several
+// lines, which have the same id then.
+func (t *talk) took(n Tokens, id, model string, at time.Time) {
+	if len(t.turns) == 0 || n == (Tokens{}) {
+		return
 	}
+	last := t.last()
+	last.Tokens = last.Tokens.Add(&n)
+	if i, ok := t.known[id]; ok && id != "" {
+		r := &t.turns[i[0]].Requests[i[1]]
+		r.Tokens = r.plus(n)
+		return
+	}
+	if t.known == nil {
+		t.known = map[string][2]int{}
+	}
+	t.known[id] = [2]int{len(t.turns) - 1, len(last.Requests)}
+	last.Requests = append(last.Requests, Request{Used{at, n}, model})
 }
 
 func (t *talk) step(kind, text string) {
@@ -324,7 +340,7 @@ func claude(next lines) ([]Turn, error) {
 		}
 	}) {
 		if u := l.Message.Usage; u != nil {
-			t.took(seen.more(l.Message.ID, u.tokens()))
+			t.took(seen.more(l.Message.ID, u.tokens()), l.Message.ID, l.Message.Model, l.Timestamp)
 		}
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
 			return
@@ -497,7 +513,7 @@ func codex(next lines) ([]Turn, error) {
 		case "token_count":
 			if p.Info != nil {
 				now := p.Info.Total.tokens()
-				t.took(now.since(total))
+				t.took(now.since(total), "", model, l.Timestamp)
 				total = now
 			}
 		case "thread_settings_applied":

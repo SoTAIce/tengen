@@ -28,6 +28,16 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 `internal/server/feed.go`，对外的约定写在 [feed.md](feed.md)。它有自己的令牌（`feed-token`）和自己的地址文件（`feed.json`），与能操作一切的 `daemon.json` 分开。`watchFeed` 把前后两次状态相比得出事件，启动时已有的状态不算事件；“做完”要静止 4 秒才算，因为负责人可能被退回，也可能被帮手叫醒。事件只在内存里，编号取自时间，所以重启后仍然变大。
 
+## 手机看板
+
+把额度、对话进度和 token 用量推送到用户自己的 [ai-dashboard](https://github.com/SoTAIce/ai-dashboard)。它只读内存里已有的额度和各 CLI 的会话记录，从不为此去问额度。所有内容由一个 goroutine 发送，发送时不拿 Hub 的锁，连不上时等 5 秒，逐次加倍，最长 5 分钟。
+
+- `internal/server/push.go`：设置（`~/.tengen/push.json`，口令不经接口返回）、网络、重试。它有自己的 `http.Client`：不走代理，不读环境变量，不跟随跳转。每分钟至少发一次，没有内容也发，看板靠它知道电脑还在。
+- `pushcards.go`：每个顶层对话是一张卡片，帮手要用户处理的事显示在负责人的卡片上。`follow` 记下每张卡片现在该是什么样，`dueEvents` 和看板已经知道的相比，得出要发的事件。所以断网时不用排队，恢复后只补现在的状态。同一个问题每 5 分钟重发一次，不让看板超时；换了问题才先发“继续”再发提问，手机才会再响。做完只发一次。
+- `pushplans.go`：额度走 `/api/batch`，这样看板能按 `sentAt` 换算两边的时钟；每次读到的数字只发一次，不然旧数字看着像新的。看板不收 10 分钟以前的数字，所以刚开启时可能要等下一次读取。用量按看板自己的采集脚本的算法汇总，发到 `/api/usage`。
+
+`TENGEN_DASHBOARD=<server.mjs 的路径> go test -run TestRealDashboard ./internal/server` 会启动真正的看板来核对，需要 Node.js。没有设置时跳过。
+
 ## 检查和撤销
 
 `internal/server/check.go`。检查命令用和初始化脚本相同的 shell 在副本里运行，结果连同当时的文件状态（`gitx.Tree`，包括没跟踪的文件）记在 workspace 上，状态没变就用上次的结果。失败时在对话里发一条单行消息，每个要求最多一次，一小时内最多三次。退出码 126 和 127 说明缺程序，不退回给 AI。
@@ -62,7 +72,9 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Tengen �
 
 ## 额度和账号是怎么来的
 
-数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Tengen 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
+数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Tengen 不读取你的登录凭据，也不会为此向模型发请求。`get_usage` 是实验性接口，以后可能会变。
+
+问得太勤，服务商会拒绝回答，所以所有读取都过同一道关（`internal/agent/limit.go`）：页面开着、有程序在读只读接口、开始任务或启动帮手时，Codex 和 Antigravity 至少隔 5 分钟，Claude 至少隔 10 分钟；只有手机看板开着时，三家都隔 10 分钟；没有人看就不读。打开额度窗口或点更新时，Claude 至少隔 60 秒，其他 15 秒。读取失败后，这个账号停 10、20、40、60 分钟再读，手动更新也不例外，成功后重新计。刚登录或退出的账号会立刻读一次。数字、读取时间和要停到什么时候都记在 `~/.tengen/usage.json`，重启后接着用。没读到时保留旧数字。Claude 有时回答成功却不带数字，这个账号以前有过数字的，也算失败。
 
 token 数来自别处（`internal/result/tokens.go`）：Claude Code 的会话记录里每条消息都带用量，同一条消息会写好几行，只算一次，子代理的记录在旁边的 `subagents` 里；Codex 记的是累计数，取两次之差；Antigravity 的记录里没有，但它每次请求后都会把用量连同状态报告给 `tengen agy-state`，由引擎记进 `~/.tengen/tokens`。
 

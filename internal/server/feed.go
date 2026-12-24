@@ -109,7 +109,8 @@ type feed struct {
 	more   chan struct{}        // closed when there is a new event
 	since  map[string]feedState // by terminal, and by task with a # before it
 	works  map[string]workState
-	used   map[string][]usedOn // by terminal
+	used   map[string][]usedOn         // by terminal
+	asks   map[string][]result.Request // the same one by one, of the last days, for the dashboard
 	readAt map[string]time.Time
 	ended  map[string]time.Time // when the last answer of a terminal came
 	ready  bool                 // it is known what was there at the start
@@ -134,14 +135,21 @@ type usedOn struct {
 }
 
 func newFeed() *feed {
-	return &feed{more: make(chan struct{}), last: time.Now().UnixMilli(), since: map[string]feedState{}, works: map[string]workState{}, used: map[string][]usedOn{}, readAt: map[string]time.Time{}, ended: map[string]time.Time{}}
+	return &feed{more: make(chan struct{}), last: time.Now().UnixMilli(), since: map[string]feedState{}, works: map[string]workState{}, used: map[string][]usedOn{}, asks: map[string][]result.Request{}, readAt: map[string]time.Time{}, ended: map[string]time.Time{}}
 }
 
 // count keeps what a terminal has used by day. Result calls it, which reads the
 // transcripts anyway.
 func (f *feed) count(id string, turns []result.Turn) {
 	var out []usedOn
+	var asks []result.Request
 	for _, t := range turns {
+		for _, r := range t.Requests {
+			if time.Since(r.At) < keptRequests {
+				r.Model = cmp.Or(r.Model, t.Model)
+				asks = append(asks, r)
+			}
+		}
 		if t.Tokens == nil {
 			continue
 		}
@@ -156,7 +164,7 @@ func (f *feed) count(id string, turns []result.Turn) {
 		}
 	}
 	f.mu.Lock()
-	f.used[id], f.readAt[id] = out, time.Now()
+	f.used[id], f.asks[id], f.readAt[id] = out, asks, time.Now()
 	if len(turns) > 0 {
 		f.ended[id] = turns[len(turns)-1].End
 	}
@@ -167,6 +175,7 @@ func (f *feed) forget(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.used, id)
+	delete(f.asks, id)
 	delete(f.readAt, id)
 	delete(f.ended, id)
 	delete(f.since, id)
@@ -241,6 +250,26 @@ func agentState(t TerminalView, crewBusy bool) (state, needs string) {
 	return "idle", ""
 }
 
+// agentStates is agentState for all terminals, also while a check runs.
+func (h *Hub) agentStates(s State) map[string]feedState {
+	busy := map[string]bool{} // who has helpers at work
+	for _, t := range s.Terminals {
+		if h.isActive(t.ID) || t.Parent != "" && t.Running && t.Status.State == status.Working {
+			busy[t.Parent] = true
+		}
+	}
+	out := map[string]feedState{}
+	for _, t := range s.Terminals {
+		var x feedState
+		x.state, x.needs = agentState(t, busy[t.ID])
+		if slices.Contains(s.Checking, t.WorkspaceID) && x.state == "done" {
+			x.state = "working"
+		}
+		out[t.ID] = x
+	}
+	return out
+}
+
 // feedNow puts together what is going on, and with tell notes what is new.
 func (h *Hub) feedNow(tell bool) []*FeedTask {
 	s := h.Snapshot()
@@ -266,12 +295,7 @@ func (h *Hub) feedNow(tell bool) []*FeedTask {
 			order = append(order, tasks[id])
 		}
 	}
-	busy := map[string]bool{} // who has helpers at work
-	for _, t := range s.Terminals {
-		if h.isActive(t.ID) || t.Parent != "" && t.Running && t.Status.State == status.Working {
-			busy[t.Parent] = true
-		}
-	}
+	states := h.agentStates(s)
 	f := h.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -288,10 +312,7 @@ func (h *Hub) feedNow(tell bool) []*FeedTask {
 		} else if len(t.Team) > 0 {
 			a.Role = "lead"
 		}
-		a.State, a.Needs = agentState(t, busy[t.ID])
-		if slices.Contains(s.Checking, t.WorkspaceID) && a.State == "done" {
-			a.State = "working"
-		}
+		a.State, a.Needs = states[t.ID].state, states[t.ID].needs
 		var all *result.Tokens
 		for _, u := range f.used[t.ID] {
 			all = all.Add(&u.Tokens)

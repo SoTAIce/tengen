@@ -70,3 +70,30 @@ func TestSpread(t *testing.T) {
 	}
 	Spread(nil, []Used{{at, Tokens{1, 1, 1}}})
 }
+
+func TestRequests(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	file := filepath.Join(dir, "projects", "p", "s1.jsonl")
+	write(t, file,
+		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"big","usage":{"input_tokens":1,"cache_creation_input_tokens":20,"cache_read_input_tokens":300,"output_tokens":2}}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m1","model":"big","usage":{"input_tokens":1,"cache_creation_input_tokens":20,"cache_read_input_tokens":300,"output_tokens":50}}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T03:00:00Z","message":{"id":"m2","model":"big","usage":{"input_tokens":4,"output_tokens":5}}}`, "")
+	write(t, filepath.Join(dir, "projects", "p", "s1", "subagents", "agent-1.jsonl"),
+		`{"type":"assistant","timestamp":"2026-01-01T00:30:00Z","message":{"id":"x1","model":"small","usage":{"input_tokens":100,"output_tokens":1}}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:30:01Z","message":{"id":"x1","model":"small","usage":{"input_tokens":100,"output_tokens":7}}}`, "")
+	turns, _, err := Read(Query{Agent: "claude", Session: "s1"})
+	if err != nil || len(turns) != 1 {
+		t.Fatal(turns, err)
+	}
+	at := func(s string) time.Time { x, _ := time.Parse(time.RFC3339, s); return x }
+	want := []Request{
+		{Used{at("2026-01-01T00:00:01Z"), Tokens{21, 300, 50}}, "big"},
+		{Used{at("2026-01-01T03:00:00Z"), Tokens{4, 0, 5}}, "big"},
+		{Used{at("2026-01-01T00:30:00Z"), Tokens{100, 0, 7}}, "small"},
+	}
+	if got := turns[0].Requests; len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Errorf("%+v", got)
+	}
+}

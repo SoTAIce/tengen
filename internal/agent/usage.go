@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"tengen/internal/sys"
 	"time"
 )
@@ -27,6 +26,7 @@ type Usage struct {
 	Windows  []Window  `json:"windows"`
 	Error    string    `json:"error,omitempty"` // the numbers above are older then
 	At       time.Time `json:"at"`
+	Retry    time.Time `json:"retry,omitzero"` // after an error it is not read before this
 }
 
 // Window is one limit. Minutes says how long it is, if that is known.
@@ -85,29 +85,13 @@ func usageReaders() map[string]usageReader {
 	}
 }
 
-// RefreshUsage asks the installed CLIs about every account. This sends nothing
-// to a model. It reports whether anything changed.
-func (r *Registry) RefreshUsage(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	var wg sync.WaitGroup
-	for id := range usageReaders() {
-		if r.find(id) == nil || r.defs[id].Command != builtin[id].Command {
-			continue
-		}
-		for _, a := range r.Accounts(id) {
-			wg.Go(func() { r.readUsage(ctx, id, a.ID) })
-		}
-	}
-	wg.Wait()
-	return true
-}
-
-func (r *Registry) readUsage(ctx context.Context, id, account string) {
+// askUsage asks the CLI of an agent about one account. This sends nothing to a
+// model.
+func (r *Registry) askUsage(ctx context.Context, id, account string) (Usage, error) {
 	how := usageReaders()[id]
 	env, err := r.WithAccount(os.Environ(), id, account)
 	if err != nil {
-		return
+		return Usage{}, err
 	}
 	argv := r.find(id)
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:len(argv):len(argv)], how.args...)...)
@@ -115,24 +99,9 @@ func (r *Registry) readUsage(ctx context.Context, id, account string) {
 	out, err := converse(cmd, how)
 	now, err2 := how.parse(out)
 	if err2 != nil {
-		now.Error = cmp.Or(strings.TrimSpace(err2.Error()), fmt.Sprint(err))
+		err2 = errors.New(cmp.Or(strings.TrimSpace(err2.Error()), fmt.Sprint(err)))
 	}
-	now.At = time.Now()
-	if now.Windows == nil {
-		now.Windows = []Window{}
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.has(id, account) {
-		return // removed meanwhile
-	}
-	key := id + "/" + account
-	if old := r.usage[key]; now.Error != "" && old != nil && old.SignedIn { // keep the last numbers
-		kept := *old
-		kept.Error = now.Error
-		now = kept
-	}
-	r.usage[key] = &now
+	return now, err2
 }
 
 // output is cmd.Output for a program that must not outlive this one.
@@ -206,6 +175,7 @@ func claudeUsage(out []byte) (u Usage, err error) {
 		Resets      string   `json:"resets_at"`
 	}
 	err = errors.New("no answer")
+	who := false // it has said who is signed in
 	eachLine(out, func(line []byte) {
 		var l struct {
 			Response struct {
@@ -233,6 +203,7 @@ func claudeUsage(out []byte) (u Usage, err error) {
 		switch l.Response.ID {
 		case "who":
 			a := x.Account
+			who = l.Response.Error == ""
 			u.Email, u.Plan = a.Email, a.SubscriptionType
 			u.SignedIn = a.Email != "" || a.SubscriptionType != "" || a.TokenSource != "" && a.TokenSource != "none" || a.APIKeySource != "" && a.APIKeySource != "none"
 		case "usage":
@@ -263,6 +234,11 @@ func claudeUsage(out []byte) (u Usage, err error) {
 			}
 		}
 	})
+	if who && !u.SignedIn {
+		err = nil // whoever has not signed in has no numbers either
+	} else if err == nil && !who && len(u.Windows) == 0 {
+		err = errors.New("no answer")
+	}
 	return
 }
 
@@ -279,6 +255,7 @@ func codexUsage(out []byte) (u Usage, err error) {
 		Secondary *window
 	}
 	err = errors.New("no answer")
+	var whoFailed, limitsFailed string
 	eachLine(out, func(line []byte) {
 		var l struct {
 			ID     int
@@ -294,6 +271,9 @@ func codexUsage(out []byte) (u Usage, err error) {
 		}
 		switch l.ID {
 		case 2:
+			if l.Error != nil {
+				whoFailed = cmp.Or(l.Error.Message, "no answer")
+			}
 			if a := l.Result.Account; a != nil {
 				u.SignedIn, u.Email, u.Plan = true, a.Email, a.PlanType
 				if a.Type == "apiKey" {
@@ -303,9 +283,7 @@ func codexUsage(out []byte) (u Usage, err error) {
 		case 3:
 			err = nil
 			if l.Error != nil {
-				if u.SignedIn && u.Plan != "API key" {
-					err = errors.New(l.Error.Message)
-				}
+				limitsFailed = cmp.Or(l.Error.Message, "no answer")
 				return
 			}
 			add := func(s snapshot, name string) {
@@ -331,6 +309,10 @@ func codexUsage(out []byte) (u Usage, err error) {
 			}
 		}
 	})
+	// Without a plan there is nothing to tell, which is no failure.
+	if limitsFailed != "" && (whoFailed != "" || u.SignedIn && u.Plan != "API key") {
+		err = errors.New(limitsFailed)
+	}
 	return
 }
 

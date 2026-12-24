@@ -153,6 +153,7 @@ func (r *Registry) RemoveAccount(id, account string) error {
 		delete(r.accounts.Active, id)
 	}
 	delete(r.usage, id+"/"+account)
+	delete(r.asks, id+"/"+account)
 	return r.saveAccounts()
 }
 

@@ -58,13 +58,8 @@ func (h *Hub) accounts() []AgentAccounts {
 	return out
 }
 
-const (
-	usageEvery = 5 * time.Minute
-	usageLeast = 15 * time.Second
-)
-
-// watchUsage keeps the numbers fresh while somebody looks at the page or
-// reads the feed.
+// watchUsage keeps the numbers fresh while somebody looks at the page, reads
+// the feed or has a dashboard.
 func (h *Hub) watchUsage() {
 	for {
 		h.mu.Lock()
@@ -73,26 +68,27 @@ func (h *Hub) watchUsage() {
 		if closing {
 			return
 		}
-		h.feed.mu.Lock()
-		read := time.Since(h.feed.asked) < 2*time.Minute
-		h.feed.mu.Unlock()
-		if h.screens.Load() > 0 || read {
-			h.refreshUsage(usageEvery)
-		}
+		h.keepUsageFresh()
 		time.Sleep(5 * time.Second)
 	}
 }
 
-// refreshUsage asks again unless the last answers are younger than age.
-func (h *Hub) refreshUsage(age time.Duration) {
-	h.usageMu.Lock()
-	defer h.usageMu.Unlock()
-	if time.Since(h.usageAt) < age {
-		return
+func (h *Hub) keepUsageFresh() {
+	h.feed.mu.Lock()
+	read := time.Since(h.feed.asked) < 2*time.Minute
+	h.feed.mu.Unlock()
+	if h.screens.Load() > 0 || read {
+		h.refreshUsage(agent.Watched)
+	} else if h.push.on() {
+		h.refreshUsage(agent.Pushed)
 	}
-	h.agents.RefreshUsage(context.Background())
-	h.usageAt = time.Now()
-	h.changed()
+}
+
+// refreshUsage asks again where the last answers are too old for this reason.
+func (h *Hub) refreshUsage(why agent.Reason) {
+	if h.agents.RefreshUsage(context.Background(), why) {
+		h.changed()
+	}
 }
 
 // UseAccount switches an agent to another account. Conversations that are open
@@ -148,7 +144,11 @@ func (h *Hub) Login(id, account string, out bool) (*Login, error) {
 	h.sessions[l.Terminal], h.logins[id] = s, l
 	go func() {
 		<-s.Done()
-		h.refreshUsage(0)
+		if s.Info().ExitCode != 0 { // given up, so that most likely nothing is different
+			h.refreshUsage(agent.Wanted)
+		} else if h.agents.RereadUsage(context.Background(), id, account) {
+			h.changed()
+		}
 		if !out && s.Info().ExitCode == 0 {
 			for _, a := range h.agents.Accounts(id) {
 				if a.ID == account && a.Usage != nil && a.Usage.SignedIn {

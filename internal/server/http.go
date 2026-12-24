@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"tengen/internal/agent"
 	"tengen/internal/gitx"
 	"tengen/internal/move"
 	"tengen/internal/store"
@@ -192,7 +193,15 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	api.HandleFunc("POST /api/usage", handle(func(*http.Request, struct{}) (any, error) { go h.refreshUsage(usageLeast); return nil, nil }))
+	api.HandleFunc("POST /api/usage", handle(func(*http.Request, struct{}) (any, error) { go h.refreshUsage(agent.Wanted); return nil, nil }))
+	api.HandleFunc("GET /api/push", handle(func(*http.Request, struct{}) (any, error) { return h.push.view(), nil }))
+	api.HandleFunc("PUT /api/push", handle(func(_ *http.Request, in PushEdit) (any, error) {
+		if err := h.push.edit(in); err != nil {
+			return nil, err
+		}
+		return h.push.view(), nil
+	}))
+	api.HandleFunc("POST /api/push/test", handle(func(r *http.Request, in PushEdit) (any, error) { return h.push.try(r.Context(), in) }))
 	api.HandleFunc("POST /api/agents/{id}/accounts", handle(func(r *http.Request, in account) (any, error) {
 		id, err := h.agents.AddAccount(r.PathValue("id"), in.Name)
 		h.changed()
@@ -283,7 +292,7 @@ func staticFiles(web fs.FS) http.Handler {
 func handle[In any](f func(*http.Request, In) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in In
-		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut {
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request: " + err.Error()})
 				return

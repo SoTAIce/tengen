@@ -327,7 +327,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	go h.refreshUsage(usageEvery)
+	go h.refreshUsage(agent.Watched)
 	if room, ok := h.agents.Room(member.Agent, member.Model); ok && room.Full() {
 		text := fmt.Sprintf("%s cannot work now, its plan is used up (%s). Give this part to another helper with more left (agent), or do it yourself", member.Agent, room)
 		if member.As != "" {
