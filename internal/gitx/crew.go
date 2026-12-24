@@ -71,6 +71,20 @@ func Changed(dir, from, to string) ([]string, error) {
 	return list(dir, "diff", "--name-only", "-z", from, to)
 }
 
+// Pending names the commit after which a worktree holds something that branch
+// does not have. taken is the last commit that was taken over from it, if any:
+// the branch can lose its history when its work is delivered as one commit.
+func Pending(dir, branch, taken string) (string, error) {
+	base, err := git(dir, "merge-base", "HEAD", "refs/heads/"+branch)
+	if err != nil || taken == "" || taken == base {
+		return base, err
+	}
+	if _, err := git(dir, "merge-base", "--is-ancestor", base, taken); err == nil {
+		return taken, nil
+	}
+	return base, nil
+}
+
 // Bring merges a branch into a worktree. With keep, conflicts stay in the files
 // for the agent to resolve; without it, a merge that conflicts is undone.
 func Bring(dir, branch string, keep bool) (conflicts []string, err error) {

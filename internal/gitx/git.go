@@ -301,6 +301,11 @@ func DiffFrom(dir, from string) (*DiffResult, error) {
 	if err := copyFile(index, tmp); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	// Git looks closer at files that are as new as the index. A newer copy of it
+	// would hide what was changed right after it was written.
+	if i, err := os.Stat(index); err == nil {
+		os.Chtimes(tmp, i.ModTime(), i.ModTime())
+	}
 	env := []string{"GIT_INDEX_FILE=" + tmp}
 	if _, err := run(dir, env, "git", "add", "--intent-to-add", "--all", "."); err != nil {
 		return nil, err

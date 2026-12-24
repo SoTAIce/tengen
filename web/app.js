@@ -206,7 +206,7 @@ const termsOf = (id) => state.terminals.filter((x) => x.workspaceId === id);
 // Agents called by another agent, since its conversation began.
 // crewOf lists everyone below a lead, also the helpers of helpers, with how deep they are.
 const crewOf = (x, depth = 0) => helpersOf(x).flatMap((y) => [{ y, depth }, ...crewOf(y, depth + 1)]);
-const helpersOf = (x) => state.terminals.filter((y) => y.parent === x.id && ms(y.createdAt) >= ms(x.createdAt));
+const helpersOf = (x) => state.terminals.filter((y) => y.parent === x.id && (x.team?.length || ms(y.createdAt) >= ms(x.createdAt))); // a new lead takes over older ones
 // Whoever leads the conversation of a workspace now: the last one that joined.
 const leadOf = (id) => { const l = termsOf(id); return l.findLast((y) => y.agent !== 'shell' && !y.parent) || l.find((y) => !y.parent); };
 const repoOf = (w) => state.repos.find((r) => r.id === w.repoId);
@@ -907,7 +907,8 @@ class Round {
     const first = this.live === undefined;
     this.live = o.live;
     paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
-      o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '');
+      o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '',
+      o.recalled ? h('button', { type: 'button', className: 'recalled dim', title: t('查看项目记录', 'See the project record'), onclick: () => recordView(repoOf(wsOf(talk.ws))) }, icon('list'), t(`带上了项目记录（最近 ${o.recalled} 条）`, `Was told the project record (latest ${o.recalled})`)) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
     const rows = story(steps, o.events);
     if (o.pending) rows.push({ id: 'pending', kind: 'you', mine: true, text: o.pending, at: '' });
@@ -965,6 +966,7 @@ function eventRow(r, y, x, live) {
     return line('', h('span', {}, t('负责人取回了文件', 'The lead took the files')), text('dim'));
   }
   if (r.kind === 'look') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('看了成品', 'Looked at')), h('code', { className: 'el', title: r.text }, r.text));
+  if (r.kind === 'record') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('写好了项目记录', 'Wrote the project record')), h('span', { className: 'el dim', title: r.text }, r.text));
   if (r.kind === 'gate') return line('', h('span', { className: 'dim' }, t('还没做完，已退回继续', 'Not finished, sent back to go on')));
   const took = () => { const z = who[0] && talks.get(who[0].id)?.turns?.findLast((q) => ms(q.start) <= ms(r.at)); return z && ms(z.end) > ms(z.start) ? h('span', { className: 'took' }, span(ms(z.end) - ms(z.start))) : ''; };
   const chips = who.length ? who.map(chip) : h('b', {}, t('帮手', 'Helper'));
@@ -972,7 +974,7 @@ function eventRow(r, y, x, live) {
     case 'start': return line('', t('启动', 'Started'), chips, text('dim'));
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
-    case 'failed': return line('bad1', chips, t('没有完成', 'did not finish'), text());
+    case 'failed': return r.text === 'Narwhal was closed while it worked' ? line('bad1', chips, t('工作时 Narwhal 被关闭了，还没有交接', 'had not finished when Narwhal was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
     case 'decide-allow': case 'decide-deny': return line('', r.kind === 'decide-deny' ? t('没有批准', 'Denied') : t('批准', 'Allowed'), chips, h('code', { className: 'el', title: r.text }, r.text));
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
@@ -1126,7 +1128,7 @@ class Talk {
     const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
     return [
       s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
-      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)) }, t('采用', 'Apply')) : '',
+      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`) + (repoOf(w)?.noRecord ? '' : t('，并记进项目记录', ' and noted in the project record'))) }, t('采用', 'Apply')) : '',
       !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
   }
   // since is when the present or the latest work began.
@@ -1215,7 +1217,7 @@ class Talk {
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
     const entries = turns.map((y, i) => {
       const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
-      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
+      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
     });
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
@@ -1268,13 +1270,13 @@ class Talk {
     this.box.tools(
       members().length > 1 ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!this.toAll, onchange: (e) => { this.toAll = e.target.checked; } }), t('发给全部', 'To everyone')) : '',
       [leads || !canPlan(c.agent) ? '' : h('button', { type: 'button', className: 'pill plan', 'aria-pressed': String(!!c.plan), title: t('只做计划，不改文件，等你同意', 'Only plan and change nothing until you approve'), onclick: () => { this.picked = { ...c, plan: !c.plan }; render(); this.box.focus(); } }, icon('plan'), t('计划', 'Plan')),
-        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...(leads ? [] : usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id)))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')), stop, go]);
+        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')), stop, go]);
     const q = x.queued, other = c.agent !== x.agent;
     paint(this.queue, q ? h('div', { className: 'card' }, h('span', { className: 'g1' }, h('span', { className: q.error ? 'red' : 'dim' }, q.error || t(`做完后发给 ${modelName(q.agent, q.model)}：`, `Goes to ${modelName(q.agent, q.model)} afterwards: `)), ' ', q.text),
       q.error ? h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/chat`, { text: q.text, agent: q.agent, model: q.model, plan: q.plan }).then(() => api('DELETE', `/workspaces/${w.id}/queue`))) }, t('重试', 'Retry')) : '',
       button('x', t('取消这条', 'Take it back'), (e) => act(e.currentTarget, () => api('DELETE', `/workspaces/${w.id}/queue`)))) : '',
     this.picked && this.changes(c) ? h('p', { className: 'dim' }, [
-      working ? t('它做完手上的事后，新的选择才生效。', 'Your new choice applies once the current work is done.') : other ? t(`下一条起由 ${agentName(c.agent)} 接着做，它会看到之前的对话和文件。`, `${agentName(c.agent)} takes over from the next message, with the conversation and files so far.`) : c.model !== (x.model || '') ? t('下一条起使用新选的型号。', 'The new model is used from the next message on.') : '',
+      working ? t('它做完手上的事后，新的选择才生效。', 'Your new choice applies once the current work is done.') : other && leads ? t(`下一条起由 ${agentName(c.agent)} 当负责人。它会接手对话、简报和帮手，正在工作的帮手不受影响。`, `From the next message on ${agentName(c.agent)} leads. It takes over the conversation, the brief and the helpers; those at work go on.`) : other ? t(`下一条起由 ${agentName(c.agent)} 接着做，它会看到之前的对话和文件。`, `${agentName(c.agent)} takes over from the next message, with the conversation and files so far.`) : c.model !== (x.model || '') ? t('下一条起使用新选的型号。', 'The new model is used from the next message on.') : '',
       !!c.plan === !!x.planning ? '' : c.plan ? t('下一条起先只做计划，不改文件。', 'From the next message on it only plans and changes nothing.') : t('下一条起可以动手改文件。', 'From the next message on it may change files.')].filter(Boolean).join(' ')) : '');
   }
 
@@ -2141,8 +2143,32 @@ function repoSettings(r) {
       d.close();
       openTask(taskIdOf(w));
     }) }, r.folder ? t('打开原文件夹', 'Open the original folder') : t('打开主仓库', 'Open the main checkout')), h('small', { className: 'dim' }, ' ', t('在里面使用终端', 'To use a terminal in it'))),
-    h('div', {}, remove, h('small', { className: 'dim' }, ' ', t('不会删除磁盘上的文件', 'Leaves the files on disk'))),
+    h('div', {}, remove, h('small', { className: 'dim' }, ' ', t('不会删除磁盘上的文件，项目记录会一起删掉', 'Leaves the files on disk, but deletes the project record'))),
   ], t('保存', 'Save'), (b) => act(b, () => api('PATCH', `/repos/${r.id}`, { baseBranch: base.value.trim(), setup: setup.value })));
+}
+
+// recordView shows what was done in a project. The lead writes it; the user only
+// reads, unless something has to be put right.
+async function recordView(r) {
+  const x = await act(null, () => api('GET', `/repos/${r.id}/record`));
+  if (!x) return;
+  const save = (b, text, off) => act(b, async () => { await api('PATCH', `/repos/${r.id}/record`, { text, was: x.text, off }); Object.assign(x, { text, off }); });
+  const body = h('div', { className: 'recs' }), foot = h('div', { className: 'ops recf' });
+  const draw = () => {
+    const at = x.text.search(/^## \d{4}-\d\d-\d\d /m), top = (at < 0 ? x.text : x.text.slice(0, at)).trim(), entries = at < 0 ? [] : x.text.slice(at).split(/\n(?=## \d{4}-\d\d-\d\d )/).reverse();
+    paint(body, !x.text ? h('p', { className: 'dim' }, t('还没有记录。采用第一个结果后，这里会自动出现。', 'Nothing yet. The first entry comes when you apply a result.')) : '', top ? h('section', {}, markdown(top, h)) : '',
+      entries.map((e) => { const [, day, name, rest] = e.match(/^## (\S+) (.*)\n?([^]*)$/); return h('section', {}, h('header', {}, h('b', { className: 'g1' }, name), h('time', { className: 'dim' }, day)), markdown(rest.trim(), h)); }));
+    const keeps = h('input', { type: 'checkbox', checked: !x.off, onchange: async (e) => { if (!await save(e.target, x.text, !e.target.checked)) e.target.checked = !x.off; } });
+    paint(foot, h('label', { className: 'check g1' }, keeps, t('继续记录，并带进新对话', 'Go on with it and tell new conversations')), h('button', { type: 'button', className: 'btn', onclick: edit }, t('修改', 'Edit')));
+  };
+  const edit = () => {
+    const all = h('textarea', { rows: 16, value: x.text, 'aria-label': t('项目记录', 'Project record') });
+    paint(body, all);
+    paint(foot, h('span', { className: 'g1 dim' }, t('写在最上面的话，每个新对话都会带上。', 'What stands at the top goes to every new conversation.')), h('button', { type: 'button', className: 'btn', onclick: draw }, t('取消', 'Cancel')), h('button', { type: 'button', className: 'btn p', onclick: async (e) => { if (await save(e.currentTarget, all.value.trim(), x.off)) draw(); } }, t('保存', 'Save')));
+    all.focus();
+  };
+  draw();
+  dialog(t(`${r.name} 的项目记录`, `Record of ${r.name}`), [h('p', { className: 'dim' }, t('由负责人在做完任务时写好，采用结果后自动记在这里，不用你动手。新对话会带上最近几条，所以会发给你选的 AI。只存在这台电脑上，不会放进项目。', 'The lead writes it when a task is done, and it is added here when you apply the result. New conversations get the latest entries, so they are sent to the agent you choose. It stays on this computer and out of the project.')), body, foot], '', null, 'wide');
 }
 
 function prDialog(w) {
@@ -2330,6 +2356,7 @@ function folderMenu(e, r) {
   menuAt(e, [
     ['plus', t('新对话', 'New conversation'), () => newIn(r.id)],
     ['copy', t('复制路径', 'Copy the path'), () => act(null, () => navigator.clipboard.writeText(r.path), t('已复制', 'Copied'))],
+    ['list', t('项目记录', 'Project record'), () => recordView(r)],
     ['gear', t('设置', 'Settings'), () => repoSettings(r)],
   ]);
 }

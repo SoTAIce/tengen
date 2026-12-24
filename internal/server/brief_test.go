@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"narwhal/internal/store"
 )
 
 func init() { restAfter = 100 * time.Millisecond }
@@ -56,34 +54,38 @@ func TestTeamKnowsTheSame(t *testing.T) {
 func TestStopsTooEarly(t *testing.T) {
 	e := team(t, true, false)
 	at := time.Now()
-	lead := must(e.hub.terminal(e.lead))
 	id := e.begin(ToolArgs{Task: "echo x > index.html", Name: "the page"})
 	e.ok("did it", "wait", ToolArgs{})
-	open := func(log ...store.Event) string {
-		x := lead
-		x.Log = log
-		return strings.Join(e.hub.missingSince(x, at), " ")
+	open := func() string {
+		return strings.Join(e.hub.missingSince(must(e.hub.terminal(e.lead)), at), " ")
 	}
-	if got := open(); !strings.Contains(got, "not taken over") || !strings.Contains(got, "index.html") {
+	if got := open(); !strings.Contains(got, "do not have all") || !strings.Contains(got, "index.html") || strings.Contains(got, "look") {
 		t.Error(got)
 	}
 	e.ok("index.html", "merge", ToolArgs{Helper: id})
-	merged, looked := store.Event{At: at.Add(time.Second), Kind: "merge", Text: "a.txt, index.html"}, store.Event{At: at.Add(2 * time.Second), Kind: "look"}
-	if got := open(merged); !strings.Contains(got, "Open it with look") {
+	if got := open(); !strings.Contains(got, "Open it with look") {
 		t.Error(got)
 	}
-	for name, log := range map[string][]store.Event{
-		"seen":         {merged, looked},
-		"told already": {merged, {At: at.Add(3 * time.Second), Kind: "gate"}},
-		"nothing seen": {{At: at.Add(time.Second), Kind: "merge", Text: "a.go"}},
-		"long ago":     {{At: at.Add(-time.Hour), Kind: "merge", Text: "index.html"}},
-	} {
-		if got := open(log...); got != "" {
-			t.Errorf("%s: %s", name, got)
-		}
+	see := func() { e.hub.saw(e.lead, e.hub.looksLike(must(e.hub.terminal(e.lead)))) }
+	if see(); open() != "" {
+		t.Error("seen:", open())
 	}
-	if got := open(merged, looked, store.Event{At: at.Add(4 * time.Second), Kind: "merge", Text: "index.html"}); got == "" {
-		t.Error("changed after it was seen")
+	// What the lead itself does counts as well, if people will look at it.
+	os.WriteFile(filepath.Join(e.ws.Path, "notes.txt"), []byte("x"), 0o644)
+	if open() != "" {
+		t.Error("nobody looks at notes:", open())
+	}
+	os.WriteFile(filepath.Join(e.ws.Path, "index.html"), []byte("better"), 0o644)
+	if got := open(); !strings.Contains(got, "Open it with look") {
+		t.Error("changed after it was seen:", got)
+	}
+	e.hub.note(e.lead, "", "gate", "")
+	if open() != "" {
+		t.Error("told already:", open())
+	}
+	see()
+	if err := e.hub.Accept(e.ws.ID); err != nil || e.hub.looksLike(must(e.hub.terminal(e.lead))) != "" {
+		t.Error("nothing is new after it was applied", err)
 	}
 }
 

@@ -51,6 +51,13 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return nil, h.RemoveRepo(r.PathValue("id"))
 	}))
 
+	api.HandleFunc("GET /api/repos/{id}/record", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return h.Record(r.PathValue("id"))
+	}))
+	api.HandleFunc("PATCH /api/repos/{id}/record", handle(func(r *http.Request, in Record) (any, error) {
+		return nil, h.EditRecord(r.PathValue("id"), in)
+	}))
+
 	api.HandleFunc("POST /api/workspaces", handle(func(r *http.Request, in NewTask) (any, error) { return h.CreateTask(in) }))
 	api.HandleFunc("DELETE /api/workspaces/{id}", handle(func(r *http.Request, _ struct{}) (any, error) {
 		kept, err := h.RemoveWorkspace(r.PathValue("id"), r.URL.Query().Get("force") == "1")

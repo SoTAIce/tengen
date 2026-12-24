@@ -1,8 +1,9 @@
 package server
 
 import (
-	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,11 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"narwhal/internal/agent"
+	"narwhal/internal/gitx"
 	"narwhal/internal/look"
 	"narwhal/internal/status"
 	"narwhal/internal/store"
@@ -26,7 +29,8 @@ import (
 // others have handed over; and can read the newest state of it at any time.
 
 // How much of each there may be, in characters. All of it goes into a command
-// line, which has a limit on Windows.
+// line, which has a limit on Windows. The tool brief gives what does not fit, in
+// parts, because agents shorten long answers of tools as well.
 const (
 	maxWords    = 5000
 	maxBrief    = 5000
@@ -34,11 +38,18 @@ const (
 	maxNeeded   = 4000  // of one on whose work it builds
 	maxDone     = 8000  // of all of them
 	maxPrompt   = 20000 // of a task with all that
+	maxPart     = 8000
 )
 
 // setBrief keeps what a lead tells its whole team.
 func (h *Hub) setBrief(lead store.Terminal, text, doneWhen string) (string, error) {
-	doneWhen = cmp.Or(asList(doneWhen), lead.DoneWhen)
+	doneWhen = asList(doneWhen)
+	if doneWhen == "" && lead.DoneWhen != "" {
+		if h.outdated(lead) {
+			return "", errors.New("the user has asked for something new since these conditions were set, so say again with done_when what has to be true at the end. They were:\n" + lead.DoneWhen)
+		}
+		doneWhen = lead.DoneWhen
+	}
 	if doneWhen == "" {
 		return "", errors.New("say with done_when what has to be true at the end, so that it can be checked")
 	}
@@ -62,6 +73,20 @@ func (h *Hub) setBrief(lead store.Terminal, text, doneWhen string) (string, erro
 	return "The brief is kept. Every helper you start gets it, with the user's own words.", nil
 }
 
+// outdated is true for a brief from before the latest request of the user.
+func (h *Hub) outdated(lead store.Terminal) bool {
+	turns, err := h.Result(lead.ID)
+	if err != nil || lead.BriefAt == nil {
+		return false
+	}
+	for _, t := range slices.Backward(turns) {
+		if !strings.HasPrefix(t.Ask, "[Narwhal]") { // or we have told it something
+			return lead.BriefAt.Before(t.Start)
+		}
+	}
+	return false
+}
+
 var listed = regexp.MustCompile(`^\s*([-*+]|\d+[.)、])\s*`)
 
 // asList writes one condition per line as a list.
@@ -75,25 +100,65 @@ func asList(text string) string {
 	return strings.Join(out, "\n")
 }
 
-// readBrief gives a helper the newest state, or all that another one has handed over.
-func (h *Hub) readBrief(t store.Terminal, id string) (string, error) {
+// readBrief gives the newest state, or all that one helper has handed over.
+func (h *Hub) readBrief(t store.Terminal, id, part string) (string, error) {
 	if id == "" {
-		return h.teamContext(t), nil
+		return paged(h.teamContext(t, true), part)
 	}
 	for _, x := range h.crewOf(h.top(t).ID) {
 		if x.ID != id {
 			continue
 		}
-		if v, _ := h.view(id); v.Answer != "" && !h.isActive(id) {
-			turns, err := h.Result(id)
-			if err != nil || len(turns) == 0 {
-				return v.Answer, err
-			}
-			return turns[len(turns)-1].Answer, nil
+		if a := h.handedOver(x); a != "" {
+			return paged(a, part)
 		}
 		return "", errors.New("that helper has not handed over anything yet")
 	}
 	return "", fmt.Errorf("there is no helper %q", id)
+}
+
+// handedOver is the whole last answer of a helper, if it is not at work again.
+func (h *Hub) handedOver(t store.Terminal) string {
+	if h.isActive(t.ID) {
+		return ""
+	}
+	turns, err := h.Result(t.ID)
+	if err != nil || len(turns) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(turns[len(turns)-1].Answer)
+}
+
+// paged cuts a long text into parts, at the end of a line if there is one.
+func paged(text, part string) (string, error) {
+	var parts []string
+	for r := []rune(text); len(r) > 0; {
+		n := min(len(r), maxPart)
+		if n < len(r) {
+			for i := n; i > n/2; i-- {
+				if r[i-1] == '\n' {
+					n = i
+					break
+				}
+			}
+		}
+		parts, r = append(parts, string(r[:n])), r[n:]
+	}
+	at := 1
+	if part != "" {
+		var err error
+		if at, err = strconv.Atoi(part); err != nil || at < 1 || at > len(parts) {
+			return "", fmt.Errorf("there is no part %q, only 1 to %d", part, len(parts))
+		}
+	}
+	if len(parts) < 2 {
+		return text, nil
+	}
+	out := parts[at-1] + fmt.Sprintf("\n\n[Part %d of %d", at, len(parts))
+	if at < len(parts) {
+		out += fmt.Sprintf(". Go on reading with part %d", at+1)
+	}
+	return out + "]", nil
 }
 
 // buildsOn checks the helpers after which another one shall start. A part that
@@ -115,13 +180,18 @@ func (h *Hub) buildsOn(lead store.Terminal, after string) (ids []string, err err
 	return ids, nil
 }
 
-// unmerged lists what a helper has changed, if its lead has taken none of it.
+// unmerged lists what a helper has made that its lead does not have, also when
+// the lead has taken an earlier state of it.
 func (h *Hub) unmerged(t store.Terminal) (files []string) {
-	w, repo, err := h.workspace(t.WorkspaceID)
-	if err != nil || w.Merged != "" {
+	w, _, err := h.workspace(t.WorkspaceID)
+	if err != nil || w.Parent == "" {
 		return nil
 	}
-	d, err := h.diff(w, repo)
+	from, err := gitx.Pending(w.Path, w.Base, w.Merged)
+	if err != nil {
+		return nil
+	}
+	d, err := gitx.DiffFrom(w.Path, from)
 	if err != nil {
 		return nil
 	}
@@ -129,6 +199,38 @@ func (h *Hub) unmerged(t store.Terminal) (files []string) {
 		files = append(files, f.Path)
 	}
 	return files
+}
+
+// looksLike is a mark of all that people will look at in the copy of t and that is
+// not the same in the original. It is empty if there is nothing of that kind.
+func (h *Hub) looksLike(t store.Terminal) string {
+	w, _, err := h.workspace(t.WorkspaceID)
+	if err != nil || w.Main {
+		return ""
+	}
+	d, err := gitx.Diff(w.Path, w.Base)
+	if err != nil {
+		return ""
+	}
+	sum, found := sha256.New(), false
+	for _, f := range d.Files {
+		if !seenByPeople.MatchString(f.Path) {
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(w.Path, filepath.FromSlash(f.Path))); err == nil {
+			found = true
+			fmt.Fprintf(sum, "%q %x\n", f.Path, sha256.Sum256(raw))
+		}
+	}
+	if !found {
+		return ""
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// saw notes that the lead t has seen its pages in this state, or was told to.
+func (h *Hub) saw(id, state string) {
+	h.editTerminal(id, func(t *store.Terminal) { t.Seen = state })
 }
 
 // notYet begins what a lead is told that wants to stop too early.
@@ -163,6 +265,7 @@ func (h *Hub) checkEnd(id string) {
 			return
 		}
 	}
+	h.saw(id, h.looksLike(x.Terminal))
 	h.mu.Lock()
 	h.unread[id] = true
 	h.mu.Unlock()
@@ -178,34 +281,38 @@ func (h *Hub) missing(lead store.Terminal) (out []string) {
 }
 
 func (h *Hub) missingSince(lead store.Terminal, asked time.Time) (out []string) {
-	var shown, looked time.Time
+	busy := map[string]bool{} // since then
 	for _, e := range lead.Log {
-		switch {
-		case e.Kind == "gate" && e.At.After(asked):
-			return nil // it has been told
-		case e.Kind == "merge" && slices.ContainsFunc(strings.Split(e.Text, ", "), seenByPeople.MatchString):
-			shown = e.At
-		case e.Kind == "look":
-			looked = e.At
+		if e.At.Before(asked) {
+			continue
 		}
+		if e.Kind == "gate" {
+			return nil // it has been told
+		}
+		busy[e.Helper] = true
 	}
 	for _, t := range h.helpers(lead.ID) {
-		if t.CreatedAt.Before(asked) {
+		if t.CreatedAt.Before(asked) && !busy[t.ID] {
 			continue // of an earlier request, about which the lead has decided
 		}
 		if files := h.unmerged(t); len(files) > 0 {
-			out = append(out, fmt.Sprintf("You have not taken over what %s made (%s). Merge it, or say in the report why not.", label(t), strings.Join(files, ", ")))
+			out = append(out, fmt.Sprintf("You do not have all that %s made (%s). Merge it, or say in the report why not.", label(t), strings.Join(files, ", ")))
 		}
 	}
-	if shown.After(asked) && looked.Before(shown) {
-		out = append(out, "Nobody has seen the result as people will see it. Open it with look, and have put right what is not good.")
+	if now := h.looksLike(lead); now != "" && now != lead.Seen {
+		out = append(out, "Nobody has seen the result as people will see it since it was last changed. Open it with look, and have put right what is not good.")
+	}
+	if len(out) > 0 && h.recorded(lead) && (lead.RecordAt == nil || lead.RecordAt.Before(asked)) {
+		out = append(out, "The record of the project has no entry about this yet either. Write it with record.") // not worth a turn of its own
 	}
 	return out
 }
 
-// teamContext is what the helper t is told about the task as a whole.
-func (h *Hub) teamContext(t store.Terminal) string {
+// teamContext is what t is told about the task as a whole: a helper when it
+// starts, a lead when it takes over. With whole nothing is left out.
+func (h *Hub) teamContext(t store.Terminal, whole bool) string {
 	top := h.top(t)
+	leads := top.ID == t.ID
 	words := h.userWords(top)
 	zh := strings.IndexFunc(strings.Join(words, ""), func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0
 	pick := func(en, chinese string) string {
@@ -214,62 +321,127 @@ func (h *Hub) teamContext(t store.Terminal) string {
 		}
 		return en
 	}
+	short := false
+	limit := func(text string, n int) string {
+		if whole || len([]rune(text)) <= n {
+			return text
+		}
+		short = true
+		return cutAt(text, n)
+	}
+	fitting := func(parts []string, n int) string {
+		if whole {
+			return strings.Join(parts, "\n\n")
+		}
+		kept := strings.Join(fit(parts, n), "\n\n")
+		short = short || kept != strings.Join(parts, "\n\n")
+		return kept
+	}
 	var b strings.Builder
-	b.WriteString(pick("# What the whole team knows\n\nThis is the background. Your part is the task you were given.", "# 整个团队都知道的信息\n\n这些是背景，你要做的是交给你的那一部分。"))
+	if leads {
+		b.WriteString(pick("# Where this task stands", "# 这个任务目前的情况"))
+	} else {
+		b.WriteString(pick("# What the whole team knows\n\nThis is the background. Your part is the task you were given.", "# 整个团队都知道的信息\n\n这些是背景，你要做的是交给你的那一部分。"))
+	}
 	section := func(title, text string) {
 		if text != "" {
 			b.WriteString("\n\n## " + title + "\n\n" + text)
 		}
 	}
-	section(pick("The user's own words, oldest first", "用户的原话（从早到晚）"), strings.Join(fit(words, maxWords), "\n\n"))
+	if !leads || whole { // else it gets the conversation itself
+		section(pick("The user's own words, oldest first", "用户的原话（从早到晚）"), fitting(words, maxWords))
+	}
+	if top.PlanState == "approved" && (leads || whole) {
+		section(pick("The plan that the user approved", "用户同意的分工"), limit(top.Plan, maxNeeded))
+	}
 	var briefs []string
-	for p := t; p.Parent != ""; {
-		var err error
-		if p, err = h.terminal(p.Parent); err != nil {
-			break
-		}
-		if p.Brief != "" {
+	for p, up := t, false; ; up = true {
+		if p.Brief != "" && (up || isLead(p)) {
 			briefs = append([]string{p.Brief + "\n\n**" + pick("Done when", "怎样算完成") + "**\n\n" + p.DoneWhen}, briefs...)
+		}
+		var err error
+		if p.Parent == "" {
+			break
+		} else if p, err = h.terminal(p.Parent); err != nil {
+			break
 		}
 	}
 	section(pick("Brief of the lead", "负责人的简报"), strings.Join(briefs, "\n\n"))
 
-	var who, done []string
+	var who, needed, done []string
 	crew := h.crewOf(top.ID)
-	if !slices.ContainsFunc(crew, func(x store.Terminal) bool { return x.ID == t.ID }) {
+	if !leads && !slices.ContainsFunc(crew, func(x store.Terminal) bool { return x.ID == t.ID }) {
 		crew = append(crew, t) // it is only about to start
 	}
 	for _, x := range crew {
-		state := pick("at work", "正在做")
-		v, _ := h.view(x.ID)
+		state, answer := pick("at work", "正在做"), ""
+		if x.ID != t.ID {
+			answer = h.handedOver(x)
+		}
 		switch {
 		case x.ID == t.ID:
 			state = pick("this is you", "就是你")
-		case !h.isActive(x.ID) && v.Answer != "":
+		case h.isActive(x.ID):
+		case answer != "":
 			state = pick("has finished", "已完成")
-		case !h.isActive(x.ID):
-			state = pick("has stopped", "已停止")
+		default:
+			state = pick("has stopped without an answer", "已停止，没有交接")
 		}
 		who = append(who, fmt.Sprintf("- %s, %s (%s): %s", x.ID, x.Name, strings.TrimSpace(x.Agent+" "+x.Model), state))
-		if x.ID == t.ID || h.isActive(x.ID) || v.Answer == "" {
+		if answer == "" {
 			continue
 		}
-		limit := maxHandover
-		if slices.Contains(t.After, x.ID) {
-			limit = maxNeeded
-		}
-		files := pick("Its files are not in your copy.", "它的文件不在你的副本里。")
-		if w, _, err := h.workspace(x.WorkspaceID); err == nil && w.Merged != "" {
+		files := ""
+		w, _, err := h.workspace(x.WorkspaceID)
+		switch left := strings.Join(h.unmerged(x), ", "); {
+		case err != nil:
+		case left != "" && w.Merged != "":
+			files = pick("The lead has taken an earlier state of its files over, but not yet the latest changes to: ", "负责人已合并它较早的版本，但还没合并最新改动：") + left
+		case left != "":
+			files = pick("The lead has not taken over its files yet: ", "负责人还没合并它的文件：") + left
+		case w.Merged != "":
 			files = pick("The lead has taken its files over.", "它的文件已经由负责人合并。")
 		}
-		done = append(done, "### "+x.Name+"\n\n"+files+"\n\n"+cutAt(v.Answer, limit))
+		if files != "" {
+			files += "\n\n"
+		}
+		if slices.Contains(t.After, x.ID) {
+			needed = append(needed, "### "+x.Name+"\n\n"+files+limit(answer, maxNeeded))
+		} else {
+			done = append(done, "### "+x.Name+"\n\n"+files+limit(answer, maxHandover))
+		}
 	}
+	section(pick("What you build on", "你要接着做的部分"), strings.Join(needed, "\n\n"))
 	section(pick("Who does what", "谁在做什么"), strings.Join(who, "\n"))
-	section(pick("What others have handed over", "其他人的交接"), strings.Join(fit(done, maxDone), "\n\n"))
-	if strings.Contains(strings.Join(done, ""), "…") {
-		b.WriteString("\n\n" + pick("Where something is cut off (…), brief with the id of that helper gives you all of it.", "被截断（…）的部分，用 brief 加上那个帮手的 ID 可以取回全文。"))
+	section(pick("What others have handed over", "其他人的交接"), fitting(done, max(maxDone-len([]rune(strings.Join(needed, ""))), 2000)))
+	if short {
+		b.WriteString("\n\n" + pick("Something was left out (…). Read all of it with brief, and all that one helper has handed over with brief and its id.", "有内容因为太长被省略（…）。用 brief 可以读到全部，加上某个帮手的 ID 可以读它的完整交接。"))
 	}
 	return b.String()
+}
+
+// stands is what a new lead has to know that is not in the conversation. It is
+// empty at the beginning of a task.
+func (h *Hub) stands(t store.Terminal) string {
+	if t.Brief == "" && t.PlanState != "approved" && len(h.helpers(t.ID)) == 0 {
+		return ""
+	}
+	return h.teamContext(t, false)
+}
+
+// changedBrief is what a helper that goes on has to be told about the brief, if
+// that is newer than its latest task.
+func (h *Hub) changedBrief(lead, t store.Terminal) string {
+	told := t.CreatedAt
+	for _, e := range lead.Log {
+		if e.Helper == t.ID && (e.Kind == "more" || e.Kind == "you-more") {
+			told = e.At
+		}
+	}
+	if lead.BriefAt == nil || !lead.BriefAt.After(told) {
+		return ""
+	}
+	return agent.NewBrief(lead.Brief, lead.DoneWhen)
 }
 
 // userWords is all that the user has said about a task: to the lead, to helpers,
@@ -374,9 +546,11 @@ func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page, script string)
 	if err != nil {
 		return Reply{}, err
 	}
+	seen := h.looksLike(t)
 	r, err := look.At(ctx, address, script, h.looksOf(t.ID))
 	if errors.Is(err, look.ErrNoBrowser) {
 		h.note(t.ID, "", "look", page) // it has tried
+		h.saw(t.ID, seen)
 		return Reply{}, fmt.Errorf("%w. Say in your report that nobody has looked at it", err)
 	}
 	if err != nil {
@@ -398,6 +572,7 @@ func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page, script string)
 	}
 	out.Text += "\nJudge it as the person it is for: is what matters most seen first? Is it crowded, cut off, out of line or plain ugly? Does text stand there that is only for developers? Name the worst things, have them put right, and look again."
 	h.note(t.ID, "", "look", page)
+	h.saw(t.ID, seen)
 	return out, nil
 }
 

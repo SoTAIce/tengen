@@ -268,7 +268,7 @@ func asks(x TerminalView) bool {
 }
 
 // guard deals with the permissions a helper asks for while it works.
-func (h *Hub) guard(ctx context.Context, lead string, t store.Terminal) {
+func (h *Hub) guard(ctx context.Context, t store.Terminal) {
 	defer func() {
 		h.crew.mu.Lock()
 		delete(h.crew.judging, t.ID)
@@ -282,7 +282,7 @@ func (h *Hub) guard(ctx context.Context, lead string, t store.Terminal) {
 		if !ok {
 			return true
 		}
-		p, err := h.terminal(lead)
+		p, err := h.terminal(x.Parent)
 		if err != nil {
 			return true
 		}

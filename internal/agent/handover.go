@@ -15,24 +15,47 @@ const (
 // The command line of a program is limited to 32767 characters on Windows.
 const maxHandOver = 14000
 
-// HandOver adds the conversation so far to a request, the oldest parts left out
-// if it is long.
+// maxFirst is how much of that is kept for how it began, which says what it is
+// all about.
+const maxFirst = 4000
+
+// HandOver adds the conversation so far to a request. If it is long,
+// parts from the middle are left out.
 func HandOver(request string, before []string) string {
 	head := handOverEN
 	if strings.IndexFunc(request, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
 		head = handOverZH
 	}
-	size, from := 0, len(before)
-	for from > 0 && size+len([]rune(before[from-1])) <= maxHandOver {
-		from--
-		size += len([]rune(before[from]))
+	size := func(s string) int { return len([]rune(s)) }
+	if len(before) > 0 {
+		last := len(before) - 1
+		room := maxHandOver
+		var kept []string
+		if last > 0 {
+			first := []rune(before[0])
+			if len(first) > maxFirst {
+				first = append(first[:maxFirst:maxFirst], '…')
+			}
+			kept = []string{string(first)}
+			room -= len(first)
+		}
+		from := len(before)
+		for from > 1 && size(before[from-1]) <= room {
+			from--
+			room -= size(before[from])
+		}
+		switch {
+		case last == 0 && size(before[0]) <= room:
+			kept = before
+		case from > last: // one very long answer: its end says the most
+			r := []rune(before[last])
+			kept = append(kept, "…"+string(r[len(r)-min(room, len(r)):]))
+		case from > 1:
+			kept = append(append(kept, "…"), before[from:]...)
+		default:
+			kept = append(kept, before[1:]...)
+		}
+		before = kept
 	}
-	kept := before[from:]
-	if len(kept) == 0 && len(before) > 0 { // one very long answer: its end says the most
-		last := []rune(before[len(before)-1])
-		kept = []string{"…" + string(last[len(last)-maxHandOver:])}
-	} else if from > 0 {
-		kept = append([]string{"…"}, kept...)
-	}
-	return request + "\n\n" + head + "\n\n" + strings.Join(kept, "\n\n")
+	return request + "\n\n" + head + "\n\n" + strings.Join(before, "\n\n")
 }

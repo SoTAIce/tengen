@@ -19,9 +19,10 @@ type Repo struct {
 	Name       string `json:"name"`
 	Path       string `json:"path"`
 	BaseBranch string `json:"baseBranch"`
-	Folder     bool   `json:"folder"`            // a plain folder, see gitx.InitFolder
-	Scratch    bool   `json:"scratch,omitempty"` // for conversations without a folder
-	Setup      string `json:"setup"`             // shell script run in every new worktree
+	Folder     bool   `json:"folder"`             // a plain folder, see gitx.InitFolder
+	Scratch    bool   `json:"scratch,omitempty"`  // for conversations without a folder
+	Setup      string `json:"setup"`              // shell script run in every new worktree
+	NoRecord   bool   `json:"noRecord,omitempty"` // of what was done in it, for later conversations
 }
 
 // Member is an agent of a team, and the model it should use if not its default.
@@ -53,21 +54,22 @@ type Message struct {
 }
 
 type Workspace struct {
-	ID        string    `json:"id"`
-	RepoID    string    `json:"repoId"`
-	TaskID    string    `json:"taskId"` // shared by the workspaces of one task
-	Name      string    `json:"name"`
-	Branch    string    `json:"branch"` // empty for the main checkout
-	Path      string    `json:"path"`
-	Base      string    `json:"base"`
-	Main      bool      `json:"main"`
-	Parent    string    `json:"parent,omitempty"`   // for the copy of a helper, the workspace of its lead
-	From      string    `json:"from,omitempty"`     // the commit a helper got its current task on
-	Merged    string    `json:"merged,omitempty"`   // last commit of a helper that its lead has taken
-	Accepted  bool      `json:"accepted"`           // its changes were merged at least once
-	Archived  bool      `json:"archived,omitempty"` // put away by the user, with everything in it
-	Pinned    bool      `json:"pinned,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID         string     `json:"id"`
+	RepoID     string     `json:"repoId"`
+	TaskID     string     `json:"taskId"` // shared by the workspaces of one task
+	Name       string     `json:"name"`
+	Branch     string     `json:"branch"` // empty for the main checkout
+	Path       string     `json:"path"`
+	Base       string     `json:"base"`
+	Main       bool       `json:"main"`
+	Parent     string     `json:"parent,omitempty"`     // for the copy of a helper, the workspace of its lead
+	From       string     `json:"from,omitempty"`       // the commit a helper got its current task on
+	Merged     string     `json:"merged,omitempty"`     // last commit of a helper that its lead has taken
+	Accepted   bool       `json:"accepted"`             // its changes were merged at least once
+	AcceptedAt *time.Time `json:"acceptedAt,omitempty"` // the last time
+	Archived   bool       `json:"archived,omitempty"`   // put away by the user, with everything in it
+	Pinned     bool       `json:"pinned,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
 }
 
 type Terminal struct {
@@ -97,6 +99,12 @@ type Terminal struct {
 	DoneWhen    string     `json:"doneWhen,omitempty"` // what has to be true at the end
 	After       []string   `json:"after,omitempty"`    // helpers on whose work this one builds
 	Log         []Event    `json:"log,omitempty"`      // what happened between it and its helpers
+	Record      string     `json:"record,omitempty"`   // what a lead wants later conversations to know
+	RecordAt    *time.Time `json:"recordAt,omitempty"`
+	News        []string   `json:"news,omitempty"`     // for a lead, not read yet
+	Owes        bool       `json:"owes,omitempty"`     // a helper that has not answered its lead yet
+	Seen        string     `json:"seen,omitempty"`     // the state of its pages that a lead has looked at
+	Recalled    int        `json:"recalled,omitempty"` // how many earlier results of the project it was told
 	Queued      *Message   `json:"queued,omitempty"`
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`
@@ -122,9 +130,17 @@ type Data struct {
 }
 
 type Store struct {
-	mu   sync.Mutex
-	path string
-	data Data
+	mu     sync.Mutex
+	path   string
+	data   Data
+	closed bool
+}
+
+// Close ends all writing. The file can belong to another process from then on.
+func (s *Store) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
 }
 
 func Open(home string) (*Store, error) {
@@ -164,6 +180,9 @@ func (s *Store) View(f func(*Data)) {
 func (s *Store) Update(f func(*Data) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("the daemon is shutting down")
+	}
 	before, err := json.Marshal(s.data)
 	if err != nil {
 		return err

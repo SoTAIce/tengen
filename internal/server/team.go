@@ -75,8 +75,14 @@ func (h *Hub) note(lead, helper, kind, text string) {
 	if closing {
 		return // helpers that end now were stopped by us, not by a failure
 	}
+	switch kind {
+	case "you", "you-reply", "you-more", "answer": // the words of the user, which others are told
+		text = cutAt(strings.TrimSpace(text), 20000)
+	default:
+		text = shorten(strings.Join(strings.Fields(text), " "), 400)
+	}
 	h.editTerminal(lead, func(t *store.Terminal) {
-		t.Log = append(t.Log, store.Event{At: time.Now(), Kind: kind, Helper: helper, Text: shorten(strings.Join(strings.Fields(text), " "), 400)})
+		t.Log = append(t.Log, store.Event{At: time.Now(), Kind: kind, Helper: helper, Text: text})
 		if n := len(t.Log) - 300; n > 0 {
 			t.Log = t.Log[n:]
 		}
@@ -275,6 +281,79 @@ func (h *Hub) claim(lead store.Terminal, id string) error {
 		return fmt.Errorf("%d helpers are at work on this task, do this part yourself or try again later", busy)
 	}
 	h.crew.active[id] = true
+	h.owes(true, id)
+	return nil
+}
+
+// owes keeps which helpers have not answered yet, so that their lead can be told
+// if Narwhal ends before they do.
+func (h *Hub) owes(on bool, ids ...string) {
+	h.store.Update(func(d *store.Data) error {
+		for _, t := range d.Terminals {
+			if slices.Contains(ids, t.ID) {
+				t.Owes = on
+			}
+		}
+		return nil
+	})
+}
+
+// setNews replaces what a lead has not read yet, here and in the store. The
+// caller holds the lock of the crew.
+func (h *Hub) setNews(lead string, news []string) {
+	if h.crew.news[lead] = news; len(news) == 0 {
+		delete(h.crew.news, lead)
+	}
+	h.editTerminal(lead, func(t *store.Terminal) { t.News = slices.Clone(news) })
+}
+
+const interrupted = "Narwhal was closed while it worked"
+
+// recallNews takes up what was left when Narwhal ended the last time.
+func (h *Hub) recallNews() error {
+	return h.store.Update(func(d *store.Data) error {
+		for _, t := range d.Terminals {
+			lead := store.Find(d.Terminals, func(x *store.Terminal) bool { return x.ID == t.Parent })
+			if t.Owes && lead != nil {
+				lead.Log = append(lead.Log, store.Event{At: time.Now(), Kind: "failed", Helper: t.ID, Text: interrupted})
+				lead.News = append(lead.News, "Helper "+label(*t)+" was interrupted: "+interrupted+", so it has not answered. Its files are as it left them. Let it go on with message, or give the part to another one.")
+			}
+			t.Owes = false
+		}
+		for _, t := range d.Terminals {
+			if len(t.News) > 0 {
+				h.crew.news[t.ID] = slices.Clone(t.News)
+			}
+		}
+		return nil
+	})
+}
+
+// follow makes another terminal the lead of a team. What is under way goes on
+// and is reported to the new one.
+func (h *Hub) follow(from, to string) error {
+	c := h.crew
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := h.store.Update(func(d *store.Data) error {
+		for _, t := range d.Terminals {
+			if t.Parent == from {
+				t.Parent = to
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if news := c.news[from]; len(news) > 0 {
+		c.news[to] = news
+		h.setNews(from, nil)
+	}
+	if c.starts[from] {
+		c.starts[to] = true
+		delete(c.starts, from)
+	}
 	return nil
 }
 
@@ -283,6 +362,7 @@ func (h *Hub) release(id string) {
 	delete(h.crew.active, id)
 	delete(h.crew.asks, id)
 	delete(h.crew.said, id)
+	h.owes(false, id)
 	h.crew.mu.Unlock()
 }
 
@@ -365,6 +445,8 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	missing := ""
 	if now, err := h.terminal(lead.ID); err == nil && now.Brief == "" {
 		missing = " Your team has no brief yet. Write it now with brief: helpers read it before they finish."
+	} else if err == nil && h.outdated(now) {
+		missing = " The brief it was given is from before the latest request of the user. Write a new one with brief if anything in it is not right any more, and new conditions for being done."
 	}
 	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
 }
@@ -385,7 +467,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 	if err := h.markStart(copied); err != nil {
 		return store.Terminal{}, err
 	}
-	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after}
+	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true}
 	if lead.Levels > 1 {
 		x.Team, x.Levels, x.Decides = slices.Clone(lead.Team), lead.Levels-1, lead.Decides
 		for i := range x.Team {
@@ -429,9 +511,18 @@ func (h *Hub) diff(w store.Workspace, r store.Repo) (*gitx.DiffResult, error) {
 // watch waits until a helper has answered and tells its lead.
 func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 	ctx, over := context.WithCancel(context.Background())
-	go h.guard(ctx, lead, t)
+	go h.guard(ctx, t)
 	answer, err := h.finish(context.Background(), t.ID, seen)
 	over()
+	if x, err := h.terminal(t.ID); err == nil {
+		lead = x.Parent // which may be another one by now
+	}
+	h.mu.Lock()
+	closing := h.closing
+	h.mu.Unlock()
+	if err != nil && closing {
+		return // it did not fail, see recallNews
+	}
 	text := ""
 	if err != nil {
 		text = fmt.Sprintf("Helper %s failed: %v", label(t), err)
@@ -473,8 +564,11 @@ func (h *Hub) tell(lead, text string, done ...string) {
 		delete(c.asks, id)
 		delete(c.said, id)
 	}
+	if len(done) > 0 {
+		h.owes(false, done...)
+	}
 	if text != "" { // or it is there already
-		c.news[lead] = append(c.news[lead], text)
+		h.setNews(lead, append(c.news[lead], text))
 	}
 	wake := !c.waking[lead]
 	c.waking[lead] = true
@@ -495,7 +589,7 @@ func (h *Hub) wake(lead string) {
 		stopped := ok && !x.Running
 		if !ok || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
 			if !ok || tries == 3 { // it does not want to know
-				delete(c.news, lead)
+				h.setNews(lead, nil)
 			}
 			delete(c.waking, lead)
 			delete(c.starts, lead)
@@ -548,7 +642,9 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 		if len(news) == 0 && len(busy) > 0 || ctx.Err() != nil {
 			return false
 		}
-		delete(c.news, lead.ID)
+		if len(news) > 0 {
+			h.setNews(lead.ID, nil)
+		}
 		return true
 	})
 	if err != nil {
@@ -561,7 +657,7 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 	if text != "" {
 		return text + "\n\n---\n\nNo other helper is at work. Once you need nothing more from them, merge what you want, check it, and end with the final report for the user.", nil
 	}
-	text = "No helper is at work and there is no news."
+	text = "No helper is at work and there is no news. This is only the first line of what each has handed over; brief with its id gives you all of it."
 	for _, t := range h.helpers(lead.ID) {
 		x, _ := h.view(t.ID)
 		text += "\n" + label(t) + ": " + x.Answer
@@ -727,6 +823,9 @@ func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err er
 	if err != nil {
 		return "", err
 	}
+	if now, err := h.terminal(lead.ID); err == nil {
+		text += h.changedBrief(now, t)
+	}
 	if err := h.Send(t.ID, text); err != nil {
 		return "", err
 	}
@@ -810,7 +909,7 @@ func (h *Hub) askLead(ctx context.Context, t store.Terminal, text string) (strin
 	}
 	// In one step, or the lead could find nobody at work and no news.
 	c.asks[t.ID] = q
-	c.news[t.Parent] = append(c.news[t.Parent], "Helper "+label(t)+" asks: "+text+"\nAnswer with message.")
+	h.setNews(t.Parent, append(c.news[t.Parent], "Helper "+label(t)+" asks: "+text+"\nAnswer with message."))
 	c.mu.Unlock()
 	h.note(t.Parent, t.ID, "ask", text)
 	h.tell(t.Parent, "")

@@ -39,6 +39,7 @@ type Hub struct {
 
 	chatMu    sync.Mutex // messages of all conversations are sent one after the other
 	scratchMu sync.Mutex
+	recordMu  sync.Mutex // the records of projects
 	pages     pages
 	prep      *prep // Git, when it has to be fetched first
 	quit      chan struct{}
@@ -76,6 +77,9 @@ func NewHub(home string) (*Hub, error) {
 	}
 	h := &Hub{home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
+	if err := h.recallNews(); err != nil {
+		return nil, err
+	}
 	h.findGit()
 	h.refreshModels()
 	go h.watchUsage()
@@ -378,6 +382,9 @@ func (h *Hub) RemoveRepo(id string) error {
 		d.Repos = store.Remove(d.Repos, func(r *store.Repo) bool { return r.ID == id })
 		return nil
 	})
+	if err == nil {
+		err = os.RemoveAll(h.recordDir(id))
+	}
 	if err == nil && repo.Folder {
 		err = gitx.RemoveHidden(h.gitDir(repo))
 	}
@@ -669,6 +676,7 @@ func (h *Hub) Close() {
 	h.mu.Unlock()
 	h.stopSessions(ids)
 	h.closePages()
+	h.store.Close()
 }
 
 // ---- terminals ----
@@ -687,6 +695,7 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 	h.unarchive(t.WorkspaceID)
 	t.Planned, t.Account = t.Planning, h.agents.Account(t.Agent)
 	t.Briefed = t.Prompt != "" && len(h.Tools(t)) > 0
+	_, t.Recalled = h.past(t, w, repo)
 	if h.agents.PicksSession(t.Agent) {
 		t.SessionID = agent.NewSession()
 	}
@@ -720,11 +729,18 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		start.Role, start.Team, start.PlanFirst = h.role(t), t.Team, t.PlanFirst
 		start.Usage = h.agents.TeamUsage(t.Team)
 		if start.Role == agent.Helper {
-			start.Context = h.teamContext(t)
-			if left := max(maxPrompt-len([]rune(t.Prompt)), 1000); len([]rune(start.Context)) > left {
-				start.Context = cutAt(start.Context, left) + "\n\n[Narwhal] Cut off here. Read all of it with brief."
-			}
+			start.Context = h.teamContext(t, false)
+		} else if isLead(t) {
+			start.PlanFirst = t.PlanFirst && t.PlanState != "approved"
+			start.Context = h.stands(t)
+			start.Records = h.recorded(t)
 		}
+		if left := max(maxPrompt-len([]rune(t.Prompt)), 1000); len([]rune(start.Context)) > left {
+			start.Context = cutAt(start.Context, left) + "\n\n[Narwhal] Cut off here. Read all of it with brief."
+		}
+	}
+	if !resume {
+		start.Past, _ = h.past(t, w, repo)
 	}
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"NARWHAL_HOME": h.home, "NARWHAL_TERMINAL_ID": t.ID, "NARWHAL_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
@@ -1010,7 +1026,16 @@ func (h *Hub) relaunch(t store.Terminal, resume bool) error {
 	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Account = t.Account }); err != nil {
 		return err
 	}
-	return h.launch(t, w, repo, "", resume)
+	if err := h.launch(t, w, repo, "", resume); err != nil {
+		return err
+	}
+	h.crew.mu.Lock()
+	news := len(h.crew.news[t.ID]) > 0
+	h.crew.mu.Unlock()
+	if news { // from before it stopped
+		h.tell(t.ID, "")
+	}
+	return nil
 }
 
 // Restart runs a stopped terminal again, either reopening its conversation or
@@ -1199,6 +1224,7 @@ func (h *Hub) Accept(id string) error {
 	if repo.Scratch {
 		return errors.New("this conversation has no folder, download its files instead")
 	}
+	made := h.outcome(w)
 	if len(h.copies(id)) > 0 {
 		err = h.deliver(w, repo)
 	} else {
@@ -1207,10 +1233,14 @@ func (h *Hub) Accept(id string) error {
 	if err != nil {
 		return err
 	}
+	now := time.Now()
+	if err := h.keepRecord(w, repo, made, now); err != nil { // the files are where they belong, and that is what counts
+		fmt.Fprintln(os.Stderr, "narwhal: the record of the project was not written:", err)
+	}
 	defer h.changed()
 	return h.store.Update(func(d *store.Data) error {
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
-			w.Accepted = true
+			w.Accepted, w.AcceptedAt = true, &now
 		}
 		return nil
 	})

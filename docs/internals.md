@@ -18,7 +18,11 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 团队的共同信息
 
-`internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，完整的交接可以按帮手的 ID 取回。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`NARWHAL_BROWSER` 可以指定浏览器。打开网页不需要用户批准，所以用 `--host-resolver-rules` 挡住本机和几个公共库以外的地址，免得网页把 agent 读到的内容带出去。
+`internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，`after` 里的帮手则给出完整交接；工具取回的是全文，每次一段。负责人不带内容调用 `brief`，也能取回这些，所以上下文被压缩后还能接上。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。没取回的文件按 Git 的共同祖先和上次合并的提交来算（`gitx.Pending`），所以合并后又改的也算；页面是否看过，看的是内容有没有变。没读的消息和没交差的帮手记在 `state.json` 里，重启后仍在。换负责人时（`handOver`），新的终端接过分工、简报、过程和全部帮手。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`NARWHAL_BROWSER` 可以指定浏览器。打开网页不需要用户批准，所以用 `--host-resolver-rules` 挡住本机和几个公共库以外的地址，免得网页把 agent 读到的内容带出去。
+
+## 项目记录
+
+`internal/server/record.go`。负责人用 `record` 工具写好自己那一条，采用结果时追加到 `~/.narwhal/projects/<项目>/record.md`，完整报告放在旁边的 `reports` 里。没有这一条时，从对话里摘录。新对话启动时，最近几条附在用户的话后面，`agent.WithoutNote` 再把它从界面上去掉。它不放在项目里：那样会混进成品，几个副本同时改也会冲突。
 
 ## 你对帮手说的话
 
@@ -48,7 +52,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 
 ## 委托是怎么做的
 
-启动 Claude Code 和 Codex 时，Narwhal 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`start`、`wait`、`message`、`merge`，帮手是 `ask_lead`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `narwhal delegate` 和 `narwhal team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `narwhal agy-state` 报告，这是它官方提供的窗口标题脚本接口。
+启动 Claude Code 和 Codex 时，Narwhal 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`brief`、`start`、`wait`、`message`、`merge`、`look`、`record` 等，帮手是 `ask_lead`、`brief` 和 `look`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `narwhal delegate` 和 `narwhal team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `narwhal agy-state` 报告，这是它官方提供的窗口标题脚本接口。
 
 可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。默认型号只用来显示：Claude Code 看它自己列出的默认项和设置文件，Codex 问 `app-server` 的 `config/read` 与 `model/list`，Antigravity 只知道你用 `/model` 选过的。没选型号时，启动命令里不会带上型号。
 

@@ -42,7 +42,7 @@ func cmdDelegate(c *client, args []string) error {
 const teamUsage = `usage, for agents that work in a team:
   narwhal team plan "who does what"                       submit a plan to the user
   narwhal team brief --done-when "conditions" "what everybody has to know"
-  narwhal team brief [--helper H]                         as a helper: read it, or all that H handed over
+  narwhal team brief [--helper H] [--part N]              read where the task stands, or all that H handed over
   narwhal team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
                                                           after a script has pressed or measured something
   narwhal team start [--name N] [--model M] [--after H,H] <agent> "task"
@@ -50,6 +50,7 @@ const teamUsage = `usage, for agents that work in a team:
   narwhal team message <helper> "text"                    answer it or ask for more
   narwhal team merge <helper>                             take over its files
   narwhal team decide <helper> allow|deny|user ["why"]    about a permission it asks for
+  narwhal team record "what later conversations need"     the entry about this task in the record of the project
   narwhal team ask "question"                             ask your lead`
 
 func cmdTeam(c *client, args []string) error {
@@ -76,6 +77,7 @@ func cmdTeam(c *client, args []string) error {
 		fl := flag.NewFlagSet("brief", flag.ContinueOnError)
 		fl.StringVar(&a.DoneWhen, "done-when", "", "")
 		fl.StringVar(&a.Helper, "helper", "", "")
+		fl.StringVar(&a.Part, "part", "", "")
 		if err := fl.Parse(rest); err != nil {
 			return usage
 		}
@@ -88,6 +90,8 @@ func cmdTeam(c *client, args []string) error {
 		a.Helper = rest[0]
 	case name == "decide" && len(rest) > 1:
 		a.Helper, a.Decision, a.Reason = rest[0], rest[1], strings.Join(rest[2:], " ")
+	case name == "record" && len(rest) > 0:
+		a.Record = strings.Join(rest, " ")
 	case name == "ask" && len(rest) > 0:
 		name, a.Question = "ask_lead", strings.Join(rest, " ")
 	default:

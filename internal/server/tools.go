@@ -37,6 +37,8 @@ type ToolArgs struct {
 	DoneWhen string `json:"done_when,omitempty"`
 	Script   string `json:"script,omitempty"`
 	After    string `json:"after,omitempty"`
+	Part     string `json:"part,omitempty"`
+	Record   string `json:"record,omitempty"`
 }
 
 type param struct {
@@ -70,8 +72,9 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 	view := tool("look", "See a page as people see it: pictures at the width of a desktop and of a phone, and errors of its scripts. Use it before you hand over or report anything that people look at, instead of writing your own scripts for a browser: the user would have to approve each of those. The page reaches this computer and the usual libraries, but not the rest of the internet.",
 		param{name: "page", about: "A file in your folder such as index.html, or an address such as http://localhost:3000"},
 		param{name: "script", about: "JavaScript that runs in the page before each picture, to press something or to measure it, such as: document.querySelector('#edit').click(); return document.body.innerText.length. You get what it returns", optional: true})
-	read := tool("brief", "Read the newest state of what the whole team knows: the user's own words, the brief of the lead, who does what, and what others have handed over.",
-		param{name: "helper", about: "The id of another helper, to read all of what it has handed over instead", optional: true})
+	other := param{name: "helper", about: "To read only: the id of a helper, for all of what it has handed over instead", optional: true}
+	part := param{name: "part", about: "To read only: which part of a long text, if you were told that there are several", optional: true}
+	read := tool("brief", "Read the newest state of what the whole team knows: the user's own words, the brief of the lead, who does what, and what others have handed over.", other, part)
 	switch {
 	case role == agent.Helper && !isLead(t):
 		return []Tool{ask, read, view}
@@ -99,14 +102,20 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			out = append(out, tool("plan", "Submit the plan to the user: who does what, in short Markdown. Returns when the user has approved it or asks for changes. Needed before the first helper starts.",
 				param{name: "plan", about: "The plan in Markdown, in the language of the user"}))
 		}
-		write := "brief"
+		write, about, reading := "brief", "", []param{other, part}
 		if role == agent.Helper { // brief is there to read
-			write = "brief_helpers"
+			write, reading = "brief_helpers", nil
+		} else {
+			about = " Without a text it gives you back where the task stands: the user's own words, the approved plan, your brief and conditions, who does what, what was handed over and what is not merged yet. Read that when you go on after a break or cannot see the beginning of the conversation any more."
+		}
+		if h.recorded(t) {
+			out = append(out, tool("record", "Write the entry about this task in the record of the project. New conversations in this project get the latest entries and know nothing else of what was done here, and the user reads them too. Write it when the work is done, before your report; a later one for the same task replaces it. Which files were changed and the report itself are added for you.",
+				param{name: "record", about: "In short Markdown without headings, in the language of the user, at most 1200 characters: what there is now, and how to open and check it; what was decided and has to stay so, with the reason; what is open or comes next. Only what the task has really shown, nothing about who did what"}))
 		}
 		return append(out, view,
-			tool(write, "Tell your whole team what everybody has to know. Write it before you start helpers, and again whenever something is decided: it replaces the earlier one. Helpers get it together with the user's own words, the user's answers and what other helpers have handed over, so do not repeat those.",
-				param{name: "brief", about: "In short Markdown: the goal and who it is for; what makes the result good, and what matters most; what has been decided and why; names, formats and files that several parts share; what not to do"},
-				param{name: "done_when", about: "The conditions for being done, one per line, each of which can be checked: the state that has to be reached, and how that is shown (a command and its result, a number, something seen on the page)"}),
+			tool(write, "Tell your whole team what everybody has to know. Write it before you start helpers, and again whenever something is decided: it replaces the earlier one. Helpers get it together with the user's own words, the user's answers and what other helpers have handed over, so do not repeat those."+about,
+				append([]param{{name: "brief", about: "In short Markdown: the goal and who it is for; what makes the result good, and what matters most; what has been decided and why; names, formats and files that several parts share; what not to do", optional: reading != nil},
+					{name: "done_when", about: "The conditions for being done, one per line, each of which can be checked: the state that has to be reached, and how that is shown (a command and its result, a number, something seen on the page). Needed with the first brief for each request of the user", optional: true}}, reading...)...),
 			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation. Always use this instead of running claude, codex or agy in a shell, where the user cannot follow them.",
 				param{name: "agent", about: "Which agent: " + known(ids), oneOf: ids},
 				param{name: "task", about: "The complete task, with all context, file names and what to report back"},
@@ -167,7 +176,7 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)
@@ -175,13 +184,15 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 	case "plan":
 		return h.proposePlan(ctx, t, a.Plan)
 	case "brief", "brief_helpers":
-		if h.role(t) == agent.Helper && name == "brief" {
-			return h.readBrief(t, a.Helper)
+		if name == "brief" && (h.role(t) == agent.Helper || a.Brief == "" && a.DoneWhen == "") {
+			return h.readBrief(t, a.Helper, a.Part)
 		}
 		if a.Brief == "" {
 			return "", errors.New("the brief is empty")
 		}
 		return h.setBrief(t, a.Brief, a.DoneWhen)
+	case "record":
+		return h.setRecord(t, a.Record)
 	case "start":
 		return h.startHelper(t, a)
 	case "wait":

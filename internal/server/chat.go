@@ -139,10 +139,12 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	}
 	if m.Agent != t.Agent {
 		switch {
-		case isLead(t) && t.Agent != "gemini": // which its successor takes over from
-			return errors.New("the lead of a team stays the same, but you can change its model")
 		case !result.Supported(t.Agent):
 			return fmt.Errorf("what %s said cannot be read, so nobody else can go on with it", t.Agent)
+		case isLead(t):
+			if err := h.agents.CheckMember(store.Member{Agent: m.Agent, Model: m.Model}); err != nil {
+				return err
+			}
 		}
 	}
 	x, _ := h.view(t.ID)
@@ -188,9 +190,36 @@ func (h *Hub) handOver(from store.Terminal, m store.Message, planning bool) erro
 		before = append(before, s)
 	}
 	h.stopSessions([]string{from.ID})
-	_, err = h.OpenTerminal(store.Terminal{WorkspaceID: from.WorkspaceID, Agent: m.Agent, Model: m.Model,
-		Prompt: agent.HandOver(m.Text, before), Subagents: from.Subagents, Delegate: from.Delegate, Planning: planning,
-		Team: from.Team, Levels: from.Levels}, "")
+	next := store.Terminal{ID: store.NewID(), WorkspaceID: from.WorkspaceID, Agent: m.Agent, Model: m.Model,
+		Prompt: agent.HandOver(m.Text, before), Subagents: from.Subagents, Delegate: from.Delegate, Planning: planning}
+	if !isLead(from) {
+		_, err = h.OpenTerminal(next, "")
+		return err
+	}
+	// The team goes on under its new lead, with all that was agreed.
+	if from, err = h.terminal(from.ID); err != nil {
+		return err
+	}
+	next.Team, next.Levels, next.PlanFirst, next.Decides, next.Log, next.Seen = from.Team, from.Levels, from.PlanFirst, from.Decides, from.Log, from.Seen
+	next.Plan, next.PlanAt, next.PlanState, next.PlanNote = from.Plan, from.PlanAt, from.PlanState, from.PlanNote
+	next.Brief, next.BriefAt, next.DoneWhen = from.Brief, from.BriefAt, from.DoneWhen
+	next.Record, next.RecordAt = from.Record, from.RecordAt
+	if err := h.follow(from.ID, next.ID); err != nil {
+		return err
+	}
+	if _, err := h.OpenTerminal(next, ""); err != nil {
+		return errors.Join(err, h.follow(next.ID, from.ID))
+	}
+	err = h.editTerminal(from.ID, func(t *store.Terminal) {
+		t.Log, t.Plan, t.PlanAt, t.PlanState, t.PlanNote, t.Brief, t.BriefAt, t.DoneWhen = nil, "", nil, "", "", "", nil, ""
+	})
+	h.crew.mu.Lock()
+	news := h.crew.news[next.ID]
+	h.setNews(next.ID, news) // now that it is in the store
+	h.crew.mu.Unlock()
+	if len(news) > 0 {
+		h.tell(next.ID, "")
+	}
 	return err
 }
 

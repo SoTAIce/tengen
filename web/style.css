@@ -100,6 +100,8 @@ main { grid-column: 3; display: flex; flex-direction: column; overflow: hidden; 
 
 /* What an agent did, in the order it happened */
 details summary { cursor: pointer; color: var(--dim); list-style: none; display: inline-flex; max-width: 100%; gap: 6px; align-items: center; } details summary::-webkit-details-marker { display: none; } details summary:hover { color: var(--ink); }
+.recs { display: grid; gap: 14px; max-height: min(56vh, 560px); overflow: auto; scrollbar-width: thin; } .recs section { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; } .recs header { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; } .recs header b { font-weight: 600; overflow-wrap: anywhere; } .recs time { font-size: 12px; flex: none; } .recs textarea { width: 100%; } .recf { align-items: center; }
+.recalled { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; } .recalled .icon { width: 13px; height: 13px; } .recalled:hover { color: var(--ink); }
 .turn { width: 12px; height: 12px; transition: rotate .1s; } details[open] > summary > .turn { rotate: 90deg; }
 .meter { display: block; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; min-width: 0; } .meter i { display: block; height: 100%; border-radius: 3px; background: var(--mute); } .meter.some i { background: var(--amb); } .meter.high i { background: var(--red); }
 .num { font-variant-numeric: tabular-nums; text-align: end; }
