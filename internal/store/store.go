@@ -96,6 +96,25 @@ type Workspace struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 }
 
+// Part is a piece of a task that a lead wants to give to a helper.
+type Part struct {
+	Name  string `json:"name"`
+	What  string `json:"what"` // what comes out
+	Why   string `json:"why"`  // why it needs somebody of its own
+	Agent string `json:"agent"`
+	Model string `json:"model,omitempty"`
+	// By tells who does it instead of a helper of its own: "lead", "nobody", or
+	// the number of the part whose helper does this one as well.
+	By string `json:"by,omitempty"`
+}
+
+// Proposal is how a lead wants to split a task, or whom it wants to add.
+type Proposal struct {
+	Text  string    `json:"text"`
+	Parts []Part    `json:"parts"`
+	At    time.Time `json:"at"`
+}
+
 type Terminal struct {
 	ID          string     `json:"id"`
 	WorkspaceID string     `json:"workspaceId"`
@@ -120,6 +139,10 @@ type Terminal struct {
 	PlanAt      *time.Time `json:"planAt,omitempty"`    // when it was submitted
 	PlanState   string     `json:"planState,omitempty"` // "pending", "approved" or "changes"
 	PlanNote    string     `json:"planNote,omitempty"`  // what the user said about it
+	Parts       []Part     `json:"parts,omitempty"`     // what the user has agreed to, by number
+	Proposal    *Proposal  `json:"proposal,omitempty"`  // what waits for the user while PlanState is "pending"
+	PlanReply   string     `json:"planReply,omitempty"` // what the lead is told about its latest proposal
+	Part        int        `json:"part,omitempty"`      // the number of the part that a helper does
 	Brief       string     `json:"brief,omitempty"`     // what a lead tells its whole team
 	BriefAt     *time.Time `json:"briefAt,omitempty"`
 	DoneWhen    string     `json:"doneWhen,omitempty"` // what has to be true at the end

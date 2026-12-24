@@ -40,11 +40,13 @@ func cmdDelegate(c *client, args []string) error {
 }
 
 const teamUsage = `usage, for agents that work in a team:
-  tengen team plan "who does what"                       submit a plan to the user
+  tengen team plan --parts "one line for each helper" "how large the task is"
+                                                          propose helpers to the user, or more of them
   tengen team brief --done-when "conditions" "what everybody has to know"
   tengen team brief [--helper H] [--part N]              read where the task stands, or all that H handed over
   tengen team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
                                                           after a script has pressed or measured something
+  tengen team start --part N [--after H,H] "task"        as agreed in the plan
   tengen team start [--name N] [--model M --why W] [--after H,H] <agent> "task"
   tengen team wait                                       for news from helpers
   tengen team message [--model M --why W] <helper> "text" answer it or ask for more
@@ -62,14 +64,28 @@ func cmdTeam(c *client, args []string) error {
 	var a server.ToolArgs
 	switch {
 	case name == "plan" && len(rest) > 0:
-		a.Plan = strings.Join(rest, " ")
+		fl := flag.NewFlagSet("plan", flag.ContinueOnError)
+		fl.StringVar(&a.Parts, "parts", "", "")
+		if err := fl.Parse(rest); err != nil {
+			return usage
+		}
+		a.Plan = strings.Join(fl.Args(), " ")
 	case name == "start":
 		fl := flag.NewFlagSet("start", flag.ContinueOnError)
 		fl.StringVar(&a.Name, "name", "", "")
 		fl.StringVar(&a.Model, "model", "", "")
 		fl.StringVar(&a.After, "after", "", "")
 		fl.StringVar(&a.Why, "why", "", "")
-		if err := fl.Parse(rest); err != nil || fl.NArg() < 2 {
+		fl.StringVar(&a.Part, "part", "", "")
+		fl.StringVar(&a.Agent, "agent", "", "")
+		if err := fl.Parse(rest); err != nil || fl.NArg() < 1 {
+			return usage
+		}
+		if a.Part != "" && fl.NArg() == 1 {
+			a.Task = fl.Arg(0)
+			break
+		}
+		if fl.NArg() < 2 {
 			return usage
 		}
 		a.Agent, a.Task = fl.Arg(0), strings.Join(fl.Args()[1:], " ")

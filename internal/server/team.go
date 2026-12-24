@@ -156,71 +156,6 @@ func (h *Hub) until(ctx context.Context, ready func() bool) error {
 	return nil
 }
 
-// ---- plan ----
-
-func (h *Hub) proposePlan(ctx context.Context, lead store.Terminal, plan string) (string, error) {
-	if plan == "" {
-		return "", errors.New("the plan is empty")
-	}
-	at := time.Now()
-	if err := h.editTerminal(lead.ID, func(t *store.Terminal) { t.Plan, t.PlanState, t.PlanNote, t.PlanAt = plan, "pending", "", &at }); err != nil {
-		return "", err
-	}
-	h.mu.Lock()
-	h.unread[lead.ID] = true
-	h.mu.Unlock()
-	h.changed()
-	var now store.Terminal
-	var gone error
-	err := h.until(ctx, func() bool {
-		now, gone = h.terminal(lead.ID)
-		return gone != nil || now.PlanState != "pending" || now.Plan != plan
-	})
-	if err != nil {
-		h.editTerminal(lead.ID, func(t *store.Terminal) {
-			if t.PlanState == "pending" && t.Plan == plan {
-				t.PlanState = ""
-			}
-		})
-		h.changed()
-		return "", err
-	}
-	switch {
-	case gone != nil:
-		return "", gone
-	case now.PlanState == "approved" && now.PlanNote != "":
-		return "The user approved the plan and adds: " + now.PlanNote, nil
-	case now.PlanState == "approved":
-		return "The user approved the plan. Start now.", nil
-	case now.PlanState == "changes":
-		return "The user wants changes: " + now.PlanNote + "\nAdjust the plan and submit it again.", nil
-	}
-	return "", errors.New("another plan replaced this one")
-}
-
-// DecidePlan is the user's answer to a plan.
-func (h *Hub) DecidePlan(id string, approve bool, note string) error {
-	note = strings.TrimSpace(note)
-	if !approve && note == "" {
-		return errors.New("say what should change")
-	}
-	defer h.changed()
-	return h.store.Update(func(d *store.Data) error {
-		t := store.Find(d.Terminals, func(t *store.Terminal) bool { return t.ID == id })
-		if t == nil {
-			return errNotFound
-		}
-		if t.PlanState != "pending" {
-			return errors.New("there is no plan to decide on")
-		}
-		t.PlanState, t.PlanNote = "changes", note
-		if approve {
-			t.PlanState = "approved"
-		}
-		return nil
-	})
-}
-
 // ---- helpers ----
 
 func (h *Hub) helpers(lead string) (out []store.Terminal) {
@@ -372,40 +307,21 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if lead.PlanFirst && lead.PlanState != "approved" {
 		return "", errors.New("submit a plan first and wait until the user approves it")
 	}
-	member := store.Member{}
-	var names, asked []string
-	for _, m := range lead.Team {
-		if m.Agent == a.Agent {
-			if member.Agent == "" || a.Model != "" && m.Model == a.Model {
-				member = m
-			}
-			if m.As != "" {
-				asked = append(asked, "@"+m.As+" is "+cmp.Or(m.Model, "default"))
-			}
-		}
-		names = append(names, m.Agent)
-	}
-	if a.Model == "" && len(asked) > 1 {
-		return "", fmt.Errorf("the user has named several models of %s, so say which one this is for with model: %s", a.Agent, strings.Join(asked, ", "))
-	}
-	if member.Agent == "" {
-		return "", fmt.Errorf("%q is not in your team, choose one of: %s", a.Agent, strings.Join(names, ", "))
-	}
-	if a.Model == "default" {
-		if slices.ContainsFunc(lead.Team, func(m store.Member) bool { return m.Agent == a.Agent && m.Model == "" }) {
-			member.Model = ""
-		}
-	} else if a.Model != "" {
-		member.Model = a.Model
-	}
-	if err := h.agents.CheckMember(member); err != nil {
-		return "", err
-	}
-	if a.Model != "" && a.Model != "default" && a.Why == "" && h.choosesModel(lead, a.Agent) {
-		return "", errors.New("say with why, in a few words in the language of the user, why this model suits this part")
-	}
 	if a.Task == "" {
 		return "", errors.New("describe the task")
+	}
+	number, member := 0, store.Member{}
+	var err error
+	if len(lead.Parts) > 0 && lead.PlanFirst {
+		number, member, err = h.agreedPart(lead, &a)
+	} else {
+		member, err = h.memberFor(lead, a.Agent, a.Model)
+		if err == nil && a.Model != "" && a.Model != "default" && a.Why == "" && h.choosesModel(lead, a.Agent) {
+			err = errors.New("say with why, in a few words in the language of the user, why this model suits this part")
+		}
+	}
+	if err != nil {
+		return "", err
 	}
 	after, err := h.buildsOn(lead, a.After)
 	if err != nil {
@@ -413,7 +329,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	}
 	go h.refreshUsage(usageEvery)
 	if room, ok := h.agents.Room(member.Agent, member.Model); ok && room.Full() {
-		text := fmt.Sprintf("%s cannot work now, its plan is used up (%s). Give this part to another helper with more left, or do it yourself", member.Agent, room)
+		text := fmt.Sprintf("%s cannot work now, its plan is used up (%s). Give this part to another helper with more left (agent), or do it yourself", member.Agent, room)
 		if member.As != "" {
 			text += ". The user has chosen it for a part, so say in your answer who did it instead"
 		}
@@ -436,7 +352,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if err := h.claim(lead, id); err != nil {
 		return "", err
 	}
-	t, err := h.openHelper(lead, id, member, after, a)
+	t, err := h.openHelper(lead, id, member, after, a, number)
 	if err != nil {
 		h.release(id)
 		return "", err
@@ -488,7 +404,7 @@ func (h *Hub) modelChoices(lead store.Terminal) string {
 	return "A light one for looking things up, sorting, small edits and running tests; one in between for ordinary features and their tests, and for a check that goes through a list, such as trying each function of a page; the default for core logic, for the design of what people look at, and for a check that has to find its own proof. How hard the part is counts, not how important it is or how late it comes: whoever checks a list needs a complete list more than a strong model. In doubt between two take the stronger of these two, not the default at once. " + strings.Join(out, " ") + " Others only if the user names them."
 }
 
-func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs) (store.Terminal, error) {
+func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs, number int) (store.Terminal, error) {
 	w, repo, err := h.workspace(lead.WorkspaceID)
 	if err != nil {
 		return store.Terminal{}, err
@@ -504,7 +420,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 	if err := h.markStart(copied); err != nil {
 		return store.Terminal{}, err
 	}
-	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true, Why: shorten(a.Why, 80)}
+	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true, Part: number, Why: shorten(a.Why, 80)}
 	if lead.Levels > 1 {
 		x.Team, x.Levels, x.Decides, x.AutoModel = slices.Clone(lead.Team), lead.Levels-1, lead.Decides, lead.AutoModel
 		for i := range x.Team {

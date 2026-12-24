@@ -190,6 +190,14 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 
 .fl { border: 1px solid var(--line); border-radius: 7px; } .fl .num { font: 12px var(--mono); } .fl li { display: flex; align-items: center; height: 34px; padding-inline-end: 3px; border-top: 1px solid var(--line); } .fl li:first-child { border: 0; }
 .fl li > button:first-child { display: flex; align-items: center; gap: 8px; flex: 1; height: 100%; padding: 0 8px 0 10px; } .fl li > button:first-child:hover .el { text-decoration: underline; text-underline-offset: 3px; }
+/* The card on which the user settles who does what */
+.share { border: 1px solid var(--rim); border-radius: 10px; margin-top: 6px; }
+.share header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 12px 14px 0; } .share header span { font-size: 12.5px; } .share .sum1 { padding: 3px 14px 0; color: var(--mute); }
+.share ol { list-style: none; margin: 8px 0; padding: 0; } .share li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 24px; gap: 0 10px; align-items: start; padding: 6px 7px 6px 14px; }
+.share li b { font-weight: 500; line-height: 24px; } .share li p { color: var(--mute); font-size: 13px; line-height: 1.5; margin: 0; } .share li p .dim { margin-inline-start: 10px; } .share li .gi { display: grid; place-items: center; height: 24px; } .share li .pill { height: 24px; max-width: 230px; margin-inline-end: -8px; } .share li .ib { width: 24px; height: 24px; color: var(--dim); } .share li .ib:hover { color: var(--ink); }
+.share li.with1 .gi { height: calc(100% + 12px); margin-top: -10px; width: 1px; background: var(--rim); justify-self: center; } .share li.off b, .share li.off p { color: var(--dim); text-decoration: line-through; }
+.share footer { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--line); } .share footer textarea { flex: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 5px 0; min-height: 0; outline: 0; field-sizing: content; max-height: 160px; } .share .ops { flex-wrap: nowrap; }
+@container (max-width: 440px) { .share li { grid-template-columns: 18px minmax(0, 1fr) 24px; } .share li .pill { grid-row: 2; grid-column: 2; justify-self: start; margin: 2px 0 0 -9px; } .share footer { display: grid; gap: 6px; padding-inline-end: 14px; } .share .ops { justify-content: flex-end; } }
 .plan { border: 1px solid var(--line); border-radius: 7px; padding: 12px 14px; } details .plan { margin-top: 8px; }
 .ops { display: flex; gap: 8px; flex-wrap: wrap; } .ops.end { justify-content: flex-end; }
 

@@ -155,8 +155,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/terminals/{id}/plan", handle(func(r *http.Request, in struct {
 		Approve bool
 		Note    string
+		Parts   []store.Part
 	}) (any, error) {
-		return nil, h.DecidePlan(r.PathValue("id"), in.Approve, in.Note)
+		return nil, h.DecidePlan(r.PathValue("id"), in.Approve, in.Note, in.Parts)
 	}))
 	api.HandleFunc("PATCH /api/tasks/{id}", handle(func(r *http.Request, in TaskEdit) (any, error) {
 		return nil, h.EditTask(r.PathValue("id"), in)

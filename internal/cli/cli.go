@@ -281,7 +281,7 @@ func cmdNew(c *client, args []string) error {
 	delegate := fl.Bool("delegate", true, "let agents hand parts to the other installed agents")
 	lead := fl.String("lead", "", "agent that splits the task among a team, such as claude or claude=opus")
 	team := fl.String("team", "", "agents it may start, such as codex,claude=opus")
-	levels := fl.Int("levels", 4, "with --lead: how deep helpers may have helpers of their own, 1 for not at all")
+	levels := fl.Int("levels", 1, "with --lead: how deep helpers may have helpers of their own, up to 4")
 	planFirst := fl.Bool("plan", true, "with --lead: show the plan in the web UI before anyone starts")
 	decides := fl.Bool("decide", true, "with --lead: the lead decides on harmless and ordinary permissions of its helpers")
 	autoModel := fl.Bool("auto-model", true, "with --lead: the lead chooses models by how hard a part is, where none is named")

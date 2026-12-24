@@ -169,6 +169,13 @@ func pastNote(o Start) string {
 	return "\n\n" + s + "\n\n" + o.Past
 }
 
+// How many helpers a task takes. The cost of one is not only its plan: it has to
+// be told everything, and what it makes has to fit what the others make.
+const (
+	sizeEN = "First judge how large the task is, and use as few helpers as can do it well; often that is one or none. A small change, one file or a clear answer: do it yourself, without a plan or a helper. An ordinary feature: usually one helper makes it and you check it. Several pieces that can each be finished without the others: one helper for each. Something larger: in stages, and decide on more helpers when you see what the first have made. What counts is whether a piece can be finished independently, not how many steps or kinds of work there are: what changes the same files, or has to be settled back and forth, stays with one, and whoever writes something also tests it. A helper only for checking is worth it only where a mistake would be costly, such as with money, lost data, security or publishing. If the user has said who does what or how many there are, do that. "
+	sizeZH = "先判断任务有多大，用尽量少、又能做好的人，很多时候一个或不用就够了。小改动、只动一个文件、答案明确的：你自己做，不用提交分工，也不派帮手。普通功能：通常派一个帮手做，你来检查。有几块可以各自独立完成的：每块一个帮手。更大的：分阶段做，看到前面的结果再决定要不要加人。拆分只看能不能独立完成，不看有几个步骤或几种工作：会改同一批文件、需要来回商量的，交给同一个人；谁写的谁自己测。只有出错代价大时，例如涉及钱、丢数据、安全、对外发布，才另派人专门检查。用户说了由谁做或要几个人，就照用户说的。"
+)
+
 const (
 	leadHeadEN   = "You lead a team for this task."
 	leadHeadZH   = "你是这个任务的负责人，带领一个团队。"
@@ -242,36 +249,54 @@ func roleNote(o Start) string {
 		b.WriteString(pick("The user has said with @ who does which part: "+strings.Join(parts, ", ")+". Keep to that: give each of these parts to exactly that helper, with the model named here. Hand out only the rest as you see fit. ",
 			"用户用 @ 写明了哪部分由谁做："+strings.Join(parts, "；")+"。请照办，把这些部分交给指定的帮手和型号，其余的再由你安排。"))
 	}
+	if o.Role == Lead {
+		b.WriteString(pick(sizeEN, sizeZH))
+	}
 	if o.Usage != "" {
-		b.WriteString(pick("How much of their plans is used up: "+o.Usage+". Take this into account: give large parts to those with much left, only small ones or none to those above 80%, and start no more helpers than the task needs. You get new numbers whenever you start a helper. ",
-			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
+		b.WriteString(pick("How much of their plans is used up: "+o.Usage+". Take this into account: give large parts to those with much left, only small ones or none to those above 80%. You get new numbers whenever you start a helper. ",
+			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派。每次启动帮手时会得到最新的数字。"))
 	}
 	if o.Models != "" {
 		where, wo := " They are listed with the tool start.", "可选的型号写在 start 工具的说明里。"
+		if o.PlanFirst {
+			where, wo = " They are listed with the tool plan.", "可选的型号写在 plan 工具的说明里。"
+		}
 		if shell {
 			where, wo = " "+o.Models, o.Models
 		}
-		b.WriteString(pick("The user leaves it to you which model does a part, where none is named. Judge how hard each part is before you start it, choose a model that is good enough for it (how hard it is counts, not how important), and say why in a few words (why); the user sees that."+where+" If a lighter model does not reach the conditions, do not try again with it: send the part back with message and a stronger model. ",
-			"没有指定型号的，由你按难度来选：启动每个帮手前先判断这部分有多难，选一个足以做好的型号（看难度，不看重要程度），并用几个字写明原因（why），用户会看到。"+wo+"轻量的型号没达到完成条件时，不要用它再试一次，用 message 退回去，同时换成更强的型号。"))
+		b.WriteString(pick("The user leaves it to you which model does a part, where none is named. Judge how hard each part is before you give it out, choose a model that is good enough for it (how hard it is counts, not how important), and say why in a few words (why); the user sees that."+where+" If a lighter model does not reach the conditions, do not try again with it: send the part back with message and a stronger model. ",
+			"没有指定型号的，由你按难度来选：派出去之前先判断每一部分有多难，选一个足以做好的型号（看难度，不看重要程度），并用几个字写明原因（why），用户会看到。"+wo+"轻量的型号没达到完成条件时，不要用它再试一次，用 message 退回去，同时换成更强的型号。"))
+	}
+	planCmdEN, planCmdZH := "", ""
+	startEN := "tengen team start <agent> 'task' (before the agent, --model <model> with --why 'reason' for a certain model, --after <helper> if it builds on another part)"
+	startZH := "tengen team start <agent> '任务'（要用某个型号时，在 agent 前加 --model <型号> --why '原因'；要接着别人的结果做时，加 --after <帮手>）"
+	if o.PlanFirst {
+		planCmdEN, planCmdZH = "tengen team plan --parts 'one line for each helper' 'how large the task is and why it takes this many helpers', ", "tengen team plan --parts '每个帮手一行' '任务有多大、为什么要这么多帮手'、"
+		startEN = "tengen team start --part <number in the plan> 'task' (before the task, --after <helper> if it builds on another part)"
+		startZH = "tengen team start --part <分工里的编号> '任务'（要接着别人的结果做时，在任务前加 --after <帮手>）"
 	}
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: tengen team plan 'text', tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], tengen team start <agent> 'task' (before the agent, --model <model> with --why 'reason' for a certain model, --after <helper> if it builds on another part), tengen team wait, tengen team message <helper> 'text' (before the helper, --model <model> --why 'reason' for a stronger model), tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
-			"你的工具是这些命令：tengen team plan '分工'、tengen team brief --done-when '完成条件' '简报'、tengen team look <页面> ['脚本']、tengen team start <agent> '任务'（要用某个型号时，在 agent 前加 --model <型号> --why '原因'；要接着别人的结果做时，加 --after <帮手>）、tengen team wait、tengen team message <帮手> '内容'（要换更强的型号时，在帮手前加 --model <型号> --why '原因'）、tengen team merge <帮手>、tengen team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
+		b.WriteString(pick("Your tools are shell commands: "+planCmdEN+"tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], "+startEN+", tengen team wait, tengen team message <helper> 'text' (before the helper, --model <model> --why 'reason' for a stronger model), tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
+			"你的工具是这些命令："+planCmdZH+"tengen team brief --done-when '完成条件' '简报'、tengen team look <页面> ['脚本']、"+startZH+"、tengen team wait、tengen team message <帮手> '内容'（要换更强的型号时，在帮手前加 --model <型号> --why '原因'）、tengen team merge <帮手>、tengen team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
 	} else {
 		b.WriteString(pick("Use the tools of the tengen MCP server, not your own sub-agents. ", "请用 tengen 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
 	b.WriteString(pick("Never run the programs claude, codex or agy yourself: the user cannot follow or answer what happens there. ", "不要自己运行 claude、codex 或 agy 这些程序，那样用户看不到过程，也没法回答它们的提问。"))
 	if o.PlanFirst {
-		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
+		if o.Agreed {
+			b.WriteString(pick("The user has agreed to the plan below. If you need helpers that are not in it, ask first with plan, with only the parts that are added. ", "用户已经同意下面的分工。还需要别的帮手时，先用 plan 只提交要加的部分，等用户同意。"))
+		} else {
+			b.WriteString(pick("If you want helpers, first propose them with plan and wait for the user. In parts, write one line for each helper with :: between the fields: name :: agent :: what comes out :: why it needs a helper of its own, and how hard it is :: model, if not the default. The user can change who does what; keep to what comes back. ", "需要帮手时，先用 plan 提交分工，等用户同意。parts 里每个帮手写一行，各项之间用 :: 隔开：名称 :: agent :: 交出什么 :: 为什么要单独一个人做、有多难 :: 型号（用默认的就不写）。用户可能会改由谁来做，以返回的结果为准。"))
+		}
 	}
-	b.WriteString(pick("Then, before you start helpers, write the team brief ("+name+"): the goal and who it is for, what makes the result good and what matters most, what has been decided, and names, formats and files that several parts share. State the conditions for being done (done_when) so that each can be checked. Update it whenever something is decided. If you cannot see the beginning of this conversation any more, brief without a text gives you back what was agreed and where the task stands. ", "接着，在启动帮手之前先写团队简报（"+name+"）：目标是什么、给谁用；怎样才算好、什么最重要；已经定下的事；几个部分共用的名称、格式和文件；再写明怎样算完成（done_when），每一条都要能检查。之后每定下一件事就更新它。如果看不到这段对话的开头了，不带内容调用 brief，就能取回已经定下的事和任务目前的情况。"))
+	b.WriteString(pick("Before you start helpers, write the team brief ("+name+"): the goal and who it is for, what makes the result good and what matters most, what has been decided, and names, formats and files that several parts share. State the conditions for being done (done_when) so that each can be checked. Update it whenever something is decided. If you cannot see the beginning of this conversation any more, brief without a text gives you back what was agreed and where the task stands. ", "启动帮手之前先写团队简报（"+name+"）：目标是什么、给谁用；怎样才算好、什么最重要；已经定下的事；几个部分共用的名称、格式和文件；再写明怎样算完成（done_when），每一条都要能检查。之后每定下一件事就更新它。如果看不到这段对话的开头了，不带内容调用 brief，就能取回已经定下的事和任务目前的情况。"))
 	b.WriteString(pick("In a task, say what has to come out and which limits hold, and leave the way to the helper. For something people look at, say who uses it and what they have to see first, and do not prescribe each column or block. ", "任务里写清楚要得到什么结果、有哪些限制，具体怎么做留给帮手。做给人看的东西，要说明谁在用、第一眼该看到什么，不要规定每一列、每一块放什么。"))
 	endingEN, endingZH := "Then end with a final report. ", "然后以一份任务报告结束。"
 	if o.Records {
 		endingEN = "Then write with record what later conversations in this project have to know: what there is now, what was decided and why, what is open. After that, end with a final report. "
 		endingZH = "然后用 record 写下这个项目以后的对话需要知道的事：现在有什么、定下了什么及原因、还差什么。再以一份任务报告结束。"
 	}
-	b.WriteString(pick("Each helper works in its own copy of your files. It sees nothing of this conversation but gets the user's own words, the brief and what others have handed over, so its task only has to say what is special to its part. Start parts that do not need each other at the same time; one that builds on others starts when they are merged, with their ids in after. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself against each condition, with a helper that did not make it for what matters most, and if people will look at it, see it with look as its user would (its script can press buttons first; do not write your own scripts for a browser), and send back what is not good yet, at the latest before your report. "+endingEN+"The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; for each condition whether it is met and what shows that, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
-		"每个帮手都在你的文件的副本里工作。它看不到这段对话，但会得到用户的原话、简报和其他人的交接，所以任务里只需写清它那一部分特有的内容。互不依赖的部分同时开始；要接着别人的结果做的，等前面的合并之后再启动，并在 after 里写上它们的 ID。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后对照完成条件逐条核对，最要紧的部分请没参与制作的帮手来查；如果是给人看的东西，报告前一定要用 look 像使用者那样看一遍（它的 script 可以先点按钮再截图，不要自己写脚本去开浏览器），不够好就退回去改。"+endingZH+"用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；每条完成条件是否满足、依据是什么，发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))
+	b.WriteString(pick("Each helper works in its own copy of your files. It sees nothing of this conversation but gets the user's own words, the brief and what others have handed over, so its task only has to say what is special to its part. Start those that do not need each other at the same time; one that builds on others starts when they are merged, with their ids in after. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself against each condition, and if people will look at it, see it with look as its user would (its script can press buttons first; do not write your own scripts for a browser), and send back what is not good yet, at the latest before your report. "+endingEN+"The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; for each condition whether it is met and what shows that, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
+		"每个帮手都在你的文件的副本里工作。它看不到这段对话，但会得到用户的原话、简报和其他人的交接，所以任务里只需写清它那一部分特有的内容。互不依赖的部分同时开始；要接着别人的结果做的，等前面的合并之后再启动，并在 after 里写上它们的 ID。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后自己对照完成条件逐条核对；如果是给人看的东西，报告前一定要用 look 像使用者那样看一遍（它的 script 可以先点按钮再截图，不要自己写脚本去开浏览器），不够好就退回去改。"+endingZH+"用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；每条完成条件是否满足、依据是什么，发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))
 	return b.String() + background
 }

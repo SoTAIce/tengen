@@ -120,35 +120,7 @@ func TestTeam(t *testing.T) {
 }
 
 func testTeam(t *testing.T, folder bool) {
-	e := team(t, folder, true)
-
-	// Nobody starts before the user has agreed.
-	e.refused("submit a plan first", "start", ToolArgs{Agent: "codex", Task: "true"})
-	answers := make(chan string, 1)
-	propose := func(plan string) {
-		go func() { s, err := e.tool("plan", ToolArgs{Plan: plan}); answers <- fmt.Sprint(s, err) }()
-		e.until("plan", func(s State) bool {
-			x := s.Terminals[0]
-			return x.Status.State == status.Blocked && x.Status.Kind == "plan" && x.Unread && x.Plan == plan
-		})
-	}
-	decide := "/api/terminals/" + e.lead + "/plan"
-	propose("first")
-	if e.call("POST", decide, map[string]any{"approve": false}, nil) == nil {
-		t.Error("asked for changes without saying which")
-	}
-	e.must("POST", decide, map[string]any{"approve": false, "note": "shorter"}, nil)
-	if s := <-answers; !strings.Contains(s, "wants changes: shorter") {
-		t.Error(s)
-	}
-	propose("second")
-	e.must("POST", decide, map[string]any{"approve": true}, nil)
-	if s := <-answers; !strings.Contains(s, "approved") {
-		t.Error(s)
-	}
-	if e.call("POST", decide, map[string]any{"approve": true}, nil) == nil {
-		t.Error("decided twice")
-	}
+	e := team(t, folder, false)
 
 	// Helpers work on copies and see what the lead has so far.
 	os.WriteFile(filepath.Join(e.ws.Path, "draft.txt"), []byte("from lead\n"), 0o644)

@@ -1325,7 +1325,7 @@ class Talk {
     if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) entries.push(['ready', lang, () => h('div', { className: 'ready' }, icon('plan'),
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
-    if (planning) entries.push(['plan', x.plan + lang, () => h('div', { className: 'decide' }, this.decide(x))]);
+    if (planning) entries.push(['plan', x.proposal?.at + lang, () => this.decide(x)]);
     else if (s === 'blocked' && !menu) say('stuck', x.status.msg || (x.status.kind === 'setup' ? t('它在等你登录或确认，在' + place + '操作即可。登录只需要一次。', `It waits for a sign-in or a confirmation. Answer it ${place}. You sign in only once.`) : t('它在等你回答，在' + place + '操作即可。', `It waits for your answer ${place}.`)), 'amb');
     else if (lost) say('lost', s === 'stopped' ? t('它已停止，还没有给出结果。', 'It has stopped without a result.') : t('没有读到回答，请看' + place + '的命令行。', `No answer was found. See its command line ${place}.`));
     entries.push(['slot', '', () => this.slot]);
@@ -1402,16 +1402,51 @@ class Talk {
     return [...this.told(x).filter((e) => ['ask', 'reply', 'you-reply', 'merge'].includes(e.kind) || ['you', 'more'].includes(e.kind) && !read(e)).map((e) => ({ ...e, event: true, mine: true })), ...own];
   }
 
-  // decide shows a plan and asks the user about it.
+  // decide shows who is to do what. Each part has one control, which says who does
+  // it: another agent, the helper of another part, the lead, or nobody.
   decide(x) {
-    const note = h('textarea', { rows: 2 });
-    note.placeholder = t('想改哪里？也可以在同意时补充要求', 'What should change? Or add something when you approve');
+    const p = x.proposal, more = !!x.parts?.length, lead = agentName(x.agent), parts = p.parts.map((q) => ({ ...q, by: '' }));
+    const body = h('div', { className: 'share' }), count = h('span', { className: 'dim' }), list = h('ol', {});
+    const note = h('textarea', { rows: 1, oninput: () => draw() });
+    note.placeholder = more ? t('想说明一下就写在这里', 'Anything to say about it') : t('还想调整什么，写在这里', 'Anything else to change');
     note.setAttribute('aria-label', t('对分工的意见', 'Your remarks on the plan'));
-    const answer = (approve) => async (e) => {
-      if (!approve && !note.value.trim()) { toast(t('先写下想改哪里', 'Say what should change first'), true); return note.focus(); }
-      if (await act(e.currentTarget, () => api('POST', `/terminals/${x.id}/plan`, { approve, note: note.value }))) note.value = '';
+    const answer = (approve) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/plan`, { approve, note: note.value, parts }));
+    const yes = h('button', { type: 'button', className: 'btn p', onclick: answer(true) }), no = h('button', { type: 'button', className: 'btn', onclick: answer(false) }, more ? t('不用加', 'Do without') : t('让它重新分', 'Have it plan again'));
+    const own = (i) => !parts[i].by;
+    const set = (i, by, to) => {
+      // Who was with this one goes where it goes, or has a helper of its own again.
+      if (by) parts.forEach((q, k) => { if (q.by === String(i + 1)) q.by = k + 1 === +by ? '' : by === 'nobody' ? '' : by; });
+      Object.assign(parts[i], to, { by });
+      draw();
+      list.querySelector(`[data-part="${i}"]`)?.focus();
     };
-    return [h('div', { className: 'plan' }, markdown(x.plan, h)), note, h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn p', onclick: answer(true) }, t('同意，开始', 'Approve and start')), h('button', { type: 'button', className: 'btn', onclick: answer(false) }, t('按意见修改', 'Ask for changes')))];
+    const choose = (i, el) => {
+      const q = parts[i], team = [...new Set(x.team.map((m) => m.agent))].map((id) => state.agents.find((a) => a.id === id)).filter(Boolean);
+      menuOf(el, [
+        ['', own(i) ? t('换人或换型号…', 'Another agent or model…') : t('单独派一个帮手…', 'A helper of its own…'), () => pickModel(list.querySelector(`[data-part="${i}"]`), q, team, (agent, model) => set(i, '', { agent, model }))],
+        ...parts.map((o, k) => k !== i && own(k) && q.by !== String(k + 1) && ['', t(`和“${o.name}”交给同一个人`, `Same helper as “${o.name}”`), () => set(i, String(k + 1))]),
+        q.by !== 'lead' && ['', t(`负责人自己做`, 'The lead does it'), () => set(i, 'lead')],
+        q.by !== 'nobody' && ['', t('不做这部分', 'Leave it out'), () => set(i, 'nobody'), 'red'],
+      ]);
+    };
+    const row = (q, i) => {
+      const with1 = +q.by > 0, off = q.by === 'nobody', who = q.by === 'lead' ? x.agent : q.agent;
+      const said = with1 ? t('同一个人', 'Same helper') : q.by === 'lead' ? t('负责人', 'Lead') : off ? t('不做', 'Left out') : [agentName(q.agent), q.model ? modelLabel(q.agent, q.model) : usualModel(q.agent)].filter(Boolean).join(' · ');
+      return h('li', { className: with1 ? 'with1' : off ? 'off' : '' }, h('span', { className: 'gi' }, with1 || off ? '' : agentIcon(who)),
+        h('div', {}, h('b', {}, q.name), h('p', {}, q.what, q.by ? '' : h('span', { className: 'dim' }, q.why))),
+        h('button', { type: 'button', className: 'pill', 'data-part': i, 'aria-label': t(`“${q.name}”由谁做：${said}`, `Who does “${q.name}”: ${said}`), title: with1 || q.by || q.model ? '' : modelName(q.agent, ''), onclick: (e) => choose(i, e.currentTarget) }, h('span', { className: 'el' }, said), icon('pick')),
+        q.by ? h('span', {}) : button('x', t(`去掉这个帮手，“${q.name}”由负责人做`, `Remove this helper, the lead does “${q.name}”`), () => set(i, 'lead')));
+    };
+    const draw = () => {
+      const n = parts.filter((q) => !q.by).length, moved = parts.some((q, i) => q.by || q.agent !== p.parts[i].agent || (q.model || '') !== (p.parts[i].model || ''));
+      count.className = n > 3 ? 'amb' : 'dim'; count.textContent = more ? '' : n > 3 ? t(`${n} 个帮手，偏多。能一起做的，点右边交给同一个人`, `${n} helpers are many. Parts that belong together can go to one of them, on the right`) : n ? t(`${n} 个帮手，负责人是 ${lead}`, `${n} helper${n > 1 ? 's' : ''}, led by ${lead}`) : t(`都由负责人 ${lead} 来做`, `All of it is done by the lead, ${lead}`);
+      list.replaceChildren(...parts.flatMap((q, i) => (+q.by > 0 ? [] : [row(q, i), ...parts.map((o, k) => (o.by === String(i + 1) ? row(o, k) : '')).filter(Boolean)])));
+      yes.textContent = moved ? t('按这样开始', 'Start like this') : more ? t('同意加人', 'Add') : t('同意，开始', 'Approve and start');
+      no.hidden = !more && !note.value.trim();
+    };
+    body.append(h('header', {}, h('b', {}, more ? t(`想再加 ${parts.length} 个帮手`, `Wants ${parts.length} more helper${parts.length > 1 ? 's' : ''}`) : t('分工', 'Who does what')), count), p.text ? h('div', { className: 'sum1' }, markdown(p.text, h)) : '', list, h('footer', {}, note, h('div', { className: 'ops' }, no, yes)));
+    draw();
+    return body;
   }
 }
 let drawnCards = 0;
@@ -1981,7 +2016,7 @@ const start = {
     this.now = {
       at: {}, repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
       each: (old.each || []).filter(known), lead: known(old.lead) ? old.lead : first, team: (old.team || []).filter(known),
-      plan: old.plan !== false, decides: old.decides !== false, auto: old.auto !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
+      plan: old.plan !== false, decides: old.decides !== false, auto: old.auto !== false, deep: old.deep === true, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
     };
     const other = can.filter((a) => a.canLead).sort((a, b) => b.installed - a.installed).map((a) => ({ agent: a.id, model: '' }));
     if (!this.now.each.length) this.now.each = other.slice(0, 2);
@@ -2024,7 +2059,7 @@ const start = {
     const spent = (eff.way === 'one' ? [eff.one] : eff.way === 'each' ? eff.each : [eff.lead, ...eff.team]).filter((m, i, l) => roomOf(m.agent)?.used >= 90 && l.findIndex((o) => o.agent === m.agent) === i);
     const plans = eff.way !== 'team' && (eff.way === 'one' ? [eff.one] : eff.each).every((m) => canPlan(m.agent));
     const tick = (key, label, hint) => h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), h('span', {}, label, h('span', { className: 'dim' }, hint)));
-    const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('auto', t('按难度选型号', 'Models by difficulty'), t('没指定型号的帮手，由负责人来选', 'The lead chooses where you have named none')), tick('nested', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
+    const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('auto', t('按难度选型号', 'Models by difficulty'), t('没指定型号的帮手，由负责人来选', 'The lead chooses where you have named none')), tick('deep', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
       : [plans ? tick('planning', t('先出计划', 'Plan first'), t('同意后才动手', 'It starts when you approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents'), t('把大任务拆开并行做', 'To do parts of a large task at once')), tick('delegate', t('允许委托其他模型', 'Allow other models'), t('把合适的部分交给别家', 'To hand suitable parts to them'))]);
     paint(this.bar, this.ways, h('button', { type: 'button', className: 'pill opts1', onclick: (e) => popup(e.currentTarget, 'optm', h('div', { className: 'optl' }, choices())) }, plans && n.planning ? t('选项 · 先出计划', 'Options · plan first') : t('选项', 'Options'), icon('pick')));
     paint(this.extra, eff.way === 'one' ? '' : h('div', { className: 'mems' }, h('span', { className: 'dim' }, named ? t('按你 @ 的分工', 'As you said with @') : eff.way === 'team' ? t('帮手', 'Helpers') : t('谁来做', 'Who')), who),
@@ -2037,7 +2072,7 @@ const start = {
     this.busy = true;
     if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
     const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: words,
-      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, autoModel: n.auto, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
+      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, autoModel: n.auto, levels: n.deep ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
     if (!made) return;
     this.box.value = '';

@@ -97,7 +97,7 @@ func NewHub(home string) (*Hub, error) {
 	err = st.Update(func(d *store.Data) error {
 		for _, t := range d.Terminals {
 			if t.PlanState == "pending" { // whoever asked is gone
-				t.PlanState = ""
+				dropProposal(t)
 			}
 		}
 		return nil
@@ -780,7 +780,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		if start.Role == agent.Helper {
 			start.Context = h.teamContext(t, false)
 		} else if isLead(t) {
-			start.PlanFirst = t.PlanFirst && t.PlanState != "approved"
+			start.PlanFirst, start.Agreed = t.PlanFirst, t.PlanState == "approved"
 			start.Context = h.stands(t)
 			start.Records = h.recorded(t)
 			start.Models = h.modelChoices(t)

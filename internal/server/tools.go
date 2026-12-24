@@ -29,6 +29,7 @@ type ToolArgs struct {
 	Helper   string `json:"helper,omitempty"`
 	Message  string `json:"message,omitempty"`
 	Plan     string `json:"plan,omitempty"`
+	Parts    string `json:"parts,omitempty"`
 	Question string `json:"question,omitempty"`
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
@@ -107,8 +108,13 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			out = append(out, ask, read)
 		}
 		if t.PlanFirst {
-			out = append(out, tool("plan", "Submit the plan to the user: who does what, in short Markdown. Returns when the user has approved it or asks for changes. Needed before the first helper starts.",
-				param{name: "plan", about: "The plan in Markdown, in the language of the user"}))
+			open := h.modelChoices(t)
+			if open != "" {
+				open = " The model is by how hard the part is. " + open
+			}
+			out = append(out, tool("plan", "Propose to the user which helpers you want to start. The user can give a part to somebody else, put parts together or take them out; returns what holds then. Needed before the first helper starts, and again with only the added parts if you want more helpers later. Not needed if you do the task yourself: then just do it.",
+				param{name: "plan", about: "One or two sentences in the language of the user: how large the task is, and why it takes this many helpers"},
+				param{name: "parts", about: "Who does what, in the language of the user, " + partsForm + ". Keep each field to one short sentence; the user reads it on a small card. What you do yourself does not belong here." + open + models}))
 		}
 		write, about, reading := "brief", "", []param{other, part}
 		if role == agent.Helper { // brief is there to read
@@ -120,16 +126,19 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			out = append(out, tool("record", "Write the entry about this task in the record of the project. New conversations in this project get the latest entries and know nothing else of what was done here, and the user reads them too. Write it when the work is done, before your report; a later one for the same task replaces it. Which files were changed and the report itself are added for you.",
 				param{name: "record", about: "In short Markdown without headings, in the language of the user, at most 1200 characters: what there is now, and how to open and check it; what was decided and has to stay so, with the reason; what is open or comes next. Only what the task has really shown, nothing about who did what"}))
 		}
+		task := param{name: "task", about: "The complete task, with all context, file names and what to report back"}
+		after := param{name: "after", about: "Ids of finished helpers on whose work this part builds, separated by commas. It gets all they have handed over. Their files have to be merged before", optional: true}
+		begin := []param{{name: "agent", about: "Which agent: " + known(ids), oneOf: ids}, task, {name: "name", about: "A few words that tell the user what this helper does", optional: true}, after, pick, why}
+		if t.PlanFirst && (t.PlanState != "approved" || len(t.Parts) > 0) {
+			begin = []param{{name: "part", about: "The number of the part in the plan that the user has approved. It says which agent and model do it"}, task, after,
+				{name: "agent", about: "Only if the plan of the one that was agreed on is used up: who does it instead", optional: true, oneOf: ids}}
+		}
 		return append(out, view,
 			tool(write, "Tell your whole team what everybody has to know. Write it before you start helpers, and again whenever something is decided: it replaces the earlier one. Helpers get it together with the user's own words, the user's answers and what other helpers have handed over, so do not repeat those."+about,
 				append([]param{{name: "brief", about: "In short Markdown: the goal and who it is for; what makes the result good, and what matters most; what has been decided and why; names, formats and files that several parts share; what not to do", optional: reading != nil},
 					{name: "done_when", about: "The conditions for being done, one per line, each of which can be checked: the state that has to be reached, and how that is shown (a command and its result, a number, something seen on the page). Needed with the first brief for each request of the user", optional: true}}, reading...)...),
 			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation. Always use this instead of running claude, codex or agy in a shell, where the user cannot follow them.",
-				param{name: "agent", about: "Which agent: " + known(ids), oneOf: ids},
-				param{name: "task", about: "The complete task, with all context, file names and what to report back"},
-				param{name: "name", about: "A few words that tell the user what this helper does", optional: true},
-				param{name: "after", about: "Ids of finished helpers on whose work this part builds, separated by commas. It gets all they have handed over. Their files have to be merged before", optional: true},
-				pick, why),
+				begin...),
 			tool("wait", "Wait until a helper has finished, failed or asks a question, and return that news. Can take many minutes."),
 			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", better...),
 			tool("merge", "Take over the files a finished helper has changed into your folder.", helperParam),
@@ -184,13 +193,13 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record, &a.Why} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Parts, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record, &a.Why} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)
 	switch name {
 	case "plan":
-		return h.proposePlan(ctx, t, a.Plan)
+		return h.proposePlan(ctx, t, a.Plan, a.Parts)
 	case "brief", "brief_helpers":
 		if name == "brief" && (h.role(t) == agent.Helper || a.Brief == "" && a.DoneWhen == "") {
 			return h.readBrief(t, a.Helper, a.Part)
