@@ -51,6 +51,7 @@ type boardCard struct {
 	Status, LastEvent, Project, Prompt, Action, Note, Reply string
 	UpdatedAt, AttentionSince, TurnStartedAt, DoneAt        float64
 	lastSrc                                                 float64
+	Tengen                                                  any
 }
 
 type boardPlan struct {
@@ -146,6 +147,10 @@ func (b *board) event(x map[string]any, at float64) {
 	}
 	s.lastSrc = num(x["ts"])
 	event, before := str(x["event"]), s.Status
+	s.Tengen = x["tengen"]
+	if event == "TeamUpdate" {
+		return
+	}
 	at = max(at, s.UpdatedAt)
 	s.UpdatedAt, s.LastEvent = at, event
 	asking := event == "PreToolUse" && x["tool"] == "AskUserQuestion"
@@ -683,6 +688,63 @@ func TestPushTeamCard(t *testing.T) {
 	}
 }
 
+// What only Tengen knows: who works on it, the check, and whether it was applied.
+func TestPushTeam(t *testing.T) {
+	for _, level := range []string{levelState, levelSummary} {
+		d := newDesk(t)
+		b := newBoard(t, d.now)
+		d.connect(b, level)
+		d.add("a", "claude", "", "lead it")
+		team := func() string {
+			c := b.card("claude:a")
+			raw, _ := encode(c.Tengen)
+			return c.Status + " " + string(raw)
+		}
+		v := d.view("a")
+		v.Team = []store.Member{{Agent: "codex"}}
+		v.PlanState, v.Proposal = "pending", &store.Proposal{Parts: make([]store.Part, 2)}
+		d.is("a", status.Blocked, "plan", "")
+		if s := team(); s != `attention {"ask":2,"lead":true}` || b.card("claude:a").Note != "分工等你确认：2 个帮手" {
+			t.Error(s, b.card("claude:a").Note)
+		}
+		v.PlanState, v.Proposal, v.Parts = "approved", nil, []store.Part{{}, {By: "1"}, {}}
+		d.is("a", status.Working, "", "")
+		d.add("h", "codex", "a", "a part")
+		d.view("h").Name = "secret-name"
+		d.tick()
+		name := map[bool]string{true: `"name":"secret-name",`}[level == levelSummary]
+		if s := team(); !strings.Contains(s, `"helpers":[{"agent":"codex",`+name+`"since":`) || !strings.Contains(s, `"state":"working"}]`) || !strings.Contains(s, `"total":2`) || !strings.HasPrefix(s, "running") {
+			t.Error(s)
+		}
+		b.told()
+		d.is("h", status.Done, "", "")
+		d.wait(time.Second)
+		if s := b.told(); s != "TeamUpdate" || !strings.Contains(team(), `"state":"done"`) {
+			t.Error("when a helper is done:", s, team())
+		}
+		if d.wait(time.Second); b.told() != "" {
+			t.Error("told twice")
+		}
+		d.is("a", status.Done, "", "")
+		d.wait(settled)
+		b.told()
+		d.hub.store.Update(func(x *store.Data) error {
+			x.Workspaces[len(x.Workspaces)-2].Check = &store.Check{OK: true}
+			return nil
+		})
+		d.tick()
+		done := b.card("claude:a").DoneAt
+		if s := b.told(); s != "TeamUpdate" || !strings.HasPrefix(team(), "done") || !strings.Contains(team(), `"check":"passed"`) || strings.Contains(team(), "applied") {
+			t.Error("after the check:", s, team())
+		}
+		d.hub.store.Update(func(x *store.Data) error { x.Workspaces[len(x.Workspaces)-2].Accepted = true; return nil })
+		d.tick()
+		if s := b.told(); s != "TeamUpdate" || !strings.Contains(team(), `"applied":true`) || b.card("claude:a").DoneAt != done {
+			t.Error("applied:", s, team())
+		}
+	}
+}
+
 func TestPushLeavesOldOnesAlone(t *testing.T) {
 	d := newDesk(t)
 	b := newBoard(t, d.now)
@@ -919,7 +981,7 @@ func TestPushLevels(t *testing.T) {
 			t.Errorf("%s: %s", c.level, s)
 		}
 		var events []string
-		allowed := map[string][]string{levelState: {"kind", "ts", "source", "event", "session_id", "cwd", "action", "tool", "message", "notification_type"}}
+		allowed := map[string][]string{levelState: {"kind", "ts", "source", "event", "session_id", "cwd", "action", "tool", "message", "notification_type", "tengen"}}
 		allowed[levelSummary] = append(slices.Clone(allowed[levelState]), "model", "prompt", "reply")
 		allowed[levelFull] = append(slices.Clone(allowed[levelSummary]), "messages")
 		for _, raw := range strings.Split(b.sent(), "\n") {

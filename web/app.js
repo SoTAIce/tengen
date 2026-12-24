@@ -1558,8 +1558,8 @@ function quota() {
 // ---------- the dashboard on the phone ----------
 
 const LEVELS = () => [
-  ['state', t('仅状态', 'State only'), t('在工作、在等你还是做完了，以及项目名。', 'Whether it works, waits for you or is done, and the name of the project.')],
-  ['summary', t('摘要', 'Summary'), t('再加上：指令的开头、等你批准的命令、AI 的提问和选项、回复的开头、型号。', 'Also the beginning of your request, commands that wait for your approval, questions with their options, the beginning of the answer, and the model.')],
+  ['state', t('仅状态', 'State only'), t('在工作、在等你还是做完了，项目名，几个帮手各在做什么，检查和采用的结果。', 'Whether it works, waits for you or is done, the name of the project, what the helpers do, the check, and whether it was applied.')],
+  ['summary', t('摘要', 'Summary'), t('再加上：指令的开头、等你批准的命令、AI 的提问和选项、回复的开头、型号、帮手的名字。', 'Also the beginning of your request, commands that wait for your approval, questions with their options, the beginning of the answer, the model, and the names of helpers.')],
   ['full', t('完整', 'Everything'), t('再加上：正在运行的命令、正在改的文件名、出错信息和最近约 20 条对话。', 'Also the commands it runs, the names of files it changes, error messages and about the last 20 messages.')],
 ];
 const boardProblem = (e) => ({

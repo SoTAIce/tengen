@@ -2,8 +2,10 @@ package server
 
 import (
 	"cmp"
+	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +37,37 @@ type seen struct {
 	started             time.Time
 	prompt, model       string
 	trouble             string // what an agent says about its error
+	team                cardTeam
+}
+
+// cardTeam is what only Tengen knows about a conversation: who works on it, and
+// what became of the result.
+type cardTeam struct {
+	Lead    bool         `json:"lead,omitempty"`
+	Total   int          `json:"total,omitempty"` // helpers that are agreed on, or were started
+	Ask     int          `json:"ask,omitempty"`   // helpers that wait for the consent of the user
+	Helpers []cardHelper `json:"helpers,omitempty"`
+	Check   string       `json:"check,omitempty"` // running, passed or failed
+	Applied bool         `json:"applied,omitempty"`
+	Tokens  int          `json:"tokens,omitempty"` // of all of them
+}
+
+type cardHelper struct {
+	id    string
+	Name  string `json:"name,omitempty"` // only if the level allows it
+	Agent string `json:"agent"`          // as the dashboard calls it
+	State string `json:"state"`          // as in the feed
+	Since int64  `json:"since,omitempty"`
+}
+
+// sign is different when there is something new to tell about a team. Tokens
+// come along with something else.
+func (t cardTeam) sign() string {
+	s := fmt.Sprint(t.Lead, t.Total, t.Ask, t.Check, t.Applied)
+	for _, h := range t.Helpers {
+		s += " " + h.id + h.State
+	}
+	return s
 }
 
 // ask is something the user has to decide.
@@ -78,6 +111,7 @@ type told struct {
 	at            time.Time
 	again         bool // tell it once more, because the settings are others
 	hurry         bool // the request was not in the record yet
+	team          string
 }
 
 // half is the state after an event that others follow.
@@ -112,6 +146,15 @@ func conversations(s State, states map[string]feedState) (out []seen) {
 		}
 		x := seen{id: t.ID, source: sources[t.Agent], project: path.Base(strings.ReplaceAll(projects[w.RepoID], `\`, "/")),
 			state: states[t.ID].state, needs: states[t.ID].needs, started: t.StartedAt, prompt: agent.WithoutNote(t.Prompt), model: t.Model, trouble: t.Status.Msg}
+		x.team = cardTeam{Lead: isLead(t.Terminal)}
+		if t.Proposal != nil && t.PlanState == "pending" {
+			x.team.Ask = len(t.Proposal.Parts)
+		}
+		for _, p := range t.Parts {
+			if p.By == "" {
+				x.team.Total++
+			}
+		}
 		busy := false
 		var look func(t TerminalView, depth int)
 		look = func(t TerminalView, depth int) {
@@ -121,6 +164,9 @@ func conversations(s State, states map[string]feedState) (out []seen) {
 				busy = true
 			}
 			for _, y := range crews[t.ID] {
+				if len(x.team.Helpers) < maxHelpers && sources[y.Agent] != "" {
+					x.team.Helpers = append(x.team.Helpers, cardHelper{id: y.ID, Name: shorten(y.Name, 40), Agent: sources[y.Agent], State: states[y.ID].state, Since: millis(y.StartedAt)})
+				}
 				if depth < 10 {
 					look(y, depth+1)
 				}
@@ -131,6 +177,19 @@ func conversations(s State, states map[string]feedState) (out []seen) {
 			x.state, x.needs = "needs_you", x.asks[0].needs
 		} else if busy && x.state != "working" {
 			x.state = "waiting"
+		}
+		x.team.Total = max(x.team.Total, len(x.team.Helpers))
+		switch {
+		case slices.Contains(s.Checking, w.ID):
+			x.team.Check = "running"
+		case alive(x.state): // what is known is about the result before
+		default:
+			x.team.Applied = w.Accepted
+			if w.Check != nil && w.Check.OK {
+				x.team.Check = "passed"
+			} else if w.Check != nil {
+				x.team.Check = "failed"
+			}
 		}
 		out = append(out, x)
 	}
@@ -283,6 +342,7 @@ type cardEvent struct {
 	Prompt   string        `json:"prompt,omitempty"`
 	Reply    string        `json:"reply,omitempty"`
 	Messages []cardMessage `json:"messages,omitempty"`
+	Tengen   *cardTeam     `json:"tengen,omitempty"`
 	late     bool          // the request is not known yet
 }
 
@@ -303,6 +363,7 @@ const (
 	evError  = "StopFailure"
 	evHalted = "Interrupt"
 	evGone   = "SessionEnd"
+	evTeam   = "TeamUpdate" // changes nothing but what is told about the team
 )
 
 // dueEvents lists what the dashboard has to be told about a card.
@@ -313,6 +374,11 @@ func (c *card) dueEvents(t *told, now time.Time) (out []string) {
 		}
 		return nil
 	}
+	defer func() {
+		if len(out) == 0 && t != nil && t.state != half && t.turn == c.turn && t.team != c.team.sign() {
+			out = []string{evTeam}
+		}
+	}()
 	fresh := t == nil || t.turn != c.turn
 	if fresh {
 		if !alive(c.state) && (c.old || now.Sub(c.at) > tooOldEvent) {
@@ -375,6 +441,7 @@ func (p *push) cardItems(conf pushConf, now time.Time) (out []item) {
 		if !j.gone && (conf.Level != levelState || j.begun.IsZero()) {
 			turns, _ = p.h.Result(j.id) // from the record of the conversation, without asking anybody
 		}
+		j.team.Tokens = p.tokensOf(j.card)
 		for _, event := range j.events {
 			e := j.event(conf.Level, event, turns, now)
 			// The dashboard goes by these times, so they have to go up.
@@ -386,10 +453,34 @@ func (p *push) cardItems(conf pushConf, now time.Time) (out []item) {
 	return
 }
 
+// tokensOf counts what a conversation and its helpers have used, as the
+// dashboard does: without what came from the cache.
+func (p *push) tokensOf(c card) (n int) {
+	f := p.h.feed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	add := func(id string) {
+		for _, u := range f.used[id] {
+			n += u.In + u.Out
+		}
+	}
+	add(c.id)
+	for _, h := range c.team.Helpers {
+		add(h.id)
+	}
+	return
+}
+
 // arrived notes what the dashboard knows now. The caller holds the lock.
 func (p *push) arrived(c card, kind string, e cardEvent, now time.Time) {
 	p.stamps[c.id] = e.TS
+	defer func() {
+		if t := p.told[c.id]; t != nil {
+			t.team = c.team.sign()
+		}
+	}()
 	switch kind {
+	case evTeam:
 	case evGone:
 		delete(p.told, c.id)
 		if x := p.cards[c.id]; x != nil && x.gone {
@@ -444,7 +535,7 @@ func (c *card) event(level, kind string, turns []result.Turn, now time.Time) car
 	case evDone:
 		e.TS = min(millis(c.at), e.TS)
 		if summary {
-			e.Reply = shorten(strings.Join(strings.Fields(last.Answer), " "), 140)
+			e.Reply = shorten(headline(last.Answer), 140)
 		}
 	case evError, evHalted:
 		e.TS = min(millis(c.at), e.TS)
@@ -452,8 +543,20 @@ func (c *card) event(level, kind string, turns []result.Turn, now time.Time) car
 			e.Message = shorten(strings.Join(strings.Fields(c.trouble), " "), 160)
 		}
 	}
-	if full && kind != evGone {
+	if kind == evTeam {
+		e.Model, e.Prompt, e.late = "", "", false
+	} else if full && kind != evGone {
 		e.Messages = lately(turns)
+	}
+	if kind != evGone {
+		team := c.team
+		team.Helpers = slices.Clone(team.Helpers)
+		if !summary {
+			for i := range team.Helpers {
+				team.Helpers[i].Name = ""
+			}
+		}
+		e.Tengen = &team
 	}
 	return e
 }
@@ -474,6 +577,9 @@ func (c *card) askEvent(e *cardEvent, summary bool) {
 	default:
 		e.Event, e.Notice = "Notification", "agent_needs_input"
 		e.Message = map[string]string{"plan": "分工等你确认", "signin": "需要你登录"}[c.ask.needs]
+		if c.ask.needs == "plan" && c.team.Ask > 0 {
+			e.Message += fmt.Sprintf("：%d 个帮手", c.team.Ask)
+		}
 		if e.Message == "" {
 			e.Message = "停下来在等你，请到电脑上看一下"
 		}
