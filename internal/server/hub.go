@@ -40,6 +40,7 @@ type Hub struct {
 	chatMu    sync.Mutex // messages of all conversations are sent one after the other
 	scratchMu sync.Mutex
 	recordMu  sync.Mutex // the records of projects
+	tokens    *tokens
 	pages     pages
 	prep      *prep // Git, when it has to be fetched first
 	quit      chan struct{}
@@ -75,7 +76,7 @@ func NewHub(home string) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
+	h := &Hub{tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
 	if err := h.recallNews(); err != nil {
 		return nil, err
@@ -592,6 +593,7 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 		for _, t := range d.Terminals {
 			if t.WorkspaceID == id {
 				os.RemoveAll(h.looksOf(t.ID))
+				h.tokens.forget(t.ID)
 			}
 		}
 	})
@@ -792,6 +794,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		env = append(env, "TENGEN_SETUP="+setup, "TENGEN_SH="+sh)
 		argv = append([]string{sh, "-c", setupWrapper, "tengen"}, argv...)
 	}
+	h.tokens.restart(t.ID, resume)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closing {
@@ -930,6 +933,9 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 			return nil, err
 		}
 	}
+	if t.Agent == "antigravity" {
+		result.Spread(turns, h.tokens.of(id))
+	}
 	turns = withoutNotes(turns)
 	answer := ""
 	if len(turns) > 0 {
@@ -956,6 +962,7 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 				out[n-1].Answer = t.Answer
 			}
 			out[n-1].Steps, out[n-1].End = append(out[n-1].Steps, t.Steps...), t.End
+			out[n-1].Tokens = out[n-1].Tokens.Add(t.Tokens)
 			continue
 		}
 		t.Ask = agent.WithoutNote(t.Ask)

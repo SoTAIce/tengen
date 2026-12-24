@@ -33,7 +33,8 @@ type Turn struct {
 	Open []Call `json:"-"`
 	// Unfinished is true if it had said something, but was still in the middle
 	// of the work: that is no answer yet.
-	Unfinished bool `json:"unfinished,omitempty"`
+	Unfinished bool    `json:"unfinished,omitempty"`
+	Tokens     *Tokens `json:"tokens,omitempty"` // nil if that is not known
 }
 
 // Call is something an agent has begun to do, and what it says that is for.
@@ -76,6 +77,7 @@ func Read(q Query) ([]Turn, string, error) {
 			return nil, q.Session, err
 		}
 		turns, err := parseFile(paths[0], claude)
+		Spread(turns, claudeSubagents(paths[0]))
 		return turns, q.Session, err
 	case "antigravity":
 		turns, err := readAntigravity(q.Session)
@@ -194,6 +196,13 @@ func (t *talk) seen(at time.Time, model string) {
 	}
 }
 
+// took counts tokens for the present turn.
+func (t *talk) took(n Tokens) {
+	if len(t.turns) > 0 {
+		t.last().Tokens = t.last().Tokens.Add(&n)
+	}
+}
+
 func (t *talk) step(kind, text string) {
 	text = strings.Join(strings.Fields(text), " ")
 	if r := []rune(text); len(r) > 200 {
@@ -293,7 +302,7 @@ var added = regexp.MustCompile(`^(<(command-|local-command-|bash-|task-notificat
 
 func claude(next lines) ([]Turn, error) {
 	var t talk
-	current := ""
+	current, seen := "", counter{}
 	type begun struct {
 		id string
 		Call
@@ -307,12 +316,16 @@ func claude(next lines) ([]Turn, error) {
 		Message                               struct {
 			ID, Model string
 			Content   json.RawMessage
+			Usage     *claudeUsage
 		}
 		Attachment struct {
 			Type, CommandMode string
 			Prompt            json.RawMessage
 		}
 	}) {
+		if u := l.Message.Usage; u != nil {
+			t.took(seen.more(l.Message.ID, u.tokens()))
+		}
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
 			return
 		}
@@ -452,7 +465,10 @@ type codexLine struct {
 		LastMessage  string `json:"last_agent_message"`
 		Message      json.RawMessage
 		Settings     struct{ Model string } `json:"thread_settings"`
-		Item         struct {
+		Info         *struct {
+			Total codexUsage `json:"total_token_usage"`
+		}
+		Item struct {
 			Type                string
 			Content             json.RawMessage
 			Command             []string
@@ -465,6 +481,7 @@ type codexLine struct {
 func codex(next lines) ([]Turn, error) {
 	var t talk
 	model := ""
+	var total Tokens
 	started, busy := false, false // a request, and whether what it is about is known
 	err := each(next, func(l codexLine) {
 		p := l.Payload
@@ -477,6 +494,12 @@ func codex(next lines) ([]Turn, error) {
 			started, busy = true, false
 		case "user_message": // how older versions wrote it
 			t.ask(text(p.Message), l.Timestamp)
+		case "token_count":
+			if p.Info != nil {
+				now := p.Info.Total.tokens()
+				t.took(now.since(total))
+				total = now
+			}
 		case "thread_settings_applied":
 			model = p.Settings.Model
 		case "turn_aborted":

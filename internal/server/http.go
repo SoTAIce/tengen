@@ -164,8 +164,15 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Unqueue(r.PathValue("id"))
 	}))
-	api.HandleFunc("POST /api/terminals/{id}/session", handle(func(r *http.Request, in struct{ ID string }) (any, error) {
-		return nil, h.SetSession(r.PathValue("id"), in.ID)
+	api.HandleFunc("POST /api/terminals/{id}/session", handle(func(r *http.Request, in struct {
+		ID    string
+		Usage AgyUsage
+	}) (any, error) {
+		id := r.PathValue("id")
+		if t, err := h.terminal(id); err == nil && t.Agent == "antigravity" && h.tokens.report(id, in.Usage, time.Now()) {
+			h.changed()
+		}
+		return nil, h.SetSession(id, in.ID)
 	}))
 	api.HandleFunc("POST /api/agents/{id}/install", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

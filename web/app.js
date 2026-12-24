@@ -795,6 +795,35 @@ const roleName = (y) => (y.parent ? y.name || agentName(y.agent) : y.team?.lengt
 const chip = (y) => h('button', { type: 'button', className: 'mchip', 'data-id': y.id, onclick: () => openHelper(y.id) }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)));
 const offset = (at, from) => { const s = Math.floor((ms(at) - ms(from)) / 1000); return at && from && s >= 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : ''; };
 
+// ---------- tokens ----------
+
+// Agents send the whole conversation again with each request. What the service
+// still has of it is counted apart, or it would hide everything else.
+const tokensOf = (turns) => (turns || []).reduce((a, { tokens: n }) => (n ? { in: (a?.in || 0) + n.in, cached: (a?.cached || 0) + n.cached, out: (a?.out || 0) + n.out } : a), null);
+const short = (n) => (n < 1000 ? String(n) : n < 9950 ? (n / 1000).toFixed(1) + 'k' : n < 999500 ? Math.round(n / 1000) + 'k' : (n / 1e6).toFixed(n < 9.95e6 ? 1 : 0) + 'M');
+const spent = (n) => (n ? short(n.in + n.out) + ' token' : '');
+const tokenHint = (n) => (n ? t(`新输入 ${n.in.toLocaleString()}，输出 ${n.out.toLocaleString()}；另有缓存输入 ${n.cached.toLocaleString()}`, `${n.in.toLocaleString()} new input, ${n.out.toLocaleString()} output; ${n.cached.toLocaleString()} cached input besides`) : '');
+
+// tokenView shows what a conversation has used, by agent and by request.
+async function tokenView(ws) {
+  const lead = leadOf(ws), crew = lead ? crewOf(lead).map(({ y }) => y) : [];
+  const got = await act(null, () => Promise.all([api('GET', `/workspaces/${ws}/chat`), ...crew.map((y) => api('GET', `/terminals/${y.id}/result`).catch(() => []))]));
+  if (!got) return;
+  const [chat, ...helped] = got, who = [];
+  for (const id of new Set(chat.map((y) => y.terminal))) { const y = state.terminals.find((z) => z.id === id); if (y) who.push({ y, turns: chat.filter((z) => z.terminal === id) }); }
+  crew.forEach((y, i) => who.push({ y, turns: helped[i] }));
+  const cells = (n) => (n ? [n.in, n.out, n.cached].map((k) => h('td', { title: k.toLocaleString() }, short(k))) : h('td', { colSpan: 3, className: 'dim' }, t('没有数字', 'Not known')));
+  const all = tokensOf(who.flatMap((z) => z.turns)), starts1 = chat.filter((y) => !isWake(y.ask));
+  const asked = starts1.map((y, i) => ({ ask: y.ask, sum: tokensOf([...chat, ...helped.flat()].filter((z) => turnAt(starts1, z.start) === i)) }));
+  const table = (first, rows, sum) => h('table', { className: 'tk' }, h('thead', {}, h('tr', {}, h('th', {}, first), h('th', {}, t('新输入', 'New input')), h('th', {}, t('输出', 'Output')), h('th', { className: 'dim' }, t('缓存输入', 'Cached')))), h('tbody', {}, rows), sum ? h('tfoot', {}, h('tr', {}, h('th', {}, t('合计', 'Total')), cells(sum))) : '');
+  dialog(t('token 用量', 'Tokens used'), [h('div', { className: 'tks' },
+    all ? h('p', { className: 'tkn' }, h('b', {}, short(all.in + all.out)), ' token', h('span', { className: 'dim' }, t('（新输入 + 输出）', ' (new input and output)'))) : '',
+    table('AI', who.map(({ y, turns }) => h('tr', {}, h('th', {}, h('span', { className: 'tkw' }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)), h('span', { className: 'dim el' }, modelLabel(y.agent, turns.findLast((z) => z.model)?.model || y.model) || agentName(y.agent)))), cells(tokensOf(turns)))), all),
+    asked.length > 1 ? table(t('每次要求', 'By request'), asked.map(({ ask, sum }) => h('tr', {}, h('th', {}, h('span', { className: 'el tkw' }, plain(ask))), cells(sum)))) : '',
+    h('p', { className: 'dim' }, t('每次请求都会把之前的对话重新发一遍，服务器还存着的那部分是“缓存输入”，通常便宜得多，所以单独列出。', 'Each request sends the conversation so far again. What the service still has of it is cached input, which usually costs much less, so it stands apart.')),
+    h('p', { className: 'dim' }, t('数字来自各家命令行工具自己的记录。Codex 和 Antigravity 自己建的子代理、起标题这类后台小请求没有算进去。', 'The numbers are those of the command line tools. Subagents that Codex and Antigravity start by themselves and small requests in the background, such as for titles, are not included.')))], '', null, 'wide');
+}
+
 // atWork tells in a few words what an agent does now.
 function atWork(x) {
   const s = look(x), step = talks.get(x.parent ? x.id : x.workspaceId)?.turns?.at(-1)?.steps?.at(-1);
@@ -928,8 +957,9 @@ class Round {
     setFold(this.early, early);
     this.sums.textContent = o.live ? '' : counted(did);
     const helpers = new Set(o.events.filter((e) => e.kind === 'start').map((e) => e.helper)).size;
-    this.head.hidden = !o.live && !rows.length;
-    paint(this.label, o.fresh ? t('已发送', 'Sent') : o.live ? [t('已用 ', 'Working for '), timer(y.start)] : [ms(y.end) > ms(y.start) ? t('用时 ', 'Took ') + span(ms(y.end) - ms(y.start)) : '', did.length ? t(`${did.length} 步`, `${did.length} step${did.length > 1 ? 's' : ''}`) : '', helpers ? t(`${helpers} 个帮手`, `${helpers} helper${helpers > 1 ? 's' : ''}`) : ''].filter(Boolean).join(' · ') || t('过程', 'What it did'));
+    this.head.hidden = !o.live && !rows.length && !o.tokens;
+    this.head.title = tokenHint(o.tokens);
+    paint(this.label, o.fresh ? t('已发送', 'Sent') : o.live ? [t('已用 ', 'Working for '), timer(y.start), o.tokens ? ' · ' + spent(o.tokens) : ''] : [ms(y.end) > ms(y.start) ? t('用时 ', 'Took ') + span(ms(y.end) - ms(y.start)) : '', did.length ? t(`${did.length} 步`, `${did.length} step${did.length > 1 ? 's' : ''}`) : '', helpers ? t(`${helpers} 个帮手`, `${helpers} helper${helpers > 1 ? 's' : ''}`) : '', spent(o.tokens)].filter(Boolean).join(' · ') || t('过程', 'What it did'));
     this.unfold();
     const kids = o.live && x.status.children;
     setFold(this.tail, o.live && (going < 0 || kids));
@@ -1220,9 +1250,11 @@ class Talk {
     const n = turns.length - 1, planAt = x.plan && x.planState === 'approved' ? turnAt(turns, x.planAt || x.log?.[0]?.at || turns[0]?.start) : -1;
     const briefAt = x.brief ? turnAt(turns, x.briefAt) : -1;
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
+    // What helpers used belongs to the request for which they worked.
+    const helped = this.child ? [] : crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || []);
     const entries = turns.map((y, i) => {
       const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
-      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
+      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, tokens: tokensOf([y, ...helped.filter((z) => turnAt(turns, z.start) === i)]), byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
     });
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
@@ -1617,7 +1649,7 @@ class Lane {
     this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else { view.sel = null; render(); talks.get(y?.workspaceId)?.box.focus(); } } }, this.icon, this.name, h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
     this.el.lane = this;
   }
-  draw({ y, depth, bars, now, took, on }) {
+  draw({ y, depth, bars, now, took, tokens, on }) {
     const boss = depth && state.terminals.find((z) => z.id === y.parent);
     this.el.className = `lane ${y.agent}`;
     this.el.dataset.s = now.s;
@@ -1629,7 +1661,7 @@ class Lane {
     paint(this.track, bars.map(([cls, a, b]) => h('i', { className: cls + (b == null ? ' open' : ''), style: `--a:${a.toFixed(1)};` + (b == null ? '' : `--b:${b.toFixed(1)}`) })));
     swap(this.line, (now.about && now.s === 'asking' ? t('问负责人：', 'Asks the lead: ') + now.about : now.text) || '');
     this.line.classList.toggle('code', !!now.code);
-    paint(this.took, took);
+    paint(this.took, took, tokens ? h('small', { title: tokenHint(tokens) }, short(tokens.in + tokens.out)) : '');
     paint(this.sig, now.s === 'working' ? mark('working', stateText(y), y.agent) : mark({ waiting: 'idle', asking: 'idle' }[now.s] || now.s, now.text));
     return this.el;
   }
@@ -1721,7 +1753,7 @@ class Flow {
       if (s === 'blocked') { if (!this.halts.has(y.id)) this.halts.set(y.id, Date.now()); if (live) bars.push(['h need', sec(this.halts.get(y.id)), null]); } else this.halts.delete(y.id);
       const now = r.last || going ? atWork(y) : { s: 'done', text: gist(spans.at(-1)?.z.answer) || t('没有回答', 'No answer') };
       const took = going ? timer(new Date(spans.at(-1)?.a || ms(began(y))).toISOString()) : spans.length ? span(spans.reduce((n, z) => n + Math.max(0, z.b - z.a), 0)) : '';
-      return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, on: el === this.now && this.shows === y.id })];
+      return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, tokens: tokensOf(spans.map(({ z }) => z)), on: el === this.now && this.shows === y.id })];
     }));
     return { live, total };
   }
@@ -1734,8 +1766,9 @@ class Flow {
     if (chosen) { clearTimeout(this.timer); this.over = 0; } // and stays until the user says so
     const auto = chosen || slim ? null : this.follow(now.rows.slice(1)), y = chosen || mine.find((z) => z.id === auto);
     this.shows = y?.id || null;
+    const used = (r) => { const n = tokensOf(r.rows.flatMap((z) => z.spans.map((s) => s.z))); return n ? h('button', { type: 'button', className: 'used1', title: tokenHint(n), onclick: () => tokenView(x.workspaceId) }, spent(n)) : ''; };
     const { live, total } = this.draw(this.now, now, x);
-    paint(this.title, h('span', { className: 'g1 el' }, t('流程', 'Flow')), live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), slim ? '' : button('x', t('收起', 'Close'), () => { localStorage.crew = 'off'; render(); }));
+    paint(this.title, h('span', { className: 'g1 el' }, t('流程', 'Flow')), live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), used(now), slim ? '' : button('x', t('收起', 'Close'), () => { localStorage.crew = 'off'; render(); }));
     const before = all.filter((r) => r !== now && r.team).reverse();
     keep(this.past, before.map((r) => [r.from, {}, (node) => {
       const el = node || h('div', {}, h('button', { type: 'button', className: 'rh2', onclick: () => { if (!this.open.delete(r.from)) this.open.add(r.from); render(); } }), fold(false, h('div', { className: 'plane' })));
@@ -2376,6 +2409,7 @@ function taskMenu(e, x) {
   if (!w || w.main) return;
   menuAt(e, [
     ...(archived ? [] : [['edit', t('重命名', 'Rename'), () => { renaming = x.id; render(); side.querySelector('.rename')?.select(); }], ['pin', w.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'), () => act(null, () => editTask(x, { pinned: !w.pinned }))]]),
+    ['gauge', t('token 用量', 'Tokens used'), () => tokenView(w.id)],
     ['copy', t('复制标题', 'Copy the title'), () => act(null, () => navigator.clipboard.writeText(x.name), t('已复制', 'Copied'))],
     ...(leadOf(w.id)?.team?.length ? [[leadOf(w.id).decides ? 'kept' : 'idle', t('批准先由负责人判断', 'The lead decides on permissions'), () => act(null, () => editTask(x, { decides: !leadOf(w.id).decides }))]] : []),
     null,

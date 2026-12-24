@@ -48,6 +48,8 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Tengen �
 
 数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Tengen 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
 
+token 数来自别处（`internal/result/tokens.go`）：Claude Code 的会话记录里每条消息都带用量，同一条消息会写好几行，只算一次，子代理的记录在旁边的 `subagents` 里；Codex 记的是累计数，取两次之差；Antigravity 的记录里没有，但它每次请求后都会把用量连同状态报告给 `tengen agy-state`，由引擎记进 `~/.tengen/tokens`。
+
 添加的账号各有一个配置文件夹，在 `~/.tengen/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
 
 ## 委托是怎么做的
