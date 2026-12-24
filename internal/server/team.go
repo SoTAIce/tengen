@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"narwhal/internal/agent"
 	"narwhal/internal/gitx"
+	"narwhal/internal/result"
 	"narwhal/internal/status"
 	"narwhal/internal/store"
 )
@@ -27,6 +29,10 @@ var wakeAfter = 4 * time.Second
 
 const wakeText = "[Narwhal] There is news from your helpers. Call wait to read it, then continue."
 
+// userNewsText begins a request of its own: what the lead answered before stays
+// as it is.
+const userNewsText = "[Narwhal] The user has talked to one of your helpers. Call wait to read what was said and what came of it. Then tell the user briefly in their language what changes, if anything."
+
 // crew holds what is going on between leads and helpers right now. Keys are
 // terminal ids.
 type crew struct {
@@ -36,15 +42,17 @@ type crew struct {
 	waking  map[string]bool
 	active  map[string]bool // helpers that owe their lead an answer
 	asks    map[string]*question
+	said    map[string][]string // by the user to a helper at work, which it may not have read yet
+	starts  map[string]bool     // leads to start again for news, because the user is involved
 }
 
 type question struct {
 	text   string
-	answer chan string
+	answer chan string // the sentence for the helper
 }
 
 func newCrew() *crew {
-	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}}
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}}
 }
 
 func (c *crew) question(id string) string {
@@ -271,6 +279,7 @@ func (h *Hub) release(id string) {
 	h.crew.mu.Lock()
 	delete(h.crew.active, id)
 	delete(h.crew.asks, id)
+	delete(h.crew.said, id)
 	h.crew.mu.Unlock()
 }
 
@@ -418,6 +427,7 @@ func (h *Hub) tell(lead, text string, done ...string) {
 	for _, id := range done {
 		delete(c.active, id)
 		delete(c.asks, id)
+		delete(c.said, id)
 	}
 	c.news[lead] = append(c.news[lead], text)
 	wake := !c.waking[lead]
@@ -436,21 +446,33 @@ func (h *Hub) wake(lead string) {
 		x, ok := h.view(lead)
 		c.mu.Lock()
 		idle := c.reading[lead] == 0
-		if !ok || !x.Running || len(c.news[lead]) == 0 || tries == 3 {
+		stopped := ok && !x.Running
+		if !ok || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
 			if !ok || tries == 3 { // it does not want to know
 				delete(c.news, lead)
 			}
 			delete(c.waking, lead)
+			delete(c.starts, lead)
 			c.mu.Unlock()
 			return
 		}
 		c.mu.Unlock()
-		if idle && (x.Status.State == status.Done || x.Status.State == status.Idle) {
-			h.Send(lead, wakeText)
+		if stopped || idle && (x.Status.State == status.Done || x.Status.State == status.Idle) {
+			text := wakeText
+			if c.byUser(lead) {
+				text = userNewsText
+			}
+			h.Send(lead, text)
 			tries++
 			time.Sleep(wakeAfter) // until it shows as working
 		}
 	}
+}
+
+func (c *crew) byUser(lead string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.starts[lead]
 }
 
 func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
@@ -518,7 +540,7 @@ func (h *Hub) messageHelper(lead store.Terminal, id, text string) (string, error
 	delete(c.asks, id)
 	c.mu.Unlock()
 	if q != nil {
-		q.answer <- text
+		q.answer <- "The lead answers: " + text
 		h.note(lead.ID, id, "reply", text)
 		return "The helper has your answer and goes on. Call wait.", nil
 	}
@@ -532,6 +554,93 @@ func (h *Hub) messageHelper(lead store.Terminal, id, text string) (string, error
 	}
 	h.note(lead.ID, id, "more", text)
 	return "The helper goes on with that." + note + " Call wait for its answer.", nil
+}
+
+// TellHelper passes on what the user says to a helper: an answer to its
+// question, a remark while it works, or more to do. Its lead gets to know it.
+func (h *Hub) TellHelper(id, text string) error {
+	if text = strings.TrimSpace(text); text == "" {
+		return errors.New("empty message")
+	}
+	t, err := h.terminal(id)
+	if err != nil {
+		return err
+	}
+	lead, err := h.terminal(t.Parent)
+	if t.Parent == "" || err != nil {
+		return errors.New("this agent is nobody's helper")
+	}
+	x, _ := h.view(id)
+	if x.Running && x.Status.State == status.Blocked {
+		return errors.New("the agent waits for an answer first")
+	}
+	inform := func(news string) {
+		if !isLead(lead) {
+			return // it called the other agent and gets nothing but the answer
+		}
+		c := h.crew
+		c.mu.Lock()
+		c.starts[lead.ID] = true
+		c.mu.Unlock()
+		h.tell(lead.ID, news)
+	}
+	c := h.crew
+	c.mu.Lock()
+	q, busy := c.asks[id], c.active[id] || x.Running && x.Status.State == status.Working
+	delete(c.asks, id)
+	if q == nil && busy {
+		c.said[id] = append(c.said[id], text)
+	}
+	c.mu.Unlock()
+	h.setHalted(id, false)
+	switch {
+	case q != nil:
+		q.answer <- "The user answers: " + text
+		h.note(lead.ID, id, "you-reply", text)
+		inform("The user has answered the question of helper " + label(t) + " in your place: " + text + "\nDo not answer it again.")
+		return nil
+	case busy:
+		if err := h.Send(id, text); err != nil {
+			return err
+		}
+		h.note(lead.ID, id, "you", text)
+		inform("The user told helper " + label(t) + ", which is still at work: " + text + "\nTake this into account when you check its result.")
+		return nil
+	case !isLead(lead):
+		turns, err := h.Result(id)
+		if err != nil {
+			return err
+		}
+		if err := h.Send(id, text); err != nil {
+			return err
+		}
+		h.note(lead.ID, id, "you-more", text)
+		go func() {
+			if answer, err := h.finish(context.Background(), id, len(turns)); err != nil {
+				h.note(lead.ID, id, "failed", err.Error())
+			} else {
+				h.note(lead.ID, id, "done", headline(answer))
+			}
+		}()
+		return nil
+	}
+	if err := h.claim(lead, id); err != nil {
+		return err
+	}
+	if _, err := h.followUp(lead, t, text); err != nil {
+		h.release(id)
+		return err
+	}
+	h.note(lead.ID, id, "you-more", text)
+	inform("The user gave helper " + label(t) + " more to do: " + text + "\nCall wait for its answer, then decide whether your own result changes.")
+	return nil
+}
+
+// missed tells whether the user has said something that a helper did not read.
+func (h *Hub) missed(id string, turns []result.Turn) bool {
+	h.crew.mu.Lock()
+	defer h.crew.mu.Unlock()
+	return slices.ContainsFunc(h.crew.said[id], func(s string) bool { return !result.Heard(turns, s) })
 }
 
 // followUp gives a helper that has finished more to do, on the lead's files as
@@ -655,7 +764,7 @@ func (h *Hub) askLead(ctx context.Context, t store.Terminal, text string) (strin
 	h.tell(t.Parent, "Helper "+label(t)+" asks: "+text+"\nAnswer with message.")
 	select {
 	case a := <-q.answer:
-		return "The lead answers: " + a, nil
+		return a, nil
 	case <-ctx.Done():
 		c.mu.Lock()
 		if c.asks[t.ID] == q {

@@ -234,3 +234,29 @@ func TestOwnAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestSuggestion(t *testing.T) {
+	line := strings.Repeat("─", 30)
+	for text, want := range map[string]string{
+		"\x1b[7m把\x1b[27m\x1b[2m结果写成表格\x1b[22m":                 "把结果写成表格",
+		"\x1b[7mr\x1b[27m\x1b[2mun the tests\x1b[22m":           "run the tests",
+		"\x1b[7mT\x1b[27m\x1b[2mry \"fix lint errors\"\x1b[22m": "",
+		"\x1b[7m \x1b[27m":      "",
+		"typed by the user":     "",
+		"typed\x1b[7m \x1b[27m": "",
+	} {
+		s := newScreen(40, 10)
+		s.write([]byte("❯ said before\r\n\r\n● answer\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ? for shortcuts"))
+		if got := s.suggestion(); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Antigravity breaks long options at the left edge.
+func TestBrokenOptions(t *testing.T) {
+	p := findPrompt(strings.Split(strings.Repeat("─", 40)+"\nRequesting permission for:\n   ls\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this\nconversation for commands that start\nwith 'ls'\n  3. No, cancel\n\n  ↑/↓ Navigate", "\n"))
+	if p == nil || len(p.Options) != 3 || p.Options[1].Label != "Yes, and always allow in this" || p.Options[1].More != "conversation for commands that start with 'ls'" || p.Options[2].More != "" {
+		t.Errorf("%+v", p)
+	}
+}

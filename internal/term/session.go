@@ -46,6 +46,8 @@ type Options struct {
 	// Agent enables guessing working/idle from output for programs that do not
 	// report their state. Plain shells leave it off.
 	Agent bool
+	// Suggests is set for an agent that shows what the user may say next.
+	Suggests bool
 	// Task is set when a reporting agent was started with something to do. Until
 	// it reports work it is starting up, or stuck at a sign-in or a question.
 	Task bool
@@ -88,8 +90,10 @@ type Session struct {
 	exited     bool
 	exitCode   int
 	reply      []byte
-	screen     *screen // nil for a plain shell
-	prompt     *Prompt // the menu an agent waits in
+	screen     *screen   // nil for a plain shell
+	prompt     *Prompt   // the menu an agent waits in
+	drewAt     time.Time // when it last wrote to the screen
+	next       string    // the message that Claude Code suggests
 	look       *time.Timer
 	last       Status
 	lastTitle  string
@@ -218,6 +222,7 @@ func (s *Session) handleOutput(p []byte) {
 		}
 	}
 	s.scan.Write(p)
+	s.drewAt = time.Now()
 	if s.screen != nil {
 		s.screen.write(p)
 		if s.look == nil {
@@ -249,12 +254,15 @@ const lookAfter = 120 * time.Millisecond
 // lookForPrompt keeps the menu up to date in which a blocked agent waits.
 func (s *Session) lookForPrompt() {
 	s.mu.Lock()
-	before := s.prompt
-	s.prompt = nil
+	before, next := s.prompt, s.next
+	s.prompt, s.next = nil, ""
+	if s.screen != nil && s.opts.Suggests && s.statusLocked().State == status.Done {
+		s.next = s.screen.suggestion()
+	}
 	if s.screen != nil && s.statusLocked().State == status.Blocked {
 		s.prompt = s.screen.prompt()
 	}
-	changed := (before == nil) != (s.prompt == nil) || before != nil && (before.ID != s.prompt.ID || before.Cut != s.prompt.Cut)
+	changed := next != s.next || (before == nil) != (s.prompt == nil) || before != nil && (before.ID != s.prompt.ID || before.Cut != s.prompt.Cut)
 	s.mu.Unlock()
 	if changed {
 		s.notify()
@@ -315,6 +323,9 @@ func (s *Session) notifyIfChanged() {
 		go s.checkAnswer()
 	}
 	changed := st != s.last || s.title != s.lastTitle
+	if st.State != status.Done {
+		s.next = ""
+	}
 	if s.screen != nil && (st.State == status.Blocked) != (s.last.State == status.Blocked) {
 		if s.look != nil {
 			s.look.Reset(lookAfter)
@@ -376,12 +387,13 @@ type Info struct {
 	Exited   bool
 	ExitCode int
 	Prompt   *Prompt
+	Next     string // the message that the agent suggests to the user
 }
 
 func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Info{s.statusLocked(), s.title, s.exited, s.exitCode, s.prompt}
+	return Info{s.statusLocked(), s.title, s.exited, s.exitCode, s.prompt, s.next}
 }
 
 // Done is closed after the program has exited and its output was delivered.
@@ -541,14 +553,32 @@ func (s *Session) Send(text string) error {
 			return err
 		}
 	}
-	// TUIs take pastes in asynchronously and can drop an Enter that comes too soon.
-	time.Sleep(200 * time.Millisecond)
+	// TUIs take text in asynchronously, some of them letter by letter, and can
+	// drop an Enter that comes too soon.
+	time.Sleep(200*time.Millisecond + min(time.Duration(len(text))*time.Millisecond/4, time.Second))
+	s.settle(len(text) > 300)
 	err := s.write([]byte("\r"))
 	// What follows Enter is work, not echo.
 	s.mu.Lock()
 	s.lastInput = time.Time{}
 	s.mu.Unlock()
 	return err
+}
+
+// settle waits until the program has drawn what was typed. While it works it
+// draws all the time, so that has an end.
+func (s *Session) settle(long bool) {
+	for end := time.Now().Add(15 * time.Second); long && time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
+		s.mu.Lock()
+		still := time.Since(s.drewAt) > 250*time.Millisecond || s.exited
+		if s.statusLocked().State == status.Working && time.Until(end) > 2*time.Second {
+			end = time.Now().Add(2 * time.Second)
+		}
+		s.mu.Unlock()
+		if still {
+			return
+		}
+	}
 }
 
 // sanitize removes control characters so text cannot end a paste early or

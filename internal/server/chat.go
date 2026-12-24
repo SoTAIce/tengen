@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -247,12 +248,20 @@ func (h *Hub) refreshModels() {
 }
 
 // Answer chooses an option of the menu in which an agent waits.
-func (h *Hub) Answer(id, menu string, c term.Choice) error {
+//
+// verdict and about are for the record: what the user decided on what.
+func (h *Hub) Answer(id, menu string, c term.Choice, verdict, about string) error {
 	s, err := h.session(id)
 	if err != nil {
 		return err
 	}
-	return s.Answer(menu, c)
+	if err := s.Answer(menu, c); err != nil {
+		return err
+	}
+	if slices.Contains([]string{"allow", "always", "deny", "answer"}, verdict) {
+		h.note(id, "", verdict, about)
+	}
+	return nil
 }
 
 // Interrupt stops what an agent is doing now. The conversation stays open.

@@ -183,10 +183,13 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	}))
 	api.HandleFunc("POST /api/models", handle(func(*http.Request, struct{}) (any, error) { h.refreshModels(); return nil, nil }))
 	api.HandleFunc("POST /api/terminals/{id}/answer", handle(func(r *http.Request, in struct {
-		Menu string
+		Menu, Verdict, About string
 		term.Choice
 	}) (any, error) {
-		return nil, h.Answer(r.PathValue("id"), in.Menu, in.Choice)
+		return nil, h.Answer(r.PathValue("id"), in.Menu, in.Choice, in.Verdict, in.About)
+	}))
+	api.HandleFunc("POST /api/terminals/{id}/say", handle(func(r *http.Request, in struct{ Text string }) (any, error) {
+		return nil, h.TellHelper(r.PathValue("id"), in.Text)
 	}))
 	api.HandleFunc("POST /api/terminals/{id}/interrupt", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Interrupt(r.PathValue("id"))

@@ -292,6 +292,68 @@ func TestTeamQuestions(t *testing.T) {
 	}
 }
 
+// The user talks to helpers, and their lead gets to know what was said.
+func TestTellHelper(t *testing.T) {
+	e := team(t, true, false)
+	tell := func(id, text string) error {
+		return e.call("POST", "/api/terminals/"+id+"/say", map[string]string{"text": text}, nil)
+	}
+	if tell(e.lead, "hello") == nil || tell("nobody", "hello") == nil {
+		t.Error("told somebody who is no helper")
+	}
+	log := func() (out []string) {
+		for _, x := range must(e.hub.terminal(e.lead)).Log {
+			out = append(out, x.Kind+" "+x.Text)
+		}
+		return
+	}
+
+	// In place of the lead.
+	ask := e.begin(ToolArgs{Task: fmt.Sprintf(`curl -s -H 'Authorization: Bearer %s' -d '{"question":"red or blue?"}' %s/api/terminals/$NARWHAL_TERMINAL_ID/tools/ask_lead`, token, e.url)})
+	e.ok("asks: red or blue?", "wait", ToolArgs{})
+	if tell(ask, " ") == nil {
+		t.Error("told nothing")
+	}
+	if err := tell(ask, "green"); err != nil {
+		t.Fatal(err)
+	}
+	news := e.ok("", "wait", ToolArgs{})
+	if !strings.Contains(news, "did it") {
+		news += e.ok("did it", "wait", ToolArgs{})
+	}
+	if !strings.Contains(news, "answered the question of helper "+ask) || !strings.Contains(news, "The user answers: green") {
+		t.Error(news)
+	}
+
+	// While it works. This one reads it only after its answer, which must not end it.
+	late := e.begin(ToolArgs{Task: `(sleep 2; read -r m </dev/tty; printf '{"type":"event_msg","payload":{"type":"user_message","message":"%s"}}\n' "$m" >> "$log"; sleep 1; printf '{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"late: %s"}}\n' "$m" >> "$log") >/dev/null 2>&1 & sleep 1; echo first`})
+	e.until("work", func(s State) bool { return s.Terminals[len(s.Terminals)-1].Status.State == status.Working })
+	if err := tell(late, "use blue"); err != nil {
+		t.Fatal(err)
+	}
+	news = e.ok("told helper "+late, "wait", ToolArgs{})
+	if !strings.Contains(news, "late: use blue") {
+		e.ok("late: use blue", "wait", ToolArgs{})
+	}
+
+	// When it is done. The lead rests and is woken up.
+	os.Remove(filepath.Join(e.data, "told"))
+	if err := tell(ask, "echo more"); err != nil {
+		t.Fatal(err)
+	}
+	e.until("wake", func(State) bool {
+		raw, _ := os.ReadFile(filepath.Join(e.data, "told"))
+		return strings.Contains(string(raw), "The user has talked to one of your helpers")
+	})
+	news = e.ok("more to do: echo more", "wait", ToolArgs{})
+	if !strings.Contains(news, "did it: more") {
+		e.ok("did it: more", "wait", ToolArgs{})
+	}
+	if got := strings.Join(log(), "\n"); !strings.Contains(got, "you-reply green") || !strings.Contains(got, "you use blue") || !strings.Contains(got, "you-more echo more") {
+		t.Error(got)
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)

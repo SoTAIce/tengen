@@ -206,7 +206,9 @@ func (r *Registry) Program(id string) []string {
 	if id == "codex" && argv != nil && r.defs[id].Command == builtin[id].Command && r.hasOption(argv, "--no-daemon") {
 		// Its shared background server keeps a conversation open with the old
 		// settings, and drops the message it is reopened with.
-		argv = append(argv[:len(argv):len(argv)], "--no-daemon")
+		// It takes long texts that arrive quickly for a paste, and the Enter after
+		// them for a part of it.
+		argv = append(argv[:len(argv):len(argv)], "--no-daemon", "-c", "disable_paste_burst=true")
 	}
 	return argv
 }

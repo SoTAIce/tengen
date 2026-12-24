@@ -141,6 +141,7 @@ type TerminalView struct {
 	Halted   bool         `json:"halted,omitempty"`
 	Question string       `json:"question,omitempty"` // what a helper wants to know from its lead
 	Menu     *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
+	Next     string       `json:"next,omitempty"`     // what it thinks the user may say next
 }
 
 type State struct {
@@ -182,7 +183,7 @@ func (h *Hub) Snapshot() State {
 		t.Unread, t.Answer, t.Halted = h.unread[t.ID], h.answers[t.ID], h.halted[t.ID]
 		if s := h.sessions[t.ID]; s != nil {
 			info := s.Info()
-			t.Title, t.Running, t.Status, t.Menu = info.Title, !info.Exited, info.Status, info.Prompt
+			t.Title, t.Running, t.Status, t.Menu, t.Next = info.Title, !info.Exited, info.Status, info.Prompt, info.Next
 			if info.Exited {
 				t.ExitCode = &info.ExitCode
 				t.Status = exitStatus(info)
@@ -687,6 +688,9 @@ const setupWrapper = `printf '\033[2m[narwhal] running setup…\033[0m\n'
 unset NARWHAL_SETUP NARWHAL_SH
 exec "$@"`
 
+// suggestVar lets Claude Code suggest what the user may say next.
+const suggestVar = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
+
 func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup string, resume bool) error {
 	start := agent.Start{Agent: t.Agent, Prompt: t.Prompt, Session: t.SessionID, Resume: resume, Worktree: !w.Main, Model: t.Model, Subagents: t.Subagents && !resume, Planning: t.Planning, Planned: t.Planned}
 	if !resume {
@@ -706,6 +710,10 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	}
 	env := append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=narwhal",
 		"NARWHAL_HOME="+h.home, "NARWHAL_WORKSPACE_ID="+w.ID, "NARWHAL_TERMINAL_ID="+t.ID, "NARWHAL_REPO_PATH="+repo.Path)
+	suggests := t.Agent == "claude" && t.Parent == ""
+	if _, set := os.LookupEnv(suggestVar); suggests && !set {
+		env = append(env, suggestVar+"=true")
+	}
 	if exe, err := os.Executable(); err == nil {
 		// Lets agents call the narwhal CLI to start and watch other agents. The
 		// downloaded Node.js comes last, so it never replaces the user's own.
@@ -734,6 +742,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 			turns, err := h.Result(t.ID)
 			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != ""
 		},
+		Suggests: suggests,
 		OnChange: func() { h.sessionChanged(t.ID, t.Parent != "") }})
 	if err != nil {
 		return fmt.Errorf("start %s: %w", t.Agent, err)

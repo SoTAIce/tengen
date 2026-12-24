@@ -32,10 +32,12 @@ type Member struct {
 
 // Event is something that happened between a lead and one of its helpers.
 type Event struct {
-	At     time.Time `json:"at"`
-	Kind   string    `json:"kind"` // start, ask, reply, more, done, failed, merge
-	Helper string    `json:"helper"`
-	Text   string    `json:"text"`
+	At   time.Time `json:"at"`
+	Kind string    `json:"kind"` // between a lead and a helper: start, ask, reply, more, done, failed,
+	// merge; what the user did: you, you-reply, you-more to a helper, or without
+	// one allow, always, deny, answer to the agent itself
+	Helper string `json:"helper"`
+	Text   string `json:"text"`
 }
 
 // Message is one that waits until an agent has finished.

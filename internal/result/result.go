@@ -31,7 +31,8 @@ type Turn struct {
 
 // Step is one thing an agent did: "run", "edit", "read", "search", "web",
 // "tool", "team"
-// for the means Narwhal gives it, or "say" for a remark between two others.
+// for the means Narwhal gives it, "say" for a remark between two others, or
+// "you" for what the user said to it while it was working.
 type Step struct {
 	Kind string    `json:"kind"`
 	Text string    `json:"text"`
@@ -194,6 +195,21 @@ func (t *talk) step(kind, text string) {
 	}
 }
 
+// heard notes what the user said in the middle of the work.
+func (t *talk) heard(s string) {
+	if s = strings.TrimSpace(s); s != "" && len(t.turns) > 0 {
+		last := t.last()
+		last.Steps = append(last.Steps, Step{"you", s, t.now})
+	}
+}
+
+// Heard tells whether an agent has read what the user said to it.
+func Heard(turns []Turn, said string) bool {
+	return slices.ContainsFunc(turns, func(t Turn) bool {
+		return same(t.Ask, said) || slices.ContainsFunc(t.Steps, func(s Step) bool { return s.Kind == "you" && same(s.Text, said) })
+	})
+}
+
 // end is called when all is read. The answer itself is no step.
 func (t *talk) end() []Turn {
 	for i := range t.turns {
@@ -274,6 +290,10 @@ func claude(next lines) ([]Turn, error) {
 			ID, Model string
 			Content   json.RawMessage
 		}
+		Attachment struct {
+			Type, CommandMode string
+			Prompt            json.RawMessage
+		}
 	}) {
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
 			return
@@ -281,6 +301,12 @@ func claude(next lines) ([]Turn, error) {
 		t.now = l.Timestamp
 		s := text(l.Message.Content)
 		switch l.Type {
+		case "attachment": // written when it was read, with the time it was sent
+			if a := l.Attachment; a.Type == "queued_command" && a.CommandMode == "prompt" {
+				if s := text(a.Prompt); !added.MatchString(s) {
+					t.heard(s)
+				}
+			}
 		case "user": // tool results have no text
 			if !added.MatchString(s) {
 				t.ask(s, l.Timestamp)
@@ -393,6 +419,7 @@ type codexLine struct {
 func codex(next lines) ([]Turn, error) {
 	var t talk
 	model := ""
+	started, busy := false, false // a request, and whether what it is about is known
 	err := each(next, func(l codexLine) {
 		p := l.Payload
 		if l.Type != "event_msg" {
@@ -400,18 +427,28 @@ func codex(next lines) ([]Turn, error) {
 		}
 		t.now = l.Timestamp
 		switch p.Type {
+		case "task_started":
+			started, busy = true, false
 		case "user_message": // how older versions wrote it
 			t.ask(text(p.Message), l.Timestamp)
 		case "thread_settings_applied":
 			model = p.Settings.Model
+		case "turn_aborted":
+			started, busy = false, false
 		case "task_complete": // repeats the last message
+			started, busy = false, false
 			if last := t.last(); strings.TrimSpace(p.LastMessage) != last.Answer {
 				t.answer(p.LastMessage, false)
 			}
 		case "item_completed":
 			switch it := p.Item; it.Type {
 			case "UserMessage":
-				t.ask(text(it.Content), l.Timestamp)
+				if s := text(it.Content); busy {
+					t.heard(s)
+				} else {
+					t.ask(s, l.Timestamp)
+				}
+				busy = started
 			case "AgentMessage":
 				t.answer(text(it.Content), false)
 			case "CommandExecution":

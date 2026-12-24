@@ -12,6 +12,16 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选时逐项勾选，每一步都看画面确认；自己写的答案要先出现在画面上，才会提交。读不出来的提问仍在命令行里回答。
 
+卡片上的说明来自对菜单文字的解析（`web/app.js` 的 `readMenu`）。认不出格式时显示原文，认出时也不会丢掉任何一行。
+
+## 你对帮手说的话
+
+消息直接输入到帮手的命令行里。引擎记下它，等会话记录里出现这句话才算读到；帮手先答完、还没读到时，会多等它一轮，不会提前结束。负责人在下一次 `wait` 时得到同样的内容；它已经停下时，会用一条新的请求叫醒它，之前的答复保持不变。
+
+## 输入预测
+
+Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 从画面上读出来。
+
 ## 额度和账号是怎么来的
 
 数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Narwhal 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
@@ -39,7 +49,7 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 | `internal/store` | JSON 状态文件 |
 | `internal/server` | 后台服务、HTTP 与 WebSocket 接口 |
 | `internal/cli` | 命令行 |
-| `web` | 界面（原生 JS，无需构建），内含 [xterm.js](https://xtermjs.org)（MIT）和 [Codicons](https://github.com/microsoft/vscode-codicons) 图标（CC BY 4.0）。agent 的标志来自 Codicons，其余图标为自绘。深浅色默认跟随系统 |
+| `web` | 界面（原生 JS，无需构建；`dom.js` 负责只更新变化的部分），内含 [xterm.js](https://xtermjs.org)（MIT）和 [Codicons](https://github.com/microsoft/vscode-codicons) 图标（CC BY 4.0）。agent 的标志来自 Codicons，其余图标为自绘。深浅色默认跟随系统 |
 
 ## 编译和测试
 

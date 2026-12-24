@@ -95,6 +95,10 @@ func (h *Hub) finish(ctx context.Context, id string, seen int) (answer string, e
 			ended = time.Now()
 		}
 		turns, readErr := h.Result(id)
+		// Some read what the user says in between only when they are done.
+		if readErr == nil && x.Running && h.missed(id, turns) && time.Since(ended) <= answerGrace {
+			return false
+		}
 		if n := len(turns); readErr == nil && n > seen && turns[n-1].Answer != "" && x.Status.State != status.Error {
 			h.stopSessions([]string{id})
 			h.Result(id)

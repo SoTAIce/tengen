@@ -1,6 +1,7 @@
 import { Terminal } from './vendor/xterm.mjs';
 import { FitAddon } from './vendor/addon-fit.mjs';
 import markdown from './markdown.js';
+import { h, paint, keep, calm, fold, setFold, swapper, swap, Follow, Ghost } from './dom.js';
 
 // ---------- small helpers ----------
 
@@ -10,29 +11,6 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-// h builds DOM nodes. Text always goes through text nodes, never through HTML.
-function h(tag, props = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k in el && k !== 'list') el[k] = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  el.append(...kids.flat(Infinity).filter((k) => k != null && k !== false));
-  return el;
-}
-
-// paint replaces the children of el only when they differ. State arrives up to
-// ten times a second, and rebuilding equal buttons would lose focus and clicks.
-function paint(el, ...kids) {
-  const next = h('div', {}, kids);
-  if (next.innerHTML === el.innerHTML) return;
-  const stops = () => [...el.querySelectorAll('button, input, select')];
-  const at = el.contains(document.activeElement) ? stops().indexOf(document.activeElement) : -1;
-  el.replaceChildren(...next.childNodes);
-  if (at >= 0) stops()[at]?.focus({ preventScroll: true });
-}
 const svg = (body, cls = '') => { const el = h('span', { className: 'icon' + (cls && ' ' + cls), 'aria-hidden': 'true' }); el.innerHTML = `<svg viewBox="0 0 16 16">${body}</svg>`; return el; }; // only fixed drawings from below
 const DRAWINGS = {
   side: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
@@ -78,6 +56,7 @@ const DRAWINGS = {
   done: '<circle cx="8" cy="8" r="5.500"/><path d="m5.500 8.200 1.700 1.700 3.300-3.500"/>',
   kept: '<path d="m4 8.500 2.700 2.500L12 5.500"/>',
   idle: '<circle cx="8" cy="8" r="5.500"/>',
+  down1: '<path d="M8 3v9.500M4 9l4 3.500L12 9"/>',
   stopped: '<circle cx="8" cy="8" r="5.500"/><path d="M6.500 6v4m3-4v4"/>',
 };
 const icon = (name, cls) => svg(DRAWINGS[name], cls);
@@ -155,7 +134,7 @@ let retry = 500;
 // command line, its files, or how a team works together (flow).
 const view = {
   page: 'home', task: null, sel: null, solo: null, face: 'chat', // of conversations side by side
-  panel: innerWidth < 1000 ? '' : localStorage.panel ?? 'cli', crewPanel: innerWidth < 1000 ? '' : localStorage.crewPanel ?? 'flow', wide: false, inner: 'chat', // next to a single one
+  panel: innerWidth < 1000 ? '' : localStorage.panel ?? 'cli', part: 'chat', wide: false, inner: 'chat', // next to a single one
 };
 
 function connect() {
@@ -216,7 +195,7 @@ const agentName = (id) => (id === 'shell' ? t('终端', 'Shell') : id === 'gemin
 const look = (x) => (x.running || x.exitCode != null ? x.status.state : x.answer ? 'done' : 'stopped');
 const rank = { blocked: 5, error: 4, working: 3, done: 2, idle: 1, stopped: 0 };
 const overall = (list) => list.map(look).sort((a, b) => rank[b] - rank[a])[0] || 'stopped';
-const mark = (s, label) => { const el = icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
+const mark = (s, label, agent = '') => { const el = s === 'working' ? h('span', { className: 'tusk ' + agent, 'aria-hidden': 'true' }, [0, 1, 2, 3].map((i) => h('i', { style: `--i:${i}` }))) : icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
 // Times come with different offsets, so they are compared as numbers only.
 const ms = (iso) => (iso ? new Date(iso).getTime() : 0);
 const clock = (iso) => new Date(iso).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -238,8 +217,10 @@ function span(ms) {
   const m = Math.floor(s / 60);
   return m < 60 ? t(`${m} 分 ${s % 60} 秒`, `${m}m ${s % 60}s`) : t(`${Math.floor(m / 60)} 小时 ${m % 60} 分`, `${Math.floor(m / 60)}h ${m % 60}m`);
 }
+// All of them move together, however often they are drawn again.
+addEventListener('animationstart', (e) => { if (e.animationName === 'tusk') for (const a of e.target.getAnimations()) a.startTime = 0; }, true);
 const timer = (iso) => h('time', { 'data-since': iso }, span(Date.now() - new Date(iso)));
-setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = span(Date.now() - new Date(el.dataset.since)); }, 1000);
+setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = span(Date.now() - new Date(el.dataset.since)); for (const el of document.querySelectorAll('[data-from]')) el.style.setProperty('--now', (Date.now() - el.dataset.from) / 1000 + 1); }, 1000);
 function when(iso) {
   const d = new Date(iso), days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
   return days < 1 ? clock(iso) : days === 1 ? t('昨天', 'Yesterday') : d.toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' });
@@ -261,24 +242,28 @@ function announce(before) {
     n.onclick = () => { window.focus(); openTask(taskIdOf(w)); };
   }
 }
-const isVisible = (id) => document.hasFocus() && view.page === 'task' && members().some((m) => m.x && shown(m) && (m.x.id === id || view.crewPanel === 'flow' && crewOf(m.x).some((c) => c.y.id === id)));
+const isVisible = (id) => document.hasFocus() && view.page === 'task' && members().some((m) => m.x && shown(m) && (m.x.id === id || talks.get(m.key)?.flow.shows === id));
 
 function go(page, task) {
-  Object.assign(view, { page, task: task || null, sel: null, solo: null });
+  Object.assign(view, { page, task: task || null, sel: null, solo: null, part: 'chat', inner: 'chat' });
   if (page === 'new') setTimeout(() => start.box.focus());
   shell.classList.remove('nav');
   render();
 }
 const openTask = (id) => go('task', id);
-const panelKey = () => (crewed(task_()) ? 'crewPanel' : 'panel');
 function setPanel(id) {
-  const key = panelKey();
-  view[key] = id;
+  if (crewed(task_())) { view.part = id || 'chat'; return render(); }
+  view.panel = id;
   view.wide = !!id && view.wide;
-  if (innerWidth >= 1000) localStorage[key] = id;
+  if (innerWidth >= 1000) localStorage.panel = id;
   render();
 }
-function openHelper(id, inner = 'chat') { Object.assign(view, { sel: id, inner }); setPanel('flow'); }
+// openHelper shows the conversation of a helper beside that of its lead.
+function openHelper(id, inner = 'chat') {
+  Object.assign(view, { sel: id, inner });
+  if (localStorage.crew === 'off') delete localStorage.crew;
+  render();
+}
 
 // ---------- terminals ----------
 
@@ -459,7 +444,7 @@ async function fileBody(ws, path) {
 }
 
 const fileList = (ws, files, onpick) => h('ul', { className: 'fl' }, files.map((f) => h('li', {},
-  h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
+  h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '', h('span', { className: 'dim' }, FILE_STATES()[f.status])),
   f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))))));
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
 
@@ -563,15 +548,16 @@ const pill = (label, onclick, title) => h('button', { type: 'button', className:
 class Box {
   constructor(submit, rows) {
     this.submit = submit;
-    this.text = h('textarea', { rows, oninput: () => { this.grow(); this.changed?.(); },
+    this.text = h('textarea', { rows, oninput: () => { this.touched = Date.now(); this.grow(); this.changed?.(); },
       // While an input method is composing, Enter picks a word.
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); this.el.requestSubmit(); } } });
+    this.ghost = new Ghost(this.text, () => this.words?.() || []);
     this.left = h('div', { className: 'tools g1' });
     this.right = h('div', { className: 'tools' });
-    this.el = h('form', { className: 'box', onclick: (e) => { if (e.target === this.el) this.focus(); }, onsubmit: (e) => { e.preventDefault(); if (this.value) this.submit(); } }, this.text, h('div', { className: 'toolrow' }, this.left, this.right));
+    this.el = h('form', { className: 'box', onclick: (e) => { if (e.target === this.el) this.focus(); }, onsubmit: (e) => { e.preventDefault(); if (this.value) this.submit(); } }, h('div', { className: 'field1' }, this.text, this.ghost.el), h('div', { className: 'toolrow' }, this.left, this.right));
   }
   get value() { return this.text.value.trim(); }
-  set value(v) { this.text.value = v; this.grow(); }
+  set value(v) { this.text.value = v; this.grow(); this.ghost.look(); }
   grow() { this.text.style.height = 'auto'; if (this.text.value) this.text.style.height = Math.min(this.text.scrollHeight, 260) + 'px'; }
   focus() { this.text.focus({ preventScroll: true }); }
   tools(left, right) { paint(this.left, left); paint(this.right, right); }
@@ -581,28 +567,223 @@ class Box {
 
 const talks = new Map(); // by member key
 
-// Talk is one conversation on the page. Those of agents that another agent
-// called can be read but not written to.
+const plain = (s) => String(s || '').split(/\s+/).filter(Boolean).join(' ');
+// The record of a team keeps only the beginning of long texts.
+const sameText = (full, kept) => { const a = plain(full), b = plain(kept); return a === b || b.endsWith('…') && a.startsWith(b.slice(0, -1)); };
+// Narwhal wakes a lead that rests while there is news. Nobody said that.
+const isWake = (ask) => /^\[Narwhal\] /.test(ask || '');
+const gap = (name) => (/^\w/.test(name) ? ' ' : '') + name + (/\w$/.test(name) ? ' ' : ''); // between Chinese and Latin letters
+const roleName = (y) => (y.parent ? y.name || agentName(y.agent) : y.team?.length || helpersOf(y).length ? t('负责人', 'Lead') : agentName(y.agent));
+const chip = (y) => h('button', { type: 'button', className: 'mchip', 'data-id': y.id, onclick: () => openHelper(y.id) }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)));
+const offset = (at, from) => { const s = Math.floor((ms(at) - ms(from)) / 1000); return at && from && s >= 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : ''; };
+
+// atWork tells in a few words what an agent does now.
+function atWork(x) {
+  const s = look(x), step = talks.get(x.parent ? x.id : x.workspaceId)?.turns?.at(-1)?.steps?.at(-1);
+  if (s === 'blocked') { const about = x.menu && readMenu(x.menu, x.status.msg)?.about; return { s, text: stateText(x) + (about ? (lang === 'zh' ? '：' : ': ') + about : ''), about }; }
+  if (x.question) return { s: 'asking', text: t('等负责人回答', 'Waits for the lead'), about: x.question };
+  if (s !== 'working') return { s, text: s === 'error' ? x.status.msg || stateText(x) : s === 'done' ? x.answer || stateText(x) : stateText(x) };
+  const out = helpersOf(x).filter((y) => ['working', 'blocked'].includes(look(y))).length;
+  if (out && step?.kind === 'team' && /\bwait\b/.test(step.text)) return { s: 'waiting', text: t(`等 ${out} 个帮手`, `Waits for ${out} helper(s)`) };
+  if (step?.kind === 'say') return { s, text: step.text };
+  if (step && STEPS()[step.kind]) return { s, text: STEPS()[step.kind] + ' ' + step.text, code: true };
+  return { s, text: x.status.msg || t('工作中', 'Working') };
+}
+
+// story puts in order what happened during one request. A remark and the steps
+// after it are one part; what goes on between the agents stands between them.
+function story(steps, events) {
+  const all = [...steps, ...events].map((p, n) => ({ ...p, n })).sort((a, b) => (a.at && b.at ? ms(a.at) - ms(b.at) : 0) || a.n - b.n);
+  const rows = [];
+  let parts = 0;
+  for (const { n, ...p } of all) {
+    const last = rows.at(-1);
+    if (p.kind === 'say') rows.push({ id: 's' + parts++, say: p.text, at: p.at, steps: [] });
+    else if (p.kind === 'you' && !p.event) rows.push({ id: 'y' + parts++, kind: 'heard', text: p.text, at: p.at });
+    else if (!p.event) { if (last?.steps) last.steps.push(p); else rows.push({ id: 's' + parts++, say: '', at: p.at, steps: [p] }); }
+    else if (p.kind === 'start' && last?.kind === 'start') { last.who.push(p.helper); last.text = ''; }
+    else {
+      const asked = !p.mine && ['reply', 'you-reply'].includes(p.kind) && rows.findLast((r) => r.kind === 'ask' && r.who[0] === p.helper && !r.reply);
+      if (asked) Object.assign(asked, { reply: p.text, byUser: p.kind === 'you-reply' });
+      else rows.push({ id: 'e' + p.at + p.kind + p.helper, kind: p.kind, who: [p.helper], text: p.text, at: p.at, mine: p.mine });
+    }
+  }
+  return rows;
+}
+const counted = (steps) => { const n = {}; for (const p of steps) n[p.kind] = (n[p.kind] || 0) + 1; return Object.entries(n).map(([k, c]) => COUNTS(c)[k]).filter(Boolean).join(t('，', ', ')); };
+
+// Part shows a remark with its steps. While it is going on, the latest steps
+// stand below it; later it is one line that can be opened.
+class Part {
+  constructor(round, id) {
+    this.round = round;
+    this.id = id;
+    this.gut = h('span', { className: 'gut' });
+    this.title = h('span', { className: 'sgt' });
+    this.meta = h('span', { className: 'meta' });
+    this.more = h('span', { className: 'more2' });
+    this.list = h('div', { className: 'stl' });
+    this.head = h('button', { type: 'button', className: 'sgh', onclick: () => { const { open, follow } = round.talk; open.set(this.id, !open.get(this.id)); if (!round.live) follow.off(); this.unfold(); } }, this.title, this.meta, icon('chev', 'turnc'));
+    this.steps = fold(false, h('div', { className: 'stw' }, this.more, this.list));
+    this.el = h('div', { className: 'sg' }, this.gut, h('div', { className: 'sgb' }, this.head, this.steps));
+    this.row = h('div', { className: 'row' }, h('div', {}, this.el));
+    this.row.unit = this;
+  }
+  unfold() {
+    const on = !!this.round.talk.open.get(this.id);
+    this.el.classList.toggle('open', on);
+    this.head.setAttribute('aria-expanded', String(on));
+    setFold(this.steps, this.count && (on || this.age === 'live'));
+  }
+  draw(p, age, from, agent) {
+    const n = p.steps.length, last = p.steps.at(-1);
+    Object.assign(this, { age, count: n });
+    this.el.className = `sg ${age}${p.say ? '' : ' mute1'}${n > 3 ? ' many' : ''}`;
+    paint(this.gut, age === 'live' ? mark('working', '', agent) : offset(p.at, from));
+    paint(this.title, p.say || [h('span', { className: 'sum' }, counted(p.steps)), h('code', { className: 'el' }, last?.text)]);
+    this.title.classList.toggle('cnts', !p.say);
+    this.head.title = p.say ? '' : counted(p.steps);
+    this.head.disabled = !n && age !== 'past';
+    this.meta.textContent = n && age !== 'live' ? t(`${n} 步`, `${n} step${n > 1 ? 's' : ''}`) : '';
+    this.more.textContent = n > 3 ? t(`前 ${n - 3} 步`, `${n - 3} earlier`) : '';
+    keep(this.list, p.steps.map((q, i) => [i, q.kind + q.text + (i === n - 1 && age === 'live'), () => h('div', { className: 'st1' + (i === n - 1 && age === 'live' ? ' cur' : '') }, h('span', { className: 'dim' }, STEPS()[q.kind]), h('code', { title: q.text }, q.text), i === n - 1 && age === 'live' && q.at ? h('time', { className: 'lag', 'data-lag': q.at }) : '')]));
+    this.unfold();
+    return this.row;
+  }
+}
+setInterval(() => { for (const el of document.querySelectorAll('[data-lag]')) { const d = Date.now() - ms(el.dataset.lag); el.textContent = d >= 5000 ? span(d) : ''; } }, 1000);
+
+// Round shows one request: what was asked, what was done for it, the answer.
+class Round {
+  constructor(talk) {
+    this.talk = talk;
+    this.ask = h('div', { className: 'askd' });
+    this.label = h('span');
+    this.head = h('button', { type: 'button', className: 'thead', onclick: () => { const on = this.body.classList.contains('folded'); talk.open.set(this.id, on); if (on) talk.follow.off(); this.unfold(); } }, this.label, icon('chev', 'turnc'));
+    this.sums = h('p', { className: 'kinds dim' });
+    this.earlyText = h('span');
+    this.early = fold(false, h('button', { type: 'button', className: 'early1', onclick: () => { talk.open.set(this.id + '/early', !talk.open.get(this.id + '/early')); this.unfold(); } }, h('span', { className: 'gut' }, icon('chev', 'turnc')), this.earlyText));
+    this.rows = h('div', { className: 'rows' });
+    this.body = h('div', { className: 'told' }, this.sums, this.early, this.rows);
+    this.sig = h('span', { className: 'gut' });
+    this.what = swapper();
+    this.extra = h('span', { className: 'extra dim' });
+    this.now = h('div', { className: 'now', role: 'status' }, this.sig, this.what, this.extra);
+    this.tail = fold(false, this.now);
+    this.out = h('div', { className: 'out' });
+    this.el = h('section', { className: 'tn' }, this.ask, this.head, this.body, this.tail, this.out);
+    this.el.round = this;
+  }
+  unfold() {
+    const { open } = this.talk, on = this.live || !!open.get(this.id), all = !!open.get(this.id + '/early');
+    this.body.classList.toggle('folded', !on);
+    this.body.classList.toggle('showall', all);
+    this.head.setAttribute('aria-expanded', String(on));
+    this.head.disabled = this.live;
+  }
+  // o: whether it is going on, the state of the agent, who asked, and what
+  // happened between the agents meanwhile.
+  draw(y, i, o) {
+    const { talk } = this, { x } = talk;
+    this.id = y.terminal + i;
+    if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
+    const first = this.live === undefined;
+    this.live = o.live;
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '');
+    const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
+    const rows = story(steps, o.events);
+    if (o.pending) rows.push({ id: 'pending', kind: 'you', mine: true, text: o.pending, at: '' });
+    const now = o.live ? atWork(x) : null;
+    const going = o.live && now.s === 'working' && rows.at(-1)?.steps ? rows.length - 1 : -1;
+    const settled = rows.findLastIndex((r, n) => r.steps && n !== going);
+    const added = keep(this.rows, rows.map((r, n) => {
+      const age = n === going ? 'live' : o.live && n === settled ? 'recent' : 'past';
+      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed'].includes(r.kind) && !r.mine ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live))))];
+    }));
+    if (!first) talk.follow.news(added);
+    const hide = o.live ? Math.max(0, rows.length - 8) : 0, early = hide > 1 ? hide : 0;
+    [...this.rows.children].forEach((el, n) => el.classList.toggle('gone1', n < early));
+    this.earlyText.textContent = t(`前面 ${early} 段 · ${rows.slice(0, early).reduce((a, r) => a + (r.steps?.length || 0), 0)} 步`, `${early} earlier · ${rows.slice(0, early).reduce((a, r) => a + (r.steps?.length || 0), 0)} steps`);
+    setFold(this.early, early);
+    this.sums.textContent = o.live ? '' : counted(did);
+    const helpers = new Set(o.events.filter((e) => e.kind === 'start').map((e) => e.helper)).size;
+    this.head.hidden = !o.live && !rows.length;
+    paint(this.label, o.fresh ? t('已发送', 'Sent') : o.live ? [t('已用 ', 'Working for '), timer(y.start)] : [ms(y.end) > ms(y.start) ? t('用时 ', 'Took ') + span(ms(y.end) - ms(y.start)) : '', did.length ? t(`${did.length} 步`, `${did.length} step${did.length > 1 ? 's' : ''}`) : '', helpers ? t(`${helpers} 个帮手`, `${helpers} helper${helpers > 1 ? 's' : ''}`) : ''].filter(Boolean).join(' · ') || t('过程', 'What it did'));
+    this.unfold();
+    const kids = o.live && x.status.children;
+    setFold(this.tail, o.live && (going < 0 || kids));
+    if (o.live) {
+      this.now.classList.toggle('need', now.s === 'blocked');
+      paint(this.sig, now.s === 'working' ? mark('working', '', x.agent) : mark(now.s === 'blocked' ? 'blocked' : 'idle'));
+      swap(this.what, now.s === 'working' ? (o.fresh || going < 0 ? x.status.msg || t('工作中', 'Working') : t('同时在工作', 'Also at work')) : now.s === 'blocked' ? stateText(x) : now.text);
+      this.extra.textContent = kids ? t(`${kids} 个子代理`, `${kids} subagent${kids > 1 ? 's' : ''}`) : '';
+    }
+    const by = () => h('div', { className: 'by' }, h('span', {}, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')), y.end ? h('span', {}, when(y.end)) : '', button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(y.answer), t('已复制', 'Copied'))));
+    keep(this.out, o.live ? [] : y.answer ? [['an', y.answer + lang, () => { const md = markdown(y.answer, h); [...md.children].forEach((c, k) => c.style.setProperty('--k', Math.min(k, 6))); return h('div', { className: 'an' }, md, by()); }]]
+      : [['no', String(o.halted) + o.end + lang, () => h('p', { className: 'dim' }, o.end && o.halted ? t('你停止了这次回答。', 'You stopped this answer.') : o.end ? '' : t('没有回答。', 'No answer.'))]]);
+    return this.el;
+  }
+}
+const bubble = (text, byLead, note) => { const el = h('div', { className: 'you' + (byLead ? ' lead1' : '') }, byLead ? h('span', { className: 'fr' }, agentIcon(byLead.agent), byLead.parent ? roleName(byLead) : t('负责人', 'Lead')) : '', text); return note == null ? el : h('div', { className: 'youw' }, el, note ? h('span', { className: 'dim yst' }, note) : ''); };
+
+// eventRow is a line about what went on between two agents, or between the user
+// and an agent in the middle of its work.
+function eventRow(r, y, x, live) {
+  const who = (r.who || []).map((id) => state.terminals.find((z) => z.id === id)).filter(Boolean), gut = h('span', { className: 'gut' }, offset(r.at, y.start)), colon = lang === 'zh' ? '：' : ': ';
+  const line = (cls, ...kids) => h('div', { className: 'evr ' + cls }, gut, h('span', { className: 'evb' }, kids));
+  const text = (cls = '') => (r.text ? h('span', { className: 'el evt ' + cls, title: r.text }, r.text) : '');
+  if (r.kind === 'heard') return bubble(r.text, '', x.parent ? t('已送达', 'Delivered') : '');
+  if (['allow', 'always', 'deny', 'answer'].includes(r.kind)) return line('rc1', icon(r.kind === 'deny' ? 'x' : 'kept'), h('span', { className: 'dim' }, { allow: t('你允许了', 'You allowed'), always: t('你以后都允许', 'You always allow'), deny: t('你拒绝了', 'You denied'), answer: t('你回答了', 'You answered') }[r.kind]), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
+  if (r.mine) {
+    const lead = state.terminals.find((z) => z.id === x.parent) || { agent: 'claude' };
+    if (r.kind === 'you') return bubble(r.text, '', !live ? t('它没有读到这句', 'It did not read this') : x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'It reads this when its current work is done') : t('它做完这一步就会看到', 'It reads this after its current step'));
+    if (r.kind === 'you-reply') return bubble(r.text);
+    if (r.kind === 'reply' || r.kind === 'more') return bubble(r.text, lead);
+    if (r.kind === 'ask') return line(live && x.question ? 'wait1' : '', h('span', {}, t('问负责人', 'Asks the lead') + colon), h('b', { className: 'el', title: r.text }, r.text));
+    return line('', h('span', {}, t('负责人取回了文件', 'The lead took the files')), text('dim'));
+  }
+  const took = () => { const z = who[0] && talks.get(who[0].id)?.turns?.findLast((q) => ms(q.start) <= ms(r.at)); return z && ms(z.end) > ms(z.start) ? h('span', { className: 'took' }, span(ms(z.end) - ms(z.start))) : ''; };
+  const chips = who.length ? who.map(chip) : h('b', {}, t('帮手', 'Helper'));
+  switch (r.kind) {
+    case 'start': return line('', t('启动', 'Started'), chips, text('dim'));
+    case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
+    case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
+    case 'failed': return line('bad1', chips, t('没有完成', 'did not finish'), text());
+    case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
+    case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
+    case 'you-more': return line('', t('你让', 'You gave'), chips, t('接着做', 'more to do') + colon, text());
+    default: return line('', r.kind === 'more' ? t('追加给', 'Told') : t('回复', 'Answered'), chips, colon, text());
+  }
+}
+
+// Talk is one conversation on the page: with the agent the user started, or
+// with one of the helpers.
 class Talk {
   constructor(m) {
     this.ws = m.ws;
     this.child = m.child;
     this.head = h('header', { className: 'ph' });
     this.thread = h('div', { className: 'th' });
-    this.scroll = h('div', { className: 'bd' }, this.thread);
+    this.scroll = h('div', { className: 'bd talkbd', tabIndex: 0, role: 'region' }, this.thread);
+    const wrap = h('div', { className: 'sc' }, this.scroll);
+    this.follow = new Follow(this.scroll, this.thread, (n) => [icon('down1'), h('span', {}, n ? t(`${n} 条新内容`, `${n} new`) : t('回到最新', 'To the latest'))]);
     this.slot = h('div', { className: 'slot' });
+    this.calls = h('div', { className: 'calls' });
     this.queue = h('div', { className: 'queue' });
+    this.asks = h('div', { className: 'asks' });
     this.box = new Box(() => this.send(), 1);
+    this.box.words = () => this.words();
     this.context = h('div', { className: 'ctx' });
-    this.foot = h('div', { className: 'cp' }, this.queue, this.box.el, this.context);
-    this.chat = h('div', { className: 'face chat' }, this.scroll, this.foot);
+    this.write = fold(true, this.box.el, this.context);
+    this.foot = h('div', { className: 'cp' + (this.child ? ' slim' : '') }, this.calls, this.queue, this.asks, this.write);
+    this.chat = h('div', { className: 'face chat' }, wrap, this.foot);
     this.strip = h('div', { className: 'fb', role: 'tablist' });
     this.host = h('div', { className: 'host' });
     this.preview = new Preview(this.ws);
     this.diff = new Diff(this.ws);
     this.flow = new Flow();
-    this.panel = h('div', { className: 'panel' }, this.strip, this.flow.el, this.host, this.preview.el, this.diff.el);
-    this.el = h('section', { className: 'talk' }, this.head, h('div', { className: 'split' }, this.chat, this.panel));
+    this.panel = h('div', { className: 'panel' }, this.strip, this.host, this.preview.el, this.diff.el);
+    this.el = h('section', { className: 'talk', 'data-id': m.key }, this.head, h('div', { className: 'split' }, this.chat, this.panel));
     this.turns = null; // null until the first load
     this.files = [];
     this.open = new Map(); // which parts the user has folded or unfolded
@@ -619,14 +800,21 @@ class Talk {
     ]);
     this.loading = false;
     this.turns = turns;
-    if (this.sent && turns?.length > this.sent.after) this.sent = null;
+    if (this.sent && turns && (turns.length > this.sent.after || turns.at(-1)?.steps?.some((p) => p.kind === 'you' && sameText(p.text, this.sent.text)))) this.sent = null;
     if (diff) {
-      const files = diff.files.map((f) => ({ path: f.path, status: f.status }));
+      const files = diff.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, binary: f.binary }));
       files.stamp = JSON.stringify(diff.files.map((f) => [f.path, f.status, f.added, f.removed])) + (diff.files.some((f) => f.binary) ? Date.now() : '');
       this.files = files;
       this.diff.set(diff);
     }
     render();
+  }
+
+  // words are what the user may want to write again: earlier messages, the names
+  // of the helpers, and files.
+  words() {
+    const lead = this.child ? topOf(this.x) : this.x, files = [...this.files, ...(talks.get(lead?.workspaceId)?.files || [])].map((f) => f.path);
+    return [...new Set([...(this.turns || []).filter((y) => !isWake(y.ask)).map((y) => plain(y.ask)).filter((s) => s.length < 200).reverse(), ...(lead ? crewOf(lead).map(({ y }) => y.name || '') : []), ...files, ...files.map((f) => f.split('/').pop())])].filter(Boolean);
   }
 
   get choice() {
@@ -639,7 +827,7 @@ class Talk {
     const all = this.toAll && this.others().length ? [this, ...this.others()] : [this];
     const text = this.box.value;
     const ok = await act(null, () => Promise.all(all.map((talk) => talk.say(text))));
-    if (ok) { this.box.value = ''; this.stick = true; render(); }
+    if (ok) { this.box.value = ''; this.follow.back(); render(); }
   }
   // changes tells whether c differs from how the agent works now.
   changes(c) { const x = this.x; return c.agent !== x.agent || c.model !== (x.model || '') || !!c.plan !== !!x.planning; }
@@ -650,11 +838,17 @@ class Talk {
     return this.say(t('同意这个计划，开始做。', 'I approve this plan. Go ahead.') + (note ? '\n\n' + note : '')).then(() => { this.box.value = ''; render(); });
   }
   async say(text) {
-    const c = this.choice, x = this.x, queued = look(x) === 'working' && this.changes(c);
-    await api('POST', `/workspaces/${this.ws}/chat`, { text, ...c });
-    this.picked = null;
-    if (!queued) this.sent = { text, after: this.turns?.length || 0 };
-    this.stick = true;
+    const x = this.x, busy = look(x) === 'working', after = this.turns?.length || 0;
+    if (this.child) {
+      await api('POST', `/terminals/${this.child}/say`, { text });
+      if (!busy) this.sent = { text, after }; // otherwise the record of the team shows it
+    } else {
+      const c = this.choice, queued = busy && this.changes(c);
+      await api('POST', `/workspaces/${this.ws}/chat`, { text, ...c });
+      this.picked = null;
+      if (!queued) this.sent = { text, after, mid: busy };
+    }
+    this.follow.back();
     setTimeout(() => this.load(), 400);
   }
   others() { return members().filter((m) => m.ws !== this.ws).map((m) => talks.get(m.key)).filter(Boolean); }
@@ -671,108 +865,149 @@ class Talk {
     if (s !== 'working') { setTimeout(() => this.load(), 1300); setTimeout(render, 4200); }
   }
 
+  // bits are for the bar above: what is to be decided about the whole work.
+  bits(m, many) {
+    const w = wsOf(this.ws), x = m.x, s = x ? look(x) : 'stopped', applied = w.accepted && !this.files.length;
+    const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
+    return [
+      s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
+      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)) }, t('采用', 'Apply')) : '',
+      !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
+  }
+  // since is when the present or the latest work began.
+  get begun() { const x = this.x, last = this.turns?.at(-1)?.start; return ms(began(x)) > ms(last) ? began(x) : last; }
+
   // update draws the conversation. alone returns its state for the title bar of
-  // the page instead of showing a bar of its own. face shows one side only.
-  update(m, { alone, face }) {
+  // the page instead of showing a bar of its own. face shows one side only. crew
+  // is set for the members of a team.
+  update(m, { alone, face, crew }) {
     const w = wsOf(this.ws), x = this.x = m.x;
     const s = x ? look(x) : 'stopped', planning = x?.status.kind === 'plan', many = !!face;
     this.track(x);
     if (x?.unread && document.hasFocus()) markSeen(x.id);
     const readable = x && READABLE.includes(x.agent);
     // Side by side there is room for one view each; a single one has a panel.
-    const wanted = view[panelKey()];
-    const chat = readable && (many ? face === 'chat' : !(wanted && view.wide));
-    const panel = many ? (face === 'chat' ? (readable ? '' : 'cli') : face) : wanted === 'flow' && !crewed(task_()) ? 'cli' : wanted || (readable ? '' : 'cli');
+    const chat = readable && (many ? face === 'chat' : !(view.panel && view.wide));
+    const panel = many ? (face === 'chat' ? (readable ? '' : 'cli') : face) : view.panel || (readable ? '' : 'cli');
     this.chat.hidden = !chat;
     this.panel.hidden = !panel;
-    this.flow.el.hidden = panel !== 'flow';
     this.host.hidden = panel !== 'cli';
     this.preview.el.hidden = panel !== 'prev';
     this.diff.el.hidden = panel !== 'diff';
-
-    const applied = w.accepted && !this.files.length;
-    const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
-    const doing = x ? h('span', { className: 'dim el g1' }, m.child || w.parent || alone ? agentName(x.agent) + ' ' : '', modelLabel(x.agent, x.model) || '', s === 'working' ? [' ', timer(ms(began(x)) > ms(this.turns?.at(-1)?.start) ? began(x) : this.turns.at(-1).start)] : '') : h('span', { className: 'g1' });
-    const bits = [
-      s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
-      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)) }, t('采用', 'Apply')) : '',
-      !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
+    const doing = x ? h('span', { className: 'dim el g1' }, m.child || w.parent || alone ? agentName(x.agent) + ' ' : '', modelLabel(x.agent, x.model) || '', s === 'working' ? [' ', timer(this.begun)] : '') : h('span', { className: 'g1' });
+    const bits = this.bits(m, many && !crew);
     this.head.hidden = !!alone;
-    if (!alone) paint(this.head, x ? mark(s, stateText(x)) : '', x ? agentIcon(x.agent) : '', h('b', { className: 'el' }, m.label), doing, bits);
-    if (panel) this.drawPanel(w, x, panel, many, readable);
-    if (chat) this.drawChat(w, x, s, planning, panel === 'cli');
+    this.head.className = 'ph' + (crew ? ' mh' : '');
+    if (crew) this.crewHead(x, face);
+    else if (!alone) paint(this.head, x ? mark(s, stateText(x), x.agent) : '', x ? agentIcon(x.agent) : '', h('b', { className: 'el' }, m.label), doing, bits);
+    if (panel) this.drawPanel(w, x, panel, many, readable, crew);
+    if (chat) this.drawChat(w, x, s, planning, panel === 'cli', crew);
     return [doing, ...bits];
   }
 
-  drawPanel(w, x, panel, many, readable) {
+  crewHead(x, face) {
+    const now = atWork(x), turn = this.turns?.at(-1), key = this.child ? 'inner' : 'part';
+    const tab = (id, ...label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(face === id), onclick: () => { view[key] = id; render(); } }, label);
+    const word = { working: t('工作中', 'Working'), waiting: t('在等帮手', 'Waits for helpers'), asking: t('等负责人回答', 'Waits for the lead') }[now.s] || stateText(x);
+    paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1' }, agentName(x.agent) + (x.model ? ' · ' + modelLabel(x.agent, x.model) : '')),
+      h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }),
+      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('预览', 'Preview')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
+  }
+
+  drawPanel(w, x, panel, many, readable, crew) {
     // An agent that handed over has ended; what it said is in the conversation.
     const list = this.child ? [x] : termsOf(w.id).filter((y) => y === x || y.agent === 'shell');
     const at = list.find((y) => y.id === this.tab) || x || list[0];
     this.cliShown = panel === 'cli' && at?.id;
-    const crew = !many && crewed(task_());
-    const pick = (id, term) => { if (term) this.tab = term; if (many) { view.face = id; render(); } else setPanel(id); if (term) panes.get(term)?.focus(); };
-    this.strip.hidden = !!this.child;
+    const pick = (id, term) => { if (term) this.tab = term; if (crew) { view.part = id; render(); } else if (many) { view.face = id; render(); } else setPanel(id); if (term) panes.get(term)?.focus(); };
+    this.strip.hidden = !!this.child || crew && panel !== 'cli';
     const tab = (on, onclick, label, close) => h('span', { className: 'tab' + (on ? ' on' : '') }, h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(on), onclick }, label), close || '');
-    paint(this.strip, crew ? tab(panel === 'flow', () => { view.sel = null; pick('flow'); }, [icon('flow'), t('流程', 'Flow')]) : '', list.map((y) => tab(panel === 'cli' && y === at, () => pick('cli', y.id), [agentIcon(y.agent), agentName(y.agent)],
+    paint(this.strip, list.map((y) => tab(panel === 'cli' && y === at, () => pick('cli', y.id), [agentIcon(y.agent), agentName(y.agent)],
       y.agent === 'shell' ? button('x', t('关闭终端', 'Close terminal'), (e) => act(e.currentTarget, () => api('DELETE', `/terminals/${y.id}`)), { 'data-id': y.id }) : '')),
     many ? '' : [tab(panel === 'prev', () => pick('prev'), t('预览', 'Preview')), tab(panel === 'diff', () => pick('diff'), [t('改动', 'Changes'), this.files.length ? h('span', { className: 'dim' }, this.files.length) : ''])],
     this.child ? '' : button('plus', t('再开一个命令行', 'Open another command line'), (e) => act(e.currentTarget, async () => pick('cli', (await api('POST', `/workspaces/${w.id}/terminals`, { agent: 'shell' })).id))),
     h('span', { className: 'g1' }),
     many || !readable ? '' : [button(view.wide ? 'small' : 'big', view.wide ? t('同时显示对话', 'Show the conversation too') : t('只看这一边', 'Only this side'), () => { view.wide = !view.wide; render(); }), button('x', t('收起', 'Close the panel'), () => setPanel(''))]);
     if (this.cliShown) places.set(at.id, this.host);
-    if (panel === 'flow') this.flow.update(x, this);
     if (panel === 'prev') this.preview.show(this.files);
     if (panel === 'diff') this.diff.sync();
   }
 
-  drawChat(w, x, s, planning, beside) {
-    const helpers = crewOf(x).map((c) => c.y);
-    const asking = helpers.find((y) => look(y) === 'blocked');
-    const last = this.turns?.at(-1);
+  drawChat(w, x, s, planning, beside, crew) {
+    const last = this.turns?.at(-1), scratch = repoOf(w)?.scratch;
+    if (this.sent?.mid && s !== 'working' && Date.now() - this.since > 12000) this.sent = null;
     const answered = !!last?.answer && !this.sent;
     // Without an answer the terminal shows why: a sign-in, a question or an error.
     const lost = !this.sent && !x.halted && this.turns != null && !answered && ['done', 'idle', 'error', 'stopped'].includes(s) && Date.now() - this.since > 4000;
-    const menu = (s === 'blocked' && !planning ? x : asking)?.menu; // it can be answered with buttons
-    let term = (s === 'blocked' && !planning || asking || lost) && !menu;
+    const menu = s === 'blocked' && !planning && x.menu; // it can be answered with buttons
+    let term = (s === 'blocked' && !planning || lost) && !menu;
     // A menu can be read a moment after the agent has stopped. Until then the
     // command line would only flash up.
     if (!term) this.bare = 0;
     else if (!this.bare) { this.bare = Date.now(); setTimeout(render, 800); }
     if (term && Date.now() - this.bare < 750) term = false;
     // The terminal next to the conversation is not shown a second time.
-    const there = beside && this.cliShown === (asking || x).id;
-    if (term && !there) places.set((asking || x).id, this.slot);
+    const there = beside && this.cliShown === x.id;
+    if (term && !there) places.set(x.id, this.slot);
     this.slot.hidden = !term || there;
-    const key = JSON.stringify([this.turns, this.sent, s, x.status, x.halted, x.planning, x.plan, x.planState, asking?.id, menu?.id, lost, there, this.events(x), [...this.open], this.files.stamp, w.accepted, lang]);
-    if (key !== this.key) {
-      this.key = key;
-      const near = this.scroll.scrollHeight - this.scroll.scrollTop - this.scroll.clientHeight < 80;
-      const typing = this.thread.contains(document.activeElement) && document.activeElement;
-      this.thread.replaceChildren(...this.build(w, x, s, planning, asking, lost, there), this.slot);
-      if (typing?.isConnected) typing.focus({ preventScroll: true });
-      if (near || this.stick || !this.drawn) this.scroll.scrollTop = 1e7;
-      this.stick = false;
-      this.drawn = this.turns != null;
-    }
-    // The box below.
-    const closed = this.child || w.parent;
-    this.foot.hidden = !!closed;
-    if (closed) return;
-    const repo = repoOf(w), out = helpers.filter((y) => look(y) === 'working').length;
-    paint(this.context, icon(repo?.scratch ? 'chat' : 'fold'), h('span', { className: 'el' }, repo?.scratch ? t('没有文件夹', 'No folder') : w.main ? repo?.name : t(`${repo?.name} 的副本`, `A copy of ${repo?.name}`)), h('span', { className: 'g1' }),
-      out && view.crewPanel !== 'flow' ? h('button', { type: 'button', onclick: () => setPanel('flow') }, icon('flow'), t(`${out} 个帮手在工作`, `${out} helper(s) at work`)) : '');
-    const stuck = s === 'blocked' || !this.turns?.length && !x.running;
+
+    const turns = [...(this.turns || [])], fresh = this.sent && !this.sent.mid;
+    if (fresh) turns.push({ ask: this.sent.text, agent: x.agent, terminal: x.id, start: new Date(this.sent.at ||= Date.now()).toISOString() });
+    const events = turns.map(() => []), all = this.events(x, turns);
+    for (const e of all) events[turnAt(turns, e.at)]?.push(e);
+    const n = turns.length - 1, planAt = x.plan && x.planState === 'approved' ? turnAt(turns, x.planAt || x.log?.[0]?.at || turns[0]?.start) : -1;
+    const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
+    const entries = turns.map((y, i) => {
+      const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
+      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, events: events[i], plan: i === planAt && x.plan, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
+      return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
+    });
+    const place = there ? t('右边', 'on the right') : t('下面', 'below');
+    const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
+    if (this.turns && !turns.length && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
+    if (this.files.length && s !== 'working' && !this.child) entries.push(['files', this.files.stamp + lang, () => fileList(this.ws, this.files, (path) => { this.preview.path = path; showFile(); })]);
+    if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) entries.push(['ready', lang, () => h('div', { className: 'ready' }, icon('plan'),
+      h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
+      h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
+    if (planning) entries.push(['plan', x.plan + lang, () => h('div', { className: 'decide' }, this.decide(x))]);
+    else if (s === 'blocked' && !menu) say('stuck', x.status.msg || (x.status.kind === 'setup' ? t('它在等你登录或确认，在' + place + '操作即可。登录只需要一次。', `It waits for a sign-in or a confirmation. Answer it ${place}. You sign in only once.`) : t('它在等你回答，在' + place + '操作即可。', `It waits for your answer ${place}.`)), 'amb');
+    else if (lost) say('lost', s === 'stopped' ? t('它已停止，还没有给出结果。', 'It has stopped without a result.') : t('没有读到回答，请看' + place + '的命令行。', `No answer was found. See its command line ${place}.`));
+    entries.push(['slot', '', () => this.slot]);
+    this.scroll.setAttribute('aria-label', t('对话', 'Conversation'));
+    keep(this.thread, entries);
+    if (!this.drawn && this.turns != null) { this.drawn = true; this.follow.jump(); }
+
+    // The box below. A question that waits takes its place.
+    const card = menu ? this.card = this.card?.key === x.id + menu.id + menu.cut + lang ? this.card : { key: x.id + menu.id + menu.cut + lang, el: askCard(x) } : this.card = null;
+    const typed = this.box.el.contains(document.activeElement);
+    keep(this.asks, card ? [[card.key + (card.n ||= ++drawnCards), '', () => card.el]] : []);
+    this.foot.hidden = !!w.parent && !this.child;
+    setFold(this.write, !card);
+    // Whoever is writing must not answer it by accident.
+    if (card && !card.shown) { card.shown = true; if (typed && Date.now() - (this.box.touched || 0) > 1500) card.el.focus({ preventScroll: true }); }
+    if (this.foot.hidden) return;
+    this.drawCalls(x, crew);
+    const working = s === 'working', name = roleName(x), lead = topOf(x), team = !!lead.team?.length;
+    const stuck = s === 'blocked' && !menu || !this.child && !this.turns?.length && !x.running;
     this.box.text.disabled = stuck;
-    this.box.text.placeholder = s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first')) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line');
-    this.box.text.setAttribute('aria-label', t('消息', 'Message'));
-    const c = this.choice, lead = x.team?.length;
-    const working = s === 'working';
+    const later = x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'it reads this when its current work is done') : t('它做完这一步就会看到', 'it reads this after its current step');
+    this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
+      : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`让${gap(name)}接着做`, `Give ${name} more to do`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
+    this.box.text.setAttribute('aria-label', this.child ? t(`对${gap(name)}说`, `Message to ${name}`) : t('消息', 'Message'));
+    this.box.ghost.offer(s === 'done' && !this.sent ? x.next || '' : '');
+    const stop = working ? h('button', { type: 'button', className: 'go', title: t('停止', 'Stop'), 'aria-label': t('停止', 'Stop'), onclick: (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/interrupt`)) }, icon('stop')) : '';
+    const go = h('button', { className: 'go p', disabled: stuck, title: t('发送', 'Send'), 'aria-label': t('发送', 'Send') }, icon('send'));
+    if (this.child) {
+      paint(this.context, icon('team'), h('span', { className: 'el' }, team ? t('你在这里说的话，负责人也会知道', 'The lead gets to know what you say here') : t(`它是 ${agentName(lead.agent)} 叫来的`, `${agentName(lead.agent)} called it`)));
+      return this.box.tools('', [stop, go]);
+    }
+    const repo = repoOf(w);
+    paint(this.context, icon(scratch ? 'chat' : 'fold'), h('span', { className: 'el' }, scratch ? t('没有文件夹', 'No folder') : w.main ? repo?.name : t(`${repo?.name} 的副本`, `A copy of ${repo?.name}`)));
+    const c = this.choice, leads = x.team?.length;
     this.box.tools(
       members().length > 1 ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!this.toAll, onchange: (e) => { this.toAll = e.target.checked; } }), t('发给全部', 'To everyone')) : '',
-      [lead || !canPlan(c.agent) ? '' : h('button', { type: 'button', className: 'pill plan', 'aria-pressed': String(!!c.plan), title: t('只做计划，不改文件，等你同意', 'Only plan and change nothing until you approve'), onclick: () => { this.picked = { ...c, plan: !c.plan }; render(); this.box.focus(); } }, icon('plan'), t('计划', 'Plan')),
-        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...(lead ? [] : usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id)))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')),
-        working ? h('button', { type: 'button', className: 'go', title: t('停止', 'Stop'), 'aria-label': t('停止', 'Stop'), onclick: (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/interrupt`)) }, icon('stop')) : '',
-        h('button', { className: 'go p', disabled: stuck, title: t('发送', 'Send'), 'aria-label': t('发送', 'Send') }, icon('send'))]);
+      [leads || !canPlan(c.agent) ? '' : h('button', { type: 'button', className: 'pill plan', 'aria-pressed': String(!!c.plan), title: t('只做计划，不改文件，等你同意', 'Only plan and change nothing until you approve'), onclick: () => { this.picked = { ...c, plan: !c.plan }; render(); this.box.focus(); } }, icon('plan'), t('计划', 'Plan')),
+        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...(leads ? [] : usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id)))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')), stop, go]);
     const q = x.queued, other = c.agent !== x.agent;
     paint(this.queue, q ? h('div', { className: 'card' }, h('span', { className: 'g1' }, h('span', { className: q.error ? 'red' : 'dim' }, q.error || t(`做完后发给 ${modelName(q.agent, q.model)}：`, `Goes to ${modelName(q.agent, q.model)} afterwards: `)), ' ', q.text),
       q.error ? h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/chat`, { text: q.text, agent: q.agent, model: q.model, plan: q.plan }).then(() => api('DELETE', `/workspaces/${w.id}/queue`))) }, t('重试', 'Retry')) : '',
@@ -782,103 +1017,33 @@ class Talk {
       !!c.plan === !!x.planning ? '' : c.plan ? t('下一条起先只做计划，不改文件。', 'From the next message on it only plans and changes nothing.') : t('下一条起可以动手改文件。', 'From the next message on it may change files.')].filter(Boolean).join(' ')) : '');
   }
 
-  build(w, x, s, planning, asking, lost, there) {
-    const place = there ? t('右边', 'on the right') : t('下面', 'below');
-    const out = [], turns = [...(this.turns || [])];
-    if (this.sent) turns.push({ ask: this.sent.text, agent: x.agent, start: new Date().toISOString() });
-    this.byTurn = {};
-    for (const e of this.events(x)) (this.byTurn[turnAt(turns, e.at)] ||= []).push({ ...e, event: true });
-    turns.forEach((y, i) => {
-      const end = i === turns.length - 1, live = end && (s === 'working' || !!this.sent);
-      if (y.ask) out.push(h('div', { className: 'you' }, y.ask));
-      if (x.plan && x.planState === 'approved' && i === turnAt(turns, x.planAt || x.log?.[0]?.at || turns[0].start)) out.push(h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(x.plan, h))));
-      const doing = this.process(y, i, x, live, end);
-      if (doing) out.push(doing);
-      if (live) return;
-      if (y.answer) out.push(h('div', { className: 'an' }, markdown(y.answer, h), h('div', { className: 'by' }, h('span', {}, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')), y.end ? h('span', {}, when(y.end)) : '',
-        button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(y.answer), t('已复制', 'Copied'))))));
-      else if (end && x.halted) out.push(h('p', { className: 'dim' }, t('你停止了这次回答。', 'You stopped this answer.')));
-      else if (!end) out.push(h('p', { className: 'dim' }, t('没有回答。', 'No answer.')));
-    });
-    if (this.turns && !turns.length) out.push(h('p', { className: 'dim' }, s === 'blocked' ? '' : t('还没有对话。', 'Nothing said yet.')));
-    if (this.files.length && s !== 'working' && !this.child) out.push(fileList(this.ws, this.files, (path) => { this.preview.path = path; showFile(this); }));
-    if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) out.push(h('div', { className: 'ready' }, icon('plan'),
-      h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
-      h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start'))));
-    if (planning) out.push(...this.decide(x));
-    else if (s === 'blocked' && x.menu || !['blocked'].includes(s) && asking?.menu) {
-      const y = s === 'blocked' ? x : asking;
-      out.push(menuCard(y, h('button', { type: 'button', className: 'dim', onclick: () => { if (y === x) { this.tab = x.id; setPanel('cli'); } else openHelper(y.id, 'cli'); } }, t('在命令行里看', 'See the command line')), 'talk ' + (this.child || this.ws)));
-    } else if (asking) out.push(h('p', { className: 'amb' }, `${agentName(asking.agent)}：${asking.status.msg || stateText(asking)}`));
-    else if (s === 'blocked') out.push(h('p', { className: 'amb' }, x.status.msg || (x.status.kind === 'setup' ? t('它在等你登录或确认，在' + place + '操作即可。登录只需要一次。', `It waits for a sign-in or a confirmation. Answer it ${place}. You sign in only once.`) : t('它在等你回答，在' + place + '操作即可。', `It waits for your answer ${place}.`))));
-    else if (lost) out.push(h('p', { className: 'dim' }, s === 'stopped' ? t('它已停止，还没有给出结果。', 'It has stopped without a result.') : t('没有读到回答，请看' + place + '的命令行。', `No answer was found. See its command line ${place}.`)));
-    return out;
+  // drawCalls shows above the box of a lead which helpers wait for the user.
+  drawCalls(x, crew) {
+    const need = this.child || !crew ? [] : crewOf(x).map(({ y }) => y).filter((y) => look(y) === 'blocked');
+    keep(this.calls, need.map((y) => [y.id + (y.menu?.id || ''), JSON.stringify([y.menu, y.status, y.name, lang]), () => {
+      const m = y.menu && readMenu(y.menu, y.status.msg);
+      // Only what is seen in full can be allowed from here.
+      const short = m?.once >= 0 && m.kind === 'run' && !y.menu.cut && !m.extra.length && m.body.length <= 60 && !m.body.includes('\n');
+      return h('div', { className: 'note2' }, mark('blocked'), h('b', { className: 'el' }, roleName(y)), h('span', { className: 'el g1' }, stateText(y), ' ', short ? h('code', {}, m.body) : h('span', { className: 'dim' }, m?.about || y.status.msg || '')),
+        short ? h('button', { type: 'button', className: 'btn', onclick: (e) => answerMenu(e.currentTarget, y, { option: m.once }, 'allow', m.about) }, t('允许这一次', 'Allow once')) : '', h('button', { type: 'button', className: 'btn', 'data-id': y.id, onclick: () => openHelper(y.id) }, t('打开', 'Open')));
+    }]));
   }
 
-  // events is what happened between a lead and its helpers, as seen from x.
-  events(x) {
-    if (!this.child) return x.log || [];
-    const lead = state.terminals.find((y) => y.id === x.parent);
-    return [...(lead?.log || []).filter((e) => e.helper === x.id && ['ask', 'reply', 'more', 'merge'].includes(e.kind)).map((e) => ({ ...e, mine: true })), ...(x.log || [])];
-  }
+  // told is what the record of the lead says about this helper.
+  told(x) { return (state.terminals.find((y) => y.id === x.parent)?.log || []).filter((e) => e.helper === x.id); }
 
-  // process tells what the agent did for one request, in the order it happened:
-  // what it said, what it did, and what went on between it and its helpers.
-  process(y, i, x, live, last) {
-    const events = this.byTurn[i] || [];
-    const steps = (y.steps || []).filter((p) => p.kind !== 'team');
-    const all = [...steps, ...events].map((p, n) => ({ ...p, n })).sort((a, b) => (a.at && b.at ? new Date(a.at) - new Date(b.at) : 0) || a.n - b.n);
-    if (!all.length && !live) return '';
-    const parts = [];
-    for (const p of all) {
-      if (p.event || p.kind === 'say') parts.push(p);
-      else if (parts.at(-1)?.group) parts.at(-1).group.push(p);
-      else parts.push({ group: [p] });
-    }
-    const id = y.terminal + i;
-    const rows = parts.map((p, n) => (p.event ? this.event(p) : p.group ? this.group(p.group, id + '/' + n, live && n === parts.length - 1) : h('p', { className: 'said' }, p.text)));
-    if (live) {
-      // A long story keeps its last part in view.
-      const early = rows.length > 14 ? rows.splice(0, rows.length - 10) : [];
-      const now = x.status.msg || (steps.length ? '' : t('正在处理', 'At work'));
-      return h('div', { className: 'proc' }, early.length ? this.fold(id + '/early', t(`前面 ${early.length} 项`, `${early.length} earlier`), early) : '', rows,
-        h('p', { className: 'now' }, mark('working'), h('span', {}, now || t('继续中', 'Going on')), x.status.children ? h('span', { className: 'dim' }, t(`${x.status.children} 个子代理`, `${x.status.children} subagent(s)`)) : ''));
-    }
-    const helpers = new Set(events.filter((e) => e.kind === 'start').map((e) => e.helper)).size;
-    const label = [ms(y.end) > ms(y.start) ? t('用时 ', 'Took ') + span(new Date(y.end) - new Date(y.start)) : '', steps.length ? t(`${steps.length} 步`, `${steps.length} steps`) : '', helpers ? t(`${helpers} 个帮手`, `${helpers} helper(s)`) : ''].filter(Boolean).join(' · ');
-    return this.fold(id, label || t('过程', 'What it did'), h('div', { className: 'proc' }, rows), last && (events.length > 0 || look(x) === 'blocked'));
-  }
-
-  // group sums up actions of the same moment: "read 2 files, ran 1 command".
-  group(list, id, going) {
-    const kinds = {};
-    for (const p of list) (kinds[p.kind] ||= []).push(p.text);
-    const label = Object.entries(kinds).map(([k, l]) => COUNTS(l.length)[k]).filter(Boolean).join(t('，', ', '));
-    const latest = list.at(-1);
-    return this.fold(id, [icon('tools'), h('span', {}, label), h('code', { className: 'el' }, latest.text)], h('div', { className: 'steps' }, list.map((p) => h('div', { className: 'step' }, h('span', { className: 'dim' }, STEPS()[p.kind]), h('code', {}, p.text)))), false, 'acts' + (going ? ' going' : ''));
-  }
-
-  event(e) {
-    const y = state.terminals.find((z) => z.id === e.helper), name = y?.name || (y ? agentName(y.agent) : t('帮手', 'Helper'));
-    const mine = !!e.mine;
-    const say = {
-      start: [t('启动', 'Started'), name], done: [name, t('交回结果', 'reported')], failed: [name, t('没有完成', 'did not finish')],
-      ask: mine ? [t('问负责人', 'Asked the lead')] : [name, t('提问', 'asked')], reply: mine ? [t('负责人回复', 'The lead answered')] : [t('回复', 'Answered'), name],
-      more: mine ? [t('负责人追加', 'The lead added')] : [t('追加给', 'Told'), name], merge: mine ? [t('负责人取回文件', 'The lead took the files')] : [t('取回文件', 'Took files of'), name],
-    }[e.kind];
-    return h('button', { type: 'button', className: `ev k-${e.kind}`, 'data-id': e.helper, title: e.text, disabled: mine || !y, onclick: () => openHelper(e.helper) }, agentIcon(y?.agent),
-      h('span', { className: 'verb' }, say.map((w) => (w === name ? h('b', {}, w) : w)).flatMap((w, i) => (i ? [' ', w] : [w]))), h('span', { className: 'el dim g1' }, e.text), h('time', { className: 'dim' }, clock(e.at)));
-  }
-
-  fold(id, label, body, open = false, cls = '') {
-    const now = this.open.has(id) ? this.open.get(id) : open;
-    // Setting open fires toggle as well, which must not count as a choice.
-    return h('details', { className: cls, open: now, ontoggle: (e) => { if (e.target.open !== (this.open.has(id) ? this.open.get(id) : open)) this.open.set(id, e.target.open); } }, h('summary', {}, icon('chev', 'turn'), label), body);
+  // events is what happened between the agents and with the user, as seen from x.
+  events(x, turns) {
+    const own = (x.log || []).map((e) => ({ ...e, event: true }));
+    if (!this.child) return own;
+    // What was read is in the transcript, as a request or in the middle of one.
+    const read = (e) => turns.some((y) => sameText(y.ask, e.text) || y.steps?.some((p) => p.kind === 'you' && sameText(p.text, e.text)));
+    return [...this.told(x).filter((e) => ['ask', 'reply', 'you-reply', 'merge'].includes(e.kind) || ['you', 'more'].includes(e.kind) && !read(e)).map((e) => ({ ...e, event: true, mine: true })), ...own];
   }
 
   // decide shows a plan and asks the user about it.
   decide(x) {
-    const note = this.note = this.note || h('textarea', { rows: 2 });
+    const note = h('textarea', { rows: 2 });
     note.placeholder = t('想改哪里？也可以在同意时补充要求', 'What should change? Or add something when you approve');
     note.setAttribute('aria-label', t('对分工的意见', 'Your remarks on the plan'));
     const answer = (approve) => async (e) => {
@@ -888,6 +1053,8 @@ class Talk {
     return [h('div', { className: 'plan' }, markdown(x.plan, h)), note, h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn p', onclick: answer(true) }, t('同意，开始', 'Approve and start')), h('button', { type: 'button', className: 'btn', onclick: answer(false) }, t('按意见修改', 'Ask for changes')))];
   }
 }
+let drawnCards = 0;
+const topOf = (x) => { for (let y; x?.parent && (y = state.terminals.find((z) => z.id === x.parent));) x = y; return x; };
 const STEPS = () => ({ run: t('运行', 'Run'), edit: t('编辑', 'Edit'), read: t('读取', 'Read'), search: t('查找', 'Search'), web: t('上网', 'Web'), tool: t('工具', 'Tool') });
 const COUNTS = (n) => ({ run: t(`运行 ${n} 条命令`, `ran ${n} command(s)`), edit: t(`编辑 ${n} 个文件`, `edited ${n} file(s)`), read: t(`读取 ${n} 个文件`, `read ${n} file(s)`), search: t(`查找 ${n} 次`, `searched ${n} time(s)`), web: t(`上网 ${n} 次`, `went online ${n} time(s)`), tool: t(`使用 ${n} 次工具`, `used ${n} tool(s)`) });
 
@@ -970,136 +1137,290 @@ function quota() {
 
 // ---------- a question of an agent ----------
 
-// What the options of the CLIs mean. The wording of the CLI stays in view for
+// optionKind sorts the options of a permission menu.
+const optionKind = (o) => (/^yes(, (proceed|run( the)? command|run it|allow( once| (creation|edit|deletion|access)( of this file)?)?|continue|accept|create|make this edit))?( ?\(y\))?$/i.test(o) ? 'once' : /^no\b/i.test(o) ? 'no' : /^yes\b.*(don.t ask again|always|allow (all|any)|(this|the) (session|conversation))/i.test(o) ? 'always' : /^yes\b/i.test(o) ? 'yes' : '');
+
+// optionText says what an option means. The wording of the CLI comes along for
 // all that goes further than this one time.
 function optionText(o) {
-  if (/^yes(, (proceed|run( the)? command|run it|allow( once)?|continue|accept))?( ?\(y\))?$/i.test(o)) return [t('允许这一次', 'Allow once')];
-  if (/^yes.*(don.t ask again|always)/i.test(o)) return [/(conversation|session)/i.test(o) ? t('这次对话里都允许', 'Allow in this conversation') : t('以后都允许这一类', 'Always allow this kind'), o];
-  if (/^yes.*trust/i.test(o)) return [t('信任这个文件夹', 'Trust this folder'), o];
-  if (/^no\b/i.test(o)) return [t('拒绝', 'Deny')];
-  return [o];
+  const kind = optionKind(o);
+  if (kind === 'once') return [t('允许', 'Allow')];
+  if (kind === 'no') return [t('拒绝', 'Deny')];
+  if (kind === 'yes') return /trust/i.test(o) ? [t('信任这个文件夹', 'Trust this folder'), o] : /auto mode/i.test(o) ? [t('允许，并切换到自动模式', 'Allow, and switch to auto mode'), o] : [o];
+  if (kind !== 'always') return [o];
+  const here = /(conversation|session)/i.test(o), when = here ? t('这次对话里都允许', 'In this conversation, always allow') : t('以后都允许', 'Always allow');
+  const begins = o.match(/commands? that starts? with [`'"‘“](.+?)[`'"’”](?= \(|$)/i)?.[1], rule = o.match(/ask again for:? (.+)$/i)?.[1], folder = o.match(/access to (\S+)/i)?.[1];
+  if (begins) return [when, o, begins, t(' 开头的命令', ' …')];
+  if (rule) return [when, o, rule];
+  if (folder) return [when + t('访问', ' access to'), o, folder];
+  if (/all edits/i.test(o)) return [when + t('改文件', ' edits'), o];
+  if (/non-workspace/i.test(o)) return [when + t('访问文件夹以外的位置', ' access outside of the folder'), o];
+  return [when + t('这一类', ' this kind'), o];
+}
+const optionLabel = (o) => { const [name, , code, rest] = optionText(o); return [name, code ? [' ', h('code', {}, code)] : '', code && rest || '']; };
+
+// readMenu takes the screen of a question apart, as far as it is certain what
+// is what. Everything else on it goes into extra or body, so nothing is hidden.
+// msg is what the CLI reported besides: the command without the line breaks of
+// a narrow terminal.
+const wholeOption = (o) => plain([o.label, o.more].filter(Boolean).join(' '));
+function readMenu(m, msg = '') {
+  const lines = m.text.split('\n').map((l) => l.trimEnd()), opts = m.options.map((o) => optionKind(wholeOption(o)));
+  const parts = [];
+  let gap = true;
+  for (const l of lines) { if (!l.trim()) { gap = true; continue; } if (gap) parts.push([]); parts.at(-1).push(l); gap = false; }
+  const flush = (list) => { const n = Math.min(...list.map((l) => l.match(/^\s*/)[0].length)); return list.map((l) => l.slice(n)).join('\n'); };
+  const out = { once: opts.filter((o) => o === 'once').length === 1 ? opts.indexOf('once') : -1, no: opts.filter((o) => o === 'no').length === 1 ? opts.indexOf('no') : -1, why: '', extra: [], body: '', kind: '' };
+  if (out.once < 0 || out.no < 0 || opts.includes('') || !parts.length) return Object.assign(out, { once: -1, kind: '' });
+  const asks = /^(do you want to (proceed|create|make|overwrite|edit|delete|allow)\b.*|(run this command|allow \w+ of this file|allow this \w+))\?$/i;
+  if (parts.length > 1 && asks.test(plain(parts.at(-1).join(' ')))) parts.pop();
+  // Codex breaks its question where the terminal ends.
+  while (parts[0].length > 1 && /^would you like to/i.test(parts[0][0].trim()) && !/\?$/.test(parts[0][0])) parts[0].splice(0, 2, parts[0][0] + ' ' + parts[0][1].trim());
+  const head = parts[0][0].trim(), first = parts[0].slice(1);
+  const shell = /^(bash|powershell|shell|zsh)( command)?$/i.test(head), file = head.match(/^(create|edit|overwrite|write|delete|update)( to)? (file|notebook)$/i);
+  if (shell && parts.length > 1) { // Claude Code
+    Object.assign(out, { kind: 'run', why: first.map((l) => l.trim()).join(' '), body: flush(parts[1]), extra: parts.slice(2).map(flush) });
+  } else if (file && parts.length > 1) {
+    Object.assign(out, { kind: 'file', why: first.map((l) => l.trim()).join(' '), body: parts.slice(1).map(flush).join('\n\n') });
+  } else if (/^would you like to run the following command\?$/i.test(head)) { // Codex
+    const rest = [first, ...parts.slice(1)].filter((p) => p.length), at = rest.findIndex((p) => /^\s*\$ /.test(p[0]));
+    if (at < 0) return Object.assign(out, { once: -1 });
+    out.kind = 'run';
+    out.body = flush(rest[at]).replace(/^\$ /, '').replace(/^ {2}/gm, '');
+    rest.forEach((p, i) => { const text = flush(p); if (i === at || /^Environment: local$/.test(text)) return; if (/^Reason: /.test(text)) out.why = text.slice(8); else out.extra.push(text); });
+  } else if (/^requesting permission for:$/i.test(head) && first.length) { // Antigravity
+    Object.assign(out, { kind: 'run', body: flush(first), extra: parts.slice(1).map(flush) });
+  } else if (parts.length === 1 && /^(\/|[a-z]:\\|~|\.)/i.test(head) && /^\s*\d+\s+[+-]?/.test(first[0] || '')) {
+    const why = first.at(-1).match(/^Reason: (.*)/);
+    Object.assign(out, { kind: 'file', why: head, body: flush(why ? first.slice(0, -1) : first), extra: why ? [why[0]] : [] });
+  } else return Object.assign(out, { once: -1 });
+  const said = msg.replace(/^approve [\w-]+: /i, ''), bare = (z) => z.replace(/\s+/g, '');
+  if (out.kind === 'run' && bare(said) === bare(out.body)) out.body = said;
+  out.extra = out.extra.map((z) => (/^Reason: outside workspace$/i.test(z) ? t('它在自己的文件夹以外', 'This is outside of its folder') : z));
+  out.about = out.kind === 'run' ? plain(out.body) : out.why.replace(/\s+[+-]\d+.*$/, '');
+  return out;
 }
 
-// What the user has ticked or written so far, by menu. Cards are drawn again
-// while agents work, and must not lose it.
+// readQuestion finds the question itself among the lines above the answers.
+function readQuestion(text) {
+  const parts = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), counted = text.match(/Question (\d+)\/(\d+): ([\s\S]+)$/);
+  if (counted) return { ask: counted[3].trim(), step: counted[2] > 1 ? [counted[1], counted[2]] : null, rest: '' };
+  // Claude Code has a line with a name for each question above it.
+  const tabs = parts.length > 1 && !parts[0].includes('\n') && /[☐☒☑✔✓←→·]|^(Ask|Question)\b/.test(parts[0]);
+  return { ask: parts.at(-1) || '', step: null, rest: parts.slice(tabs ? 1 : 0, -1).join('\n\n') };
+}
+
+const answerMenu = (el, y, choice, verdict, about) => act(el, () => api('POST', `/terminals/${y.id}/answer`, { menu: y.menu.id, option: 0, ...choice, verdict, about }));
+
+// What the user has ticked or written so far. A card is drawn again when the
+// language changes or the window is loaded anew, and must not lose it.
 const drafts = new Map();
 
-// menuCard shows the menu in which y waits: a button for each option, or boxes
-// to tick, and a line for an answer in the user's own words.
-const cards = new Map(); // drawn ones, by place, terminal, question and language
-function menuCard(y, where, place) {
-  const m = y.menu, key = [place, y.id, m.id, m.cut, lang].join();
-  if (cards.has(key)) return cards.get(key);
-  if (cards.size > 50) cards.clear();
-  const own = y.id + m.id;
+// askCard shows the menu in which y waits. A permission is a sentence, what it
+// is about, and two buttons; a question is a list of answers.
+function askCard(y) {
+  const m = y.menu, own = y.id + m.id, read = readMenu(m, y.status.msg), question = y.status.kind === 'question' || read.once < 0, seen = Date.now();
   if (!drafts.has(own)) { if (drafts.size > 50) drafts.clear(); drafts.set(own, { on: new Set(m.options.flatMap((o, i) => (o.on && !o.write ? [i] : []))), text: '' }); }
-  const draft = drafts.get(own), write = m.options.some((o) => o.write);
-  const el = h('section', { className: 'ask', 'data-id': y.id });
-  cards.set(key, el);
+  const draft = drafts.get(own), write = m.options.some((o) => o.write), name = h('b', {}, roleName(y));
+  const el = h('section', { className: 'ask', tabIndex: -1, 'data-id': y.id, role: 'group' });
   const stops = () => [...el.querySelectorAll('button, input, textarea')];
-  const answer = async (c) => {
+  const answer = async (choice, verdict, about) => {
     stops().forEach((b) => { b.disabled = true; });
-    if (await act(null, () => api('POST', `/terminals/${y.id}/answer`, { menu: m.id, option: 0, ...c }))) {
-      // The same question can come again, and gets a new card then. If it stays,
-      // the answer was lost on the way.
-      cards.delete(key);
-      drafts.delete(own);
-      setTimeout(() => { if (el.isConnected && state.terminals.find((z) => z.id === y.id)?.menu?.id === m.id) stops().forEach((b) => { b.disabled = false; }); }, 4000);
-    } else stops().forEach((b) => { b.disabled = false; });
+    el.classList.add('sending');
+    const again = () => { el.classList.remove('sending'); stops().forEach((b) => { b.disabled = false; }); ready?.(); };
+    if (!await answerMenu(null, y, choice, verdict, about)) return again();
+    drafts.delete(own);
+    // If it stays, the answer was lost on the way.
+    setTimeout(() => { if (el.isConnected && state.terminals.find((z) => z.id === y.id)?.menu?.id === m.id) again(); }, 4000);
   };
-  const send = () => { const text = draft.text.trim(); if (m.multi ? draft.on.size || text : text) answer({ options: [...draft.on].sort(), text }); };
-  const line = write && h('textarea', { rows: 1, value: draft.text, 'aria-label': t('自己写答案', 'Your own answer'), placeholder: m.multi ? t('还想补充什么？', 'Anything to add?') : t('或者直接写你的答案', 'Or write your own answer'), oninput: (e) => { draft.text = e.target.value; go.disabled = !ready(); }, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } });
-  const ready = () => !!draft.text.trim() || m.multi && draft.on.size > 0;
-  const go = h('button', { type: 'button', className: 'btn' + (m.multi ? ' p' : ''), disabled: !ready(), onclick: send }, m.multi ? t('提交', 'Submit') : t('发送', 'Send'));
-  const question = y.status.kind === 'question';
-  el.append(
-    h('header', {}, agentIcon(y.agent), h('b', {}, `${y.name || agentName(y.agent)} ${stateText(y)}`), h('span', { className: 'g1' }), where || ''),
-    ...(m.text ? [h('pre', {}, m.text.trim())] : []),
-    ...(m.cut ? [h('p', { className: 'amb' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.'))] : []),
-    h('div', { className: 'picks' + (question ? ' stack' : '') }, m.options.flatMap((o, i) => {
-      if (o.write) return [];
-      if (m.multi) return [h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: draft.on.has(i), onchange: (e) => { if (e.target.checked) draft.on.add(i); else draft.on.delete(i); go.disabled = !ready(); } }), h('span', {}, o.label, o.more ? h('small', {}, o.more) : ''))];
-      const [name, more] = question ? [o.label, o.more] : optionText([o.label, o.more].filter(Boolean).join(' '));
-      return [h('button', { type: 'button', className: 'btn' + (i || m.cut || question ? '' : ' p'), title: o.label, onclick: () => answer({ option: i }) }, h('span', {}, name), more ? h('small', {}, more) : '')];
-    })),
-    ...(write || m.multi ? [h('div', { className: 'own' }, line || h('span', { className: 'g1' }), go)] : []));
+  let ready = null;
+  const cli = button('term', t('在命令行里看', 'See the command line'), () => { if (y.parent) openHelper(y.id, 'cli'); else if (sideBySide()) { view.face = 'cli'; render(); } else setPanel('cli'); });
+  const top = (what, more) => h('header', {}, agentIcon(y.agent), h('span', { className: 'el' }, name, ' ', what), h('span', { className: 'g1' }), more || '', cli);
+  const cut = m.cut ? h('p', { className: 'amb warn1' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.')) : '';
+
+  if (!question) {
+    const about = read.about || y.status.msg || '', always = m.options.map((o, i) => [wholeOption(o), i]).filter(([o]) => !['once', 'no'].includes(optionKind(o)));
+    const main = always.find(([o]) => optionKind(o) === 'always'), others = always.filter((a) => a !== main);
+    const tick = main && h('input', { type: 'checkbox' });
+    const what = read.kind === 'file' ? t('想改动一个文件', 'wants to change a file') : t('想运行一条命令', 'wants to run a command');
+    const yes = h('button', { type: 'button', className: 'btn' + (m.cut ? '' : ' p'), onclick: () => (tick?.checked ? answer({ option: main[1] }, 'always', about) : answer({ option: read.once }, 'allow', about)) }, t('允许', 'Allow'), h('span', { className: 'k1' }, '↵'));
+    el.setAttribute('aria-label', `${roleName(y)} ${what}`);
+    el.append(top(what), read.why ? h('p', { className: 'why' + (read.kind === 'file' ? ' mono' : '') }, read.why) : '', cut,
+      read.body ? read.kind === 'run' ? h('pre', { className: 'cmd' }, h('span', { className: 'dim' }, '$ '), read.body) : h('div', { className: 'cmd dif' }, read.body.split('\n').map((l) => { const sign = l.match(/^\s*\d+\s*([+-])/)?.[1]; return h('div', { className: sign === '+' ? 'add' : sign === '-' ? 'del' : '' }, l || ' '); })) : '',
+      ...read.extra.map((x) => h('p', { className: 'why note3' }, x)),
+      h('footer', {}, main ? h('label', { className: 'check', title: main[0] }, tick, h('span', {}, optionLabel(main[0]))) : '',
+        others.length ? button('pick', t('更多选择', 'More choices'), (e) => menuOf(e.currentTarget, others.map(([o, i]) => ['', h('span', { title: o }, optionLabel(o)), () => answer({ option: i }, optionKind(o) === 'always' ? 'always' : 'allow', about)]))) : '',
+        h('span', { className: 'yesno' }, h('button', { type: 'button', className: 'btn q', onclick: () => answer({ option: read.no }, 'deny', about) }, t('拒绝', 'Deny')), yes)));
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el && !m.cut && Date.now() - seen > 700) { e.preventDefault(); yes.click(); } });
+    return el;
+  }
+
+  const asked = y.status.kind === 'question', q = asked ? readQuestion(m.text) : null, about = q ? plain(q.ask) : y.status.msg || '';
+  const said = (list, text) => `${about} → ${[...list.map((i) => m.options[i].label), text].filter(Boolean).join(t('、', ', '))}`;
+  const pick = (i) => { const kind = asked ? '' : optionKind(wholeOption(m.options[i])); answer({ option: i }, asked ? 'answer' : kind === 'no' ? 'deny' : kind === 'always' ? 'always' : kind ? 'allow' : 'answer', asked ? said([i]) : about || m.options[i].label); };
+  const send = () => { const text = draft.text.trim(); if (m.multi ? draft.on.size || text : text) answer({ options: [...draft.on].sort(), text }, 'answer', said([...draft.on].sort(), text)); };
+  const line = write && h('textarea', { rows: 1, value: draft.text, 'aria-label': t('自己写答案', 'Your own answer'), placeholder: m.multi ? t('还想补充什么？', 'Anything to add?') : t('自己写…', 'Write your own…'), oninput: (e) => { draft.text = e.target.value; ready(); }, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } e.stopPropagation(); } });
+  const go = m.multi || write ? h('button', { type: 'button', className: 'btn p', onclick: send }) : null;
+  ready = go && (() => { const n = draft.on.size + !!draft.text.trim(); go.disabled = !n; paint(go, m.multi ? t(`提交${n ? ` ${n} 项` : ''}`, `Submit${n ? ' ' + n : ''}`) : t('发送', 'Send'), h('span', { className: 'k1' }, '↵')); go.hidden = !m.multi && !n; });
+  let n = 0;
+  const rows = m.options.flatMap((o, i) => {
+    if (o.write) return [];
+    const key = ++n;
+    if (m.multi) return [h('label', { className: 'opt1', 'data-n': key }, h('input', { type: 'checkbox', checked: draft.on.has(i), onchange: (e) => { if (e.target.checked) draft.on.add(i); else draft.on.delete(i); ready(); } }), h('span', {}, o.label, o.more ? h('small', {}, o.more) : ''))];
+    const [label, original] = asked ? [o.label] : optionText(wholeOption(o));
+    return [h('button', { type: 'button', className: 'opt1', 'data-n': key, onclick: () => pick(i) }, h('span', { className: 'n1' }, String(key)), h('span', {}, asked ? label : optionLabel(wholeOption(o)), asked ? (o.more ? h('small', {}, o.more) : '') : original ? h('small', {}, original) : ''))];
+  });
+  el.setAttribute('aria-label', about || roleName(y));
+  el.append(top(asked ? t('问你', 'asks you') : stateText(y), q?.step ? h('span', { className: 'dim' }, t(`第 ${q.step[0]} 题，共 ${q.step[1]} 题`, `${q.step[0]} of ${q.step[1]}`)) : ''),
+    ...(q ? [q.rest ? h('pre', { className: 'why' }, q.rest) : '', h('p', { className: 'q0' }, q.ask)] : m.text ? [h('pre', { className: 'cmd' }, m.text.trim())] : []), cut,
+    h('div', { className: 'opts1' }, rows, line && !m.multi ? h('div', { className: 'opt1 own1' }, h('span', { className: 'n1' }, String(++n)), line, go) : ''),
+    m.multi ? h('footer', {}, line || h('span', { className: 'g1' }), go) : '');
+  ready?.();
+  el.addEventListener('keydown', (e) => {
+    if (e.target.matches('textarea') || e.ctrlKey || e.metaKey || e.altKey || Date.now() - seen < 700) return;
+    if (/^[1-9]$/.test(e.key)) { const to = el.querySelector(`[data-n="${e.key}"]`) || +e.key === n && line; if (to) { e.preventDefault(); if (to === line) line.focus(); else to.click(); } }
+    if (e.key === 'Enter' && e.target === el && m.multi && !go.disabled) { e.preventDefault(); send(); }
+  });
   return el;
 }
 
 // ---------- how a team works together ----------
 
-// Flow shows everyone who took part in the latest round: when they worked and
-// waited along one line of time, and below what each helper is doing.
-class Flow {
-  constructor() {
-    this.chart = h('div', { className: 'chart' });
-    this.cards = h('div', { className: 'cards' });
-    this.all = h('div', { className: 'bd' }, this.chart, this.cards);
-    this.back = h('div', { className: 'fb inner' });
-    this.one = h('div', { className: 'face' });
-    this.el = h('div', { className: 'face flow' }, this.back, this.one, this.all);
-  }
+const RANGES = [30, 60, 120, 180, 300, 600, 1200, 1800, 3600, 7200, 14400];
 
-  update(x, lead) {
-    const crew = crewOf(x), helpers = crew.map((c) => c.y), picked = helpers.find((y) => y.id === view.sel);
-    const deep = new Map(crew.map((c) => [c.y.id, c.depth]));
-    this.all.hidden = !!picked;
-    this.back.hidden = this.one.hidden = !picked;
-    for (const y of helpers) talkOf(helperOf(y)).track(y);
-    if (picked) return this.drill(picked);
-    const log = x.log || [], turns = lead.turns || [];
-    // The round that is shown began with the last request that involved helpers.
-    const at = log.length && turns.length ? turnAt(turns, log.at(-1).at) : turns.length - 1;
-    const round = turns[at] || turns.at(-1), from = new Date(round?.start || x.startedAt).getTime();
-    const next = ms(turns[at + 1]?.start) || Infinity;
-    const live = [x, ...helpers].some((y) => look(y) === 'working') && next === Infinity;
-    const spans = (talk, y) => (talk.turns || []).map((z, i, l) => [new Date(z.start || y.createdAt).getTime(), i === l.length - 1 && look(y) === 'working' ? Date.now() : new Date(z.end || z.start || y.createdAt).getTime(), z]).filter(([a, b]) => b >= from && a < next);
-    const rows = [[x, lead], ...helpers.map((y) => [y, talkOf(helperOf(y))])].map(([y, talk]) => ({ y, talk, spans: spans(talk, y) })).filter((z) => z.y === x || z.spans.length || look(z.y) === 'working');
-    const to = Math.max(from + 1000, ...rows.flatMap((z) => z.spans.map(([, b]) => b)), live ? Date.now() : 0);
-    const pos = (ms) => Math.max(0, Math.min(100, ((ms - from) / (to - from)) * 100)).toFixed(2);
-    const bar = (cls, a, b, title) => h('i', { className: cls, style: `left:${pos(a)}%;width:max(3px,${(pos(b) - pos(a)).toFixed(2)}%)`, title });
-    const waits = (y) => { // from a question to its answer
-      const out = []; let since = 0;
-      for (const e of (state.terminals.find((z) => z.id === y.parent)?.log || []).filter((e) => e.helper === y.id)) { const ms = new Date(e.at).getTime(); if (e.kind === 'ask') since = ms; else if (since) { out.push([since, ms]); since = 0; } }
-      return since ? [...out, [since, Date.now()]] : out;
-    };
-    paint(this.chart, h('div', { className: 'axis dim' }, h('span', {}, clock(from)), h('span', { className: 'g1' }), h('span', {}, live ? t('现在', 'Now') : clock(to)), h('span', { className: 'took' }, span(to - from))),
-      rows.map(({ y, spans: l }) => h('button', { type: 'button', className: `lane ${y.agent}`, style: `--in:${deep.get(y.id) || 0}`, 'data-id': y.id, disabled: y === x, onclick: () => openHelper(y.id) },
-        agentIcon(y.agent), h('span', { className: 'el' }, y === x ? t('负责人', 'Lead') : y.name || agentName(y.agent)),
-        h('span', { className: 'track' }, l.map(([a, b, z]) => [bar('work', a, b, (z.ask || '').slice(0, 120)), (z.steps || []).filter((p) => p.at && p.kind !== 'say').slice(-60).map((p) => h('i', { className: 'tick', style: `left:${pos(new Date(p.at).getTime())}%` }))]), y === x ? '' : waits(y).filter(([a]) => a >= from && a < next).map(([a, b]) => bar('wait', a, b, t('等负责人回答', 'Waits for the lead')))),
-        mark(look(y), stateText(y)))));
-    const key = JSON.stringify([helpers.map((y) => [y.id, look(y), y.status, y.question, y.menu?.id, y.answer, talkOf(helperOf(y)).turns]), lang]);
-    if (key === this.key) return;
-    this.key = key;
-    const top = this.all.scrollTop;
-    const typing = this.cards.contains(document.activeElement) && document.activeElement;
-    this.cards.replaceChildren(...(helpers.length ? crew.map((c) => this.card(c.y, c.depth)) : [h('p', { className: 'nil' }, x.status.kind === 'plan' ? t('你同意分工之后，帮手会出现在这里。', 'Helpers show up here once you approve the plan.') : t('还没有帮手。', 'No helpers yet.'))]));
-    this.all.scrollTop = top;
-    if (typing?.isConnected) typing.focus({ preventScroll: true });
+// Lane is one member of a round: when it worked along the line of time, and
+// what it does. It is also the way to its conversation.
+class Lane {
+  constructor(id) {
+    this.track = h('span', { className: 'trk' });
+    this.line = swapper('ln3');
+    this.name = h('b', { className: 'el' });
+    this.icon = h('span', { className: 'ic1' });
+    this.took = h('span', { className: 'num' });
+    this.sig = h('span', { className: 'stm' });
+    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else { view.sel = null; render(); talks.get(y?.workspaceId)?.box.focus(); } } }, this.icon, this.name, h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
+    this.el.lane = this;
   }
-
-  card(y, depth) {
+  draw({ y, depth, bars, now, took, on }) {
     const boss = depth && state.terminals.find((z) => z.id === y.parent);
-    const talk = talkOf(helperOf(y)), turn = talk.turns?.at(-1), s = look(y);
-    const steps = (turn?.steps || []).filter((p) => p.kind !== 'team').slice(-4);
-    return h('section', { className: `card ${y.agent} ${s}`, style: `--in:${depth}`, 'data-id': y.id },
-      h('header', {}, agentIcon(y.agent), h('button', { type: 'button', className: 'el', onclick: () => openHelper(y.id) }, h('b', {}, y.name || agentName(y.agent))), h('span', { className: 'dim el g1' }, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')),
-        s === 'working' && turn?.start ? h('span', { className: 'dim' }, timer(turn.start)) : ms(turn?.end) > ms(turn?.start) ? h('span', { className: 'dim' }, span(new Date(turn.end) - new Date(turn.start))) : '', button('term', t('看它的命令行', 'Its command line'), () => openHelper(y.id, 'cli')), mark(s, stateText(y))),
-      h('p', { className: 'task dim' }, boss ? h('span', { className: 'boss' }, t(`${boss.name || agentName(boss.agent)} 的帮手`, `Helper of ${boss.name || agentName(boss.agent)}`)) : '', turn?.ask || y.prompt),
-      s === 'working' || !turn?.answer ? steps.map((p) => (p.kind === 'say' ? h('p', { className: 'said' }, p.text) : h('div', { className: 'step' }, h('span', { className: 'dim' }, STEPS()[p.kind]), h('code', { className: 'el' }, p.text)))) : h('div', { className: 'gist' }, markdown(turn.answer, h)),
-      y.question ? h('p', { className: 'amb' }, t('问负责人：', 'Asks the lead: ') + y.question) : y.menu && s === 'blocked' ? menuCard(y, '', 'flow') : s === 'blocked' || s === 'error' ? h('p', { className: s === 'error' ? 'red' : 'amb' }, y.status.msg || stateText(y)) : '');
-  }
-
-  // drill shows one helper in full.
-  drill(y) {
-    const talk = talkOf(helperOf(y));
-    const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.inner === id), onclick: () => { view.inner = id; render(); } }, label);
-    const [doing] = talk.update(helperOf(y), { alone: true, face: view.inner });
-    paint(this.back, h('button', { type: 'button', className: 'f', 'data-id': y.id, onclick: () => { view.sel = null; render(); } }, icon('chev', 'left'), t('全部', 'Everyone')), agentIcon(y.agent), h('b', { className: 'el' }, y.name || agentName(y.agent)), doing, mark(look(y), stateText(y)),
-      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI')));
-    if (this.one.firstChild !== talk.el) this.one.replaceChildren(talk.el);
+    this.el.className = `lane ${y.agent}`;
+    this.el.dataset.s = now.s;
+    this.el.setAttribute('aria-current', String(on));
+    this.el.title = boss ? t(`${roleName(boss)} 的帮手`, `Helper of ${roleName(boss)}`) : agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '');
+    paint(this.icon, agentIcon(y.agent));
+    this.name.textContent = roleName(y);
+    this.name.style.paddingInlineStart = depth ? depth * 10 + 'px' : '';
+    paint(this.track, bars.map(([cls, a, b]) => h('i', { className: cls + (b == null ? ' open' : ''), style: `--a:${a.toFixed(1)};` + (b == null ? '' : `--b:${b.toFixed(1)}`) })));
+    swap(this.line, (now.about && now.s === 'asking' ? t('问负责人：', 'Asks the lead: ') + now.about : now.text) || '');
+    this.line.classList.toggle('code', !!now.code);
+    paint(this.took, took);
+    paint(this.sig, now.s === 'working' ? mark('working', stateText(y), y.agent) : mark({ waiting: 'idle', asking: 'idle' }[now.s] || now.s, now.text));
+    return this.el;
   }
 }
+
+// Flow shows the members of a team round by round, and below the conversation
+// of the helper that is chosen.
+class Flow {
+  constructor() {
+    this.title = h('div', { className: 'tt1' });
+    this.now = h('div', { className: 'plane' });
+    this.past = h('div', { className: 'pasts' });
+    this.low = h('div', { className: 'low' });
+    this.tabs = h('div', { className: 'ctabs', role: 'tablist' });
+    this.el = h('div', { className: 'side2' }, h('div', { className: 'lanes2' }, this.title, this.now, this.past), this.low);
+    this.open = new Set(); // earlier rounds
+    this.shows = null; // the helper whose conversation is on the page
+    this.halts = new Map(); // since when a helper waits for the user
+  }
+
+  // rounds puts the helpers to the request for which they worked.
+  rounds(x, lead, crew) {
+    const out = [];
+    for (const y of lead.turns || []) if (isWake(y.ask) && out.length) out.at(-1).to = ms(y.end); else out.push({ ask: y.ask, from: ms(y.start), to: ms(y.end) });
+    if (!out.length) out.push({ ask: x.prompt, from: ms(began(x)), to: 0 });
+    out.forEach((r, i) => {
+      r.next = out[i + 1]?.from || Infinity;
+      const inside = (at) => (i === 0 || at >= r.from - 1000) && at < r.next - 1000;
+      const spans = (y, turns) => (turns || []).filter((z) => inside(ms(z.start) || ms(y.createdAt))).map((z) => ({ z, a: ms(z.start) || ms(y.createdAt), b: ms(z.end) }));
+      r.rows = [{ y: x, depth: 0, spans: spans(x, lead.turns) }, ...crew.map(({ y, depth }) => ({ y, depth, spans: spans(y, talkOf(helperOf(y)).turns) })).filter((z) => z.spans.length || inside(ms(z.y.createdAt)))];
+      r.team = r.rows.length > 1;
+      r.last = i === out.length - 1;
+    });
+    return out;
+  }
+
+  draw(el, r, x) {
+    // Helpers may go on with an earlier request while the lead has a new one.
+    const busy = ({ y, spans }) => ['working', 'blocked'].includes(look(y)) && (r.last || y !== x && ms((talkOf(helperOf(y)).turns || []).at(-1)?.start) === spans.at(-1)?.a);
+    const live = r.rows.some(busy);
+    const end = live ? Date.now() : Math.max(r.from + 1000, ...r.rows.flatMap((z) => z.spans.map((s) => s.b)));
+    const sec = (at) => Math.max(0, (at - r.from) / 1000), total = sec(end);
+    el.style.setProperty('--range', live ? RANGES.find((n) => n >= total + 2) || total * 1.2 : total);
+    el.classList.toggle('live', live);
+    if (live) el.dataset.from = r.from; else delete el.dataset.from;
+    el.style.setProperty('--now', live ? total + 1 : total);
+    keep(el, r.rows.map((row) => {
+      const { y, depth, spans } = row, s = look(y), going = busy(row), bars = [];
+      spans.forEach(({ z, a, b }, i) => {
+        const open = going && i === spans.length - 1;
+        bars.push(['w', sec(a), open ? null : sec(Math.max(a, b))]);
+        for (const p of (z.steps || []).filter((p) => p.at && !['say', 'you'].includes(p.kind)).slice(-60)) bars.push(['t', sec(ms(p.at)), sec(ms(p.at))]);
+      });
+      if (going && !spans.length) bars.push(['w', sec(ms(began(y))), null]);
+      let since = 0; // from a question to its answer
+      for (const e of (state.terminals.find((z) => z.id === y.parent)?.log || []).filter((e) => e.helper === y.id && ms(e.at) >= r.from - 1000 && ms(e.at) < r.next)) { if (e.kind === 'ask') since = ms(e.at); else if (since) { bars.push(['h', sec(since), sec(ms(e.at))]); since = 0; } }
+      if (since && going) bars.push(['h', sec(since), null]);
+      if (s === 'blocked') { if (!this.halts.has(y.id)) this.halts.set(y.id, Date.now()); if (live) bars.push(['h need', sec(this.halts.get(y.id)), null]); } else this.halts.delete(y.id);
+      const now = r.last || going ? atWork(y) : { s: 'done', text: plain(spans.at(-1)?.z.answer).slice(0, 200) || t('没有回答', 'No answer') };
+      const took = going ? timer(new Date(spans.at(-1)?.a || ms(began(y))).toISOString()) : spans.length ? span(spans.reduce((n, z) => n + Math.max(0, z.b - z.a), 0)) : '';
+      return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, on: el === this.now && this.shows === y.id })];
+    }));
+    return { live, total };
+  }
+
+  update(x, lead, slim) {
+    const crew = crewOf(x), helpers = crew.map((c) => c.y);
+    for (const y of helpers) talkOf(helperOf(y)).track(y);
+    const all = this.rounds(x, lead, crew), now = all.findLast((r) => r.team) || all.at(-1);
+    // Who is shown: whom the user chose, or else one of this round, and then
+    // nobody else until the user says so.
+    const mine = now.rows.slice(1).map((z) => z.y);
+    const chosen = helpers.find((y) => y.id === view.sel), old = mine.find((y) => y.id === this.auto);
+    const y = chosen || (slim ? null : old || mine.find((z) => look(z) === 'blocked') || mine[0]);
+    if (!chosen && y) this.auto = y.id;
+    this.shows = y?.id || null;
+    const { live, total } = this.draw(this.now, now, x);
+    paint(this.title, h('span', { className: 'g1 el' }, t('流程', 'Flow')), live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), slim ? '' : button('x', t('收起', 'Close'), () => { localStorage.crew = 'off'; render(); }));
+    const before = all.filter((r) => r !== now && r.team).reverse();
+    keep(this.past, before.map((r) => [r.from, {}, (node) => {
+      const el = node || h('div', {}, h('button', { type: 'button', className: 'rh2', onclick: () => { if (!this.open.delete(r.from)) this.open.add(r.from); render(); } }), fold(false, h('div', { className: 'plane' })));
+      const [head, body] = el.children, on = this.open.has(r.from);
+      paint(head, icon('chev', 'turnc'), h('span', { className: 'el g1' }, plain(r.ask)), h('span', { className: 'crew' }, r.rows.slice(1).map((z) => agentIcon(z.y.agent))), h('span', { className: 'num' }, span(Math.max(0, r.to - r.from))));
+      head.setAttribute('aria-expanded', String(on));
+      if (on) this.draw(body.firstChild.firstChild, r, x);
+      setFold(body, on);
+      return el;
+    }]));
+    if (slim) {
+      const tab = (z, on) => h('button', { type: 'button', role: 'tab', className: 'ctab', 'data-id': z.id, 'data-s': look(z), 'aria-selected': String(on), onclick: () => { Object.assign(view, { sel: z === x ? null : z.id, inner: 'chat' }); render(); } }, agentIcon(z.agent), h('span', { className: 'el' }, roleName(z)), mark(look(z), stateText(z), z.agent));
+      return paint(this.tabs, tab(x, !y), mine.map((z) => tab(z, z === y)), y && !mine.includes(y) ? tab(y, true) : '');
+    }
+    const talk = y && talkOf(helperOf(y));
+    if (talk) { put(this.low, [talk]); talk.update(helperOf(y), { face: view.inner || 'chat', crew: true }); } else this.low.replaceChildren();
+  }
+}
+
+// put shows talks in a place. Leaving the page would reset how far they were
+// scrolled.
+function put(place, list, first) {
+  const want = [...(first ? [first] : []), ...list.map((x) => x.el || x)];
+  if (want.length === place.children.length && want.every((el, i) => place.children[i] === el)) return;
+  for (const x of talks.values()) if (x.el.isConnected) x.at = x.scroll.scrollTop;
+  place.replaceChildren(...want);
+  for (const x of list) if (x.follow) { if (x.follow.on) x.follow.jump(); else x.scroll.scrollTop = x.at || 0; }
+}
+
 // turnAt finds the request during which something happened. Transcripts are
 // written a moment after the events, hence the second.
 const starts = new WeakMap(); // of a list of requests, as numbers that never go down
@@ -1114,7 +1435,7 @@ function turnAt(turns, iso) {
 const helperOf = (y) => ({ key: y.id, ws: y.workspaceId, child: y.id, x: y, label: y.name || agentName(y.agent) });
 
 function showFile() {
-  if (sideBySide()) { view.face = 'prev'; render(); } else setPanel('prev');
+  if (sideBySide()) { view.face = 'prev'; render(); } else setPanel('prev'); // of a team, this is the side of the lead
 }
 
 // ---------- what is on the page ----------
@@ -1135,16 +1456,40 @@ const sideBySide = () => members().filter(shown).length > 1;
 const shown = (m) => (view.solo && members().some((y) => y.key === view.solo) ? m.key === view.solo : true);
 
 function renderTask(task) {
-  const now = members().filter(shown), one = now.length === 1;
+  const now = members().filter(shown), one = now.length === 1, crew = one && crewed(task);
   const talksNow = now.map(talkOf);
-  // Moving an element would reset its scroll position and its terminal.
-  if (talksNow.length !== panesRow.children.length || talksNow.some((c, i) => panesRow.children[i] !== c.el)) panesRow.replaceChildren(...talksNow.map((c) => c.el));
-  const bits = now.map((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face }));
+  panesRow.classList.toggle('slim1', crew && narrow());
+  let bits;
+  if (crew) bits = [renderCrew(now[0], talksNow[0])];
+  else { put(panesRow, talksNow); bits = now.map((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face })); }
   const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.face === id), onclick: () => { view.face = id; render(); } }, label);
   paint(head, h('h1', { className: 'el', title: task.name, 'data-id': task.id }, task.name), h('span', { className: 'dim el x' + (one ? '' : ' g1') }, task.repo?.scratch ? '' : task.repo?.name || ''),
     one ? bits[0] : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('预览', 'Preview')), tab('diff', t('改动', 'Changes'))),
-    one && !view[panelKey()] ? h('button', { type: 'button', className: 'btn', onclick: () => setPanel(crewed(task) ? 'flow' : 'cli') }, icon(crewed(task) ? 'flow' : 'term'), crewed(task) ? t('流程', 'Flow') : 'CLI') : '',
-    task.list[0].main ? '' : button('trash', t('移除', 'Remove'), () => removeTask(task)));
+    one && !crew && !view.panel ? h('button', { type: 'button', className: 'btn', onclick: () => setPanel('cli') }, icon('term'), 'CLI') : '',
+    crew && localStorage.crew === 'off' && !narrow() && helpersOf(now[0].x).length ? h('button', { type: 'button', className: 'btn', onclick: () => { delete localStorage.crew; render(); } }, icon('flow'), t('流程', 'Flow')) : '',
+    task.list[0].main ? '' : button('more', t('更多', 'More'), (e) => taskMenu(e, task)));
+}
+const narrow = () => panesRow.clientWidth < 760;
+// renderCrew shows a team: its lead on the left, and on the right who works
+// when, above the conversation of one helper. Where there is no room, one of
+// them at a time.
+function renderCrew(m, lead) {
+  const { x } = m, crew = crewOf(x).map(({ y }) => y), { flow } = lead, small = narrow();
+  const only = small && crew.find((y) => y.id === view.sel);
+  lead.track(x);
+  let bits = lead.bits(m);
+  if (only) {
+    const talk = talkOf(helperOf(only));
+    put(panesRow, [talk], flow.tabs);
+    talk.update(helperOf(only), { face: view.inner, crew: true });
+  } else {
+    const beside = crew.length && !small && localStorage.crew !== 'off';
+    put(panesRow, beside ? [lead, flow.el] : [lead], small && crew.length ? flow.tabs : null);
+    [, ...bits] = lead.update(m, { face: view.part, crew: true });
+  }
+  flow.shows = null;
+  if (crew.length && (small || localStorage.crew !== 'off')) flow.update(x, lead, small);
+  return [h('span', { className: 'dim el g1' }, crew.length ? t(`${crew.length} 个帮手`, `${crew.length} helper${crew.length > 1 ? 's' : ''}`) : t('团队', 'Team')), ...bits];
 }
 function talkOf(m) {
   if (!talks.has(m.key)) talks.set(m.key, new Talk(m));
@@ -1184,7 +1529,7 @@ const start = {
     paint(this.ways, Object.entries(ways).map(([id, [name, hint]]) => { const way = id === 'many' ? 'each' : id; return h('button', { type: 'button', role: 'radio', 'aria-checked': String(n.way === way), onclick: () => set(() => { n.way = way; }) }, icon(id), h('b', {}, name), h('span', { className: 'dim' }, hint)); }));
     const model = (m, agents, put, label) => pill(modelName(m.agent, m.model), (e) => pickModel(e.currentTarget, m, agents, (agent, name) => set(() => put({ agent, model: name }))), label);
     const crew = usable().filter((a) => a.canLead);
-    this.box.text.placeholder = t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start');
+    this.box.ghost.place(t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start'));
     this.box.text.setAttribute('aria-label', t('要做什么', 'What should be done'));
     this.box.tools([
       h('button', { type: 'button', className: 'pill', title: repo?.path || '', onclick: (e) => menuOf(e.currentTarget, [
@@ -1682,6 +2027,8 @@ function render() {
 }
 
 setInterval(() => { if (view.page === 'task' && state && !document.hidden) for (const m of members()) if (m.x && shown(m)) for (const [x, key] of [[m.x, m.key], ...crewOf(m.x).map(({ y }) => [y, y.id])]) if (look(x) === 'working') talks.get(key)?.load(); }, 1500);
+let breadth = '';
+new ResizeObserver(() => { const now = panesRow.clientWidth < 760 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
 addEventListener('focus', render);
 document.documentElement.lang = lang;
 if (localStorage.token) connect(); else showLogin();

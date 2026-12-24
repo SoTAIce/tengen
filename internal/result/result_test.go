@@ -205,3 +205,37 @@ func timeless(t *testing.T, turns []Turn) {
 		}
 	}
 }
+
+// What the user says while an agent works belongs to that work.
+func TestHeard(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("CODEX_HOME", dir)
+	write(t, dir+"/projects/p/s.jsonl",
+		`{"type":"user","message":{"content":"go"}}`,
+		`{"type":"assistant","message":{"id":"1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"use\n  blue"}}`,
+		`{"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"<task-notification>x"}}`,
+		`{"type":"assistant","message":{"id":"2","content":[{"type":"text","text":"Done."}]}}`, "")
+	user := func(s string) string {
+		return `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"` + s + `"}]}}}`
+	}
+	write(t, dir+"/sessions/x.jsonl",
+		`{"type":"session_meta","payload":{"id":"s","cwd":"`+dir+`","timestamp":"2026-12-23T07:00:01Z"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`, user("go"),
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["ls"]}}}`, user(`use\n  blue`),
+		`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done."}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`, user("again"), "")
+	for _, agent := range []string{"claude", "codex"} {
+		got, _, err := Read(Query{Agent: agent, Dir: dir, Session: "s"})
+		if err != nil || len(got) == 0 || got[0].Answer != "Done." || len(got[0].Steps) != 2 || got[0].Steps[1].Kind != "you" || got[0].Steps[1].Text != "use\n  blue" {
+			t.Errorf("%s: %+v %v", agent, got, err)
+		}
+		if !Heard(got, "use blue") || !Heard(got, "go") || Heard(got, "blue") {
+			t.Errorf("%s: %+v", agent, got)
+		}
+		if want := map[string]int{"claude": 1, "codex": 2}[agent]; len(got) != want {
+			t.Errorf("%s: %d turns", agent, len(got))
+		}
+	}
+}

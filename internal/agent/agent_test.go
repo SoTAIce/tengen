@@ -213,7 +213,7 @@ func TestCodexKeepsNothing(t *testing.T) {
 	}
 	o := Start{Agent: "codex", Prompt: "go", Session: "S", Resume: true, Planned: true}
 	for range 2 {
-		if got, _ := r.Argv(o); strings.Join(got[1:], " ") != "--no-daemon --sandbox workspace-write --ask-for-approval on-request resume S -- go" {
+		if got, _ := r.Argv(o); strings.Join(got[1:], " ") != "--no-daemon -c disable_paste_burst=true --sandbox workspace-write --ask-for-approval on-request resume S -- go" {
 			t.Errorf("%q", got)
 		}
 	}

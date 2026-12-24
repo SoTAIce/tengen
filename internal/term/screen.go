@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
 )
 
@@ -130,6 +131,41 @@ func (s *screen) lines() (out []string) {
 	return strings.Split(s.e.String(), "\n")
 }
 
+// suggestion returns what Claude Code offers as the next message: it stands in
+// the empty message line, dim, with the cursor on its first letter.
+func (s *screen) suggestion() (text string) {
+	defer s.giveUp()
+	if s.e == nil {
+		return ""
+	}
+	for y := s.e.Height() - 1; y >= 0; y-- {
+		if c := s.e.CellAt(0, y); c == nil || c.Content != "❯" {
+			continue
+		}
+		var out strings.Builder
+		for x := 2; x < s.e.Width(); x++ {
+			c := s.e.CellAt(x, y)
+			if c == nil || c.Width == 0 {
+				continue
+			}
+			first := x == 2 && c.Style.Attrs&uv.AttrReverse != 0
+			if !first && c.Style.Attrs&uv.AttrFaint == 0 && strings.TrimSpace(c.Content) != "" || x == 2 && !first {
+				return ""
+			}
+			out.WriteString(c.Content)
+		}
+		text = strings.TrimSpace(out.String())
+		if hints.MatchString(text) {
+			return ""
+		}
+		return text
+	}
+	return ""
+}
+
+// hints are what Claude Code shows in the same place about itself.
+var hints = regexp.MustCompile(`^(Try "|Press |Type |Use )`)
+
 // Prompt is a menu in which an agent waits for a choice.
 type Prompt struct {
 	ID      string   `json:"id"` // changes with everything that is shown
@@ -215,7 +251,14 @@ func menuEndingAt(lines []string, end int) *Prompt {
 		o.Write = want == last && writeIn.MatchString(o.Label)
 		// A long option goes on in the next lines, further in than its number. A
 		// description looks the same.
-		o.More = rest(lines[i+1 : min(i+1+below, len(lines))])
+		// Whatever stands between two options belongs to the first, however far in.
+		var more []string
+		for _, l := range lines[i+1 : min(i+1+below, len(lines))] {
+			if l = strings.TrimSpace(edges.ReplaceAllString(l, "")); l != "" {
+				more = append(more, l)
+			}
+		}
+		o.More = strings.Join(more, " ")
 		if m[1] != "" {
 			if p.at >= 0 {
 				return nil
