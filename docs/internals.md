@@ -36,6 +36,8 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 - `pushcards.go`：每个顶层对话是一张卡片，帮手要用户处理的事显示在负责人的卡片上。`follow` 记下每张卡片现在该是什么样，`dueEvents` 和看板已经知道的相比，得出要发的事件。所以断网时不用排队，恢复后只补现在的状态。同一个问题每 5 分钟重发一次，不让看板超时；换了问题才先发“继续”再发提问，手机才会再响。做完只发一次。
 - `pushplans.go`：额度走 `/api/batch`，这样看板能按 `sentAt` 换算两边的时钟；每次读到的数字只发一次，不然旧数字看着像新的。看板不收 10 分钟以前的数字，所以刚开启时可能要等下一次读取。用量按看板自己的采集脚本的算法汇总，发到 `/api/usage`。
 
+看板自带的采集脚本装在 Claude Code 和 Antigravity 的 hooks 里，所以在 Tengen 启动的 agent 里也会运行。推送开着时，Tengen 在数据目录写一个 `dashboard.json`（只有看板地址，没有口令），并给 agent 设环境变量 `TENGEN_AGENT`；脚本看到两者都对得上就不再上报。用户在 Tengen 的终端里手动启动的 CLI 没有这个变量，照常由脚本上报。
+
 `TENGEN_DASHBOARD=<server.mjs 的路径> go test -run TestRealDashboard ./internal/server` 会启动真正的看板来核对，需要 Node.js。没有设置时跳过。
 
 ## 检查和撤销

@@ -52,7 +52,19 @@ type pushConf struct {
 	Token  string `json:"token"`
 	Device string `json:"device"`
 	Level  string `json:"level"`
+	// Collector is set while the program that comes with the dashboard runs on
+	// this computer as well. It tells about Claude and Antigravity then.
+	Collector bool `json:"collector"`
 }
+
+// tells reports whether usage of an agent is told by Tengen.
+func (c pushConf) tells(id string) bool { return !c.Collector || id == "codex" }
+
+// collectorConf is there if that program was ever set up here.
+var collectorConf = func() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".ai-dashboard.json")
+}()
 
 type push struct {
 	h      *Hub
@@ -108,6 +120,8 @@ func newPush(home string, h *Hub) *push {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	_, err := os.Stat(collectorConf)
+	p.conf.Collector = err == nil // until the user says otherwise
 	raw, err := os.ReadFile(p.file)
 	if err == nil {
 		err = json.Unmarshal(raw, &p.conf)
@@ -118,7 +132,27 @@ func newPush(home string, h *Hub) *push {
 	}
 	p.conf.Level = cmp.Or(p.conf.Level, levelSummary)
 	p.forgetAll()
+	p.mark(p.conf)
 	return p
+}
+
+// mark tells the hooks of the dashboard, which run inside of the agents too,
+// that the conversations here are told about already. They would show each a
+// second time. It has no token in it. The caller holds the lock, if anybody else
+// can know p.
+func (p *push) mark(c pushConf) {
+	file := filepath.Join(filepath.Dir(p.file), "dashboard.json")
+	if !c.On {
+		os.Remove(file)
+		return
+	}
+	raw, err := json.Marshal(map[string]any{"version": 1, "server": c.Server})
+	if err == nil {
+		err = store.WriteFile(file, raw)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tengen: conversations may show twice on the dashboard:", err)
+	}
 }
 
 // forgetAll lets everything be told again. The caller holds the lock, if
@@ -132,6 +166,18 @@ func (p *push) on() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.conf.On
+}
+
+// wants lists the agents whose plans the dashboard gets from here.
+func (p *push) wants() (out []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, id := range signsIn {
+		if p.conf.On && p.conf.tells(id) {
+			out = append(out, id)
+		}
+	}
+	return
 }
 
 func nudge(ch chan struct{}) {
@@ -148,20 +194,22 @@ type PushEdit struct {
 	On                    bool
 	Server, Device, Level string
 	Token                 string
+	Collector             *bool // nil leaves it as it is
 }
 
 // PushView is what clients see. It never has the token.
 type PushView struct {
-	On       bool       `json:"on"`
-	Server   string     `json:"server"`
-	Device   string     `json:"device"`
-	Level    string     `json:"level"`
-	HasToken bool       `json:"hasToken"`
-	OkAt     time.Time  `json:"okAt,omitzero"`
-	FailedAt time.Time  `json:"failedAt,omitzero"`
-	RetryAt  time.Time  `json:"retryAt,omitzero"`
-	Error    *PushError `json:"error,omitempty"`
-	Plans    []PushPlan `json:"plans"`
+	On        bool       `json:"on"`
+	Server    string     `json:"server"`
+	Device    string     `json:"device"`
+	Level     string     `json:"level"`
+	HasToken  bool       `json:"hasToken"`
+	Collector bool       `json:"collector"`
+	OkAt      time.Time  `json:"okAt,omitzero"`
+	FailedAt  time.Time  `json:"failedAt,omitzero"`
+	RetryAt   time.Time  `json:"retryAt,omitzero"`
+	Error     *PushError `json:"error,omitempty"`
+	Plans     []PushPlan `json:"plans"`
 }
 
 // PushPlan tells whether the numbers of a plan have arrived. Old ones are not
@@ -174,7 +222,13 @@ type PushPlan struct {
 
 func (p *push) view() PushView {
 	plans := []PushPlan{}
+	p.mu.Lock()
+	conf := p.conf
+	p.mu.Unlock()
 	for _, id := range signsIn {
+		if !conf.tells(id) {
+			continue
+		}
 		if _, u := p.plan(id); u != nil && u.SignedIn {
 			plans = append(plans, PushPlan{Agent: id, Name: p.h.agents.Get(id).Name})
 		}
@@ -186,7 +240,7 @@ func (p *push) view() PushView {
 			plans[i].At = t.at
 		}
 	}
-	return PushView{On: p.conf.On, Server: p.conf.Server, Device: cmp.Or(p.conf.Device, thisDevice()), Level: p.conf.Level, HasToken: p.conf.Token != "",
+	return PushView{On: p.conf.On, Server: p.conf.Server, Device: cmp.Or(p.conf.Device, thisDevice()), Level: p.conf.Level, HasToken: p.conf.Token != "", Collector: p.conf.Collector,
 		OkAt: p.okAt, FailedAt: p.failedAt, RetryAt: p.retryAt, Error: p.problem, Plans: plans}
 }
 
@@ -198,6 +252,9 @@ func thisDevice() string {
 // with checks an edit and returns the settings as they would be.
 func (c pushConf) with(in PushEdit) (pushConf, error) {
 	c.On, c.Level = in.On, cmp.Or(in.Level, c.Level)
+	if in.Collector != nil {
+		c.Collector = *in.Collector
+	}
 	if token := strings.TrimSpace(in.Token); token != "" {
 		if strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 			return c, errors.New("the token of the dashboard has characters that cannot be in it")
@@ -255,6 +312,7 @@ func (p *push) edit(in PushEdit) error {
 		}
 	}
 	p.conf = now
+	p.mark(now)
 	p.epoch++
 	p.failed, p.retryAt, p.failedAt, p.problem = 0, time.Time{}, time.Time{}, nil
 	if moved {
@@ -453,13 +511,13 @@ func (p *push) step(ctx context.Context) {
 	if quiet {
 		return
 	}
-	items := append(p.planItems(now), p.cardItems(c, now)...)
+	items := append(p.planItems(c, now), p.cardItems(c, now)...)
 	for _, list := range pack(items) {
 		if !p.deliver(ctx, c, epoch, "/api/batch", list) {
 			return
 		}
 	}
-	for _, x := range p.usedItems(now) {
+	for _, x := range p.usedItems(c, now) {
 		if !p.deliver(ctx, c, epoch, "/api/usage", []item{x}) {
 			return
 		}
@@ -581,6 +639,7 @@ func (p *push) leave() {
 	p.mu.Lock()
 	c, gone, reached := p.conf, p.live(), p.failed == 0
 	p.left = true
+	p.mark(pushConf{})
 	p.mu.Unlock()
 	if !c.On || !reached || len(gone) == 0 {
 		return

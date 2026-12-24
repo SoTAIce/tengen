@@ -1574,7 +1574,7 @@ function boardSettings(d, box) {
   const top = h('header', {}), info = h('div', { className: 'board' }), under = h('div', {});
   box.append(h('section', { 'aria-label': t('手机看板', 'Dashboard on the phone') }, top, info, under));
   const save = (button, edit) => act(button, async () => {
-    now = await api('PUT', '/push', { on: now.on, server: now.server, device: now.device, level: now.level, ...edit });
+    now = await api('PUT', '/push', { on: now.on, server: now.server, device: now.device, level: now.level, collector: now.collector, ...edit });
     form = null; under.replaceChildren(); draw(); setTimeout(load, 700);
   });
   const test = async (button, edit, say) => {
@@ -1592,8 +1592,9 @@ function boardSettings(d, box) {
     const token = line({ type: 'password', autocomplete: 'new-password', placeholder: now.hasToken ? t('已保存，不改就留空', 'Saved. Leave empty to keep it') : '' });
     const device = line({ value: now.device, maxLength: 60 });
     const levels = LEVELS().map(([id, name, what]) => h('label', { className: 'opt1' }, h('input', { type: 'radio', name: 'level', value: id, checked: now.level === id }), h('span', {}, name, h('span', { className: 'dim' }, what))));
+    const both = h('input', { type: 'checkbox', checked: now.collector });
     const plain = h('div', {}), say = h('p', { role: 'status' });
-    const values = () => ({ server: server.value, token: token.value, device: device.value, level: under.querySelector('[name=level]:checked').value });
+    const values = () => ({ server: server.value, token: token.value, device: device.value, level: under.querySelector('[name=level]:checked').value, collector: both.checked });
     const ok = h('button', { type: 'button', className: 'btn p', onclick: (e) => save(e.currentTarget, { ...values(), on: true }) }, now.on ? t('保存', 'Save') : t('保存并开启', 'Save and turn on'));
     const tryIt = h('button', { type: 'button', className: 'btn', onclick: (e) => test(e.currentTarget, values(), say) }, t('测试连接', 'Test the connection'));
     const check = () => { paint(plain, isPlain(server.value.trim()) ? plainNote() : ''); ok.disabled = tryIt.disabled = !server.value.trim() || !(token.value.trim() || now.hasToken); };
@@ -1601,6 +1602,7 @@ function boardSettings(d, box) {
       field(t('看板地址', 'Address of the dashboard'), server), plain,
       field(t('口令', 'Token'), token, t('看板的 INGEST_TOKEN。只存在这台电脑上，保存后不会再显示。', 'The INGEST_TOKEN of the dashboard. It is kept on this computer and never shown again.')),
       field(t('这台电脑的名字', 'Name of this computer'), device),
+      h('label', { className: 'opt1' }, both, h('span', {}, t('看板的采集脚本也在这台电脑上运行', 'The collector of the dashboard runs on this computer too'), h('span', { className: 'dim' }, t('勾选后，Claude 和 Antigravity 的额度、用量由它上报，Tengen 只报 Codex 的；Tengen 里的对话仍由 Tengen 上报。脚本要先更新到最新版，不然同一个对话会有两张卡片。', 'Then it tells the usage of Claude and Antigravity, and Tengen only that of Codex. The conversations here are still told by Tengen. Update the collector first, or each of them shows twice.')))),
       h('div', { className: 'field', role: 'radiogroup', 'aria-label': t('上传什么', 'What is uploaded') }, h('span', {}, t('上传什么', 'What is uploaded')), h('div', {}, levels), h('small', { className: 'dim' }, t('不管选哪个，额度和 token 用量（按型号）都会上传；Tengen 不会附上你的邮箱和项目的完整路径。', 'Whichever you choose, the usage of your plans and tokens by model are uploaded. Tengen never adds your email address or the full path of a project.'))),
       say, h('div', { className: 'ops end' }, h('button', { type: 'button', className: 'btn', onclick: () => { form = null; under.replaceChildren(); draw(); } }, t('取消', 'Cancel')), tryIt, ok));
     under.replaceChildren(form);
@@ -1620,6 +1622,7 @@ function boardSettings(d, box) {
       v.error ? h('p', { className: 'red' }, boardProblem(v.error)) : '',
       v.error && v.retryAt ? h('p', { className: 'dim' }, new Date(v.retryAt) - Date.now() < 60000 ? t('马上会自动再试。', 'Tries again in a moment.') : t(`${clock(v.retryAt)} 左右自动再试。`, `Tries again at about ${clock(v.retryAt)}.`), v.okAt ? t(`上次送到是 ${clock(v.okAt)}。`, ` It last worked at ${clock(v.okAt)}.`) : '') : '',
       h('p', {}, v.server, h('span', { className: 'dim' }, [' ', v.device, (LEVELS().find((l) => l[0] === v.level) || [])[1], !v.error && v.okAt ? t(`${clock(v.okAt)} 送到`, `sent at ${clock(v.okAt)}`) : ''].filter(Boolean).join(' · '))),
+      !form && v.collector ? h('p', { className: 'dim' }, t('Claude 和 Antigravity 的额度、用量由看板的采集脚本上报。', 'The collector of the dashboard tells the usage of Claude and Antigravity.')) : '',
       form ? '' : h('p', { className: 'dim' }, t('会话上传：', 'About conversations: '), LEVELS().slice(0, LEVELS().findIndex((l) => l[0] === v.level) + 1).map((l) => l[2]).join(t('', ' '))),
       got.length ? h('p', { className: 'dim' }, t('额度已送到：', 'Usage sent: '), got.map((p) => t(`${p.name}（${clock(p.at)} 读到的）`, `${p.name} (read at ${clock(p.at)})`)).join(t('、', ', '))) : '',
       wait.length && !v.error ? h('p', { className: 'dim' }, t(`额度还没送到：${names(wait)}。看板只收 10 分钟内的数字，下次读到时会送去。`, `Usage not sent yet: ${names(wait)}. The dashboard only takes numbers of the last 10 minutes, so this waits for the next reading.`)) : '',

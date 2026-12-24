@@ -114,10 +114,10 @@ func rates(id string, windows []agent.Window) (map[string]planRate, []planWindow
 
 // planItems tells numbers once after each time they were read, and each failure
 // once. Told again, old numbers would look new.
-func (p *push) planItems(now time.Time) (out []item) {
+func (p *push) planItems(c pushConf, now time.Time) (out []item) {
 	for _, id := range signsIn {
 		account, u := p.plan(id)
-		if u == nil {
+		if u == nil || !c.tells(id) {
 			continue
 		}
 		p.mu.Lock()
@@ -328,20 +328,20 @@ func summarize(list []result.Request, now time.Time) (out usedSummary) {
 
 // usedItems tells what was used in the conversations of Tengen, those of helpers
 // too. It comes from the records that the CLIs keep.
-func (p *push) usedItems(now time.Time) (out []item) {
+func (p *push) usedItems(c pushConf, now time.Time) (out []item) {
 	p.mu.Lock()
 	due := now.Sub(p.usedAt) >= usedEvery || now.Before(p.usedAt)
 	if due {
 		p.usedAt = now
 	}
-	device := cmp.Or(p.conf.Device, thisDevice())
+	device := cmp.Or(c.Device, thisDevice())
 	p.mu.Unlock()
 	if !due {
 		return nil
 	}
 	h := p.h
 	for _, t := range p.state().Terminals {
-		if sources[t.Agent] != "" && t.Running && t.Status.State == status.Working {
+		if sources[t.Agent] != "" && c.tells(t.Agent) && t.Running && t.Status.State == status.Working {
 			h.Result(t.ID) // who rests was read when it came to rest
 		}
 	}
@@ -362,6 +362,9 @@ func (p *push) usedItems(now time.Time) (out []item) {
 	}
 	h.feed.mu.Unlock()
 	for _, id := range signsIn {
+		if !c.tells(id) {
+			continue
+		}
 		is := toldUsed{count: len(lists[id]), at: now}
 		for _, r := range lists[id] {
 			is.tokens = result.Tokens{In: is.tokens.In + r.In, Cached: is.tokens.Cached + r.Cached, Out: is.tokens.Out + r.Out}

@@ -79,14 +79,15 @@ func (h *Hub) keepUsageFresh() {
 	h.feed.mu.Unlock()
 	if h.screens.Load() > 0 || read {
 		h.refreshUsage(agent.Watched)
-	} else if h.push.on() {
-		h.refreshUsage(agent.Pushed)
+	} else if ids := h.push.Load().wants(); len(ids) > 0 {
+		h.refreshUsage(agent.Pushed, ids...)
 	}
 }
 
-// refreshUsage asks again where the last answers are too old for this reason.
-func (h *Hub) refreshUsage(why agent.Reason) {
-	if h.agents.RefreshUsage(context.Background(), why) {
+// refreshUsage asks again where the last answers are too old for this reason, of
+// all agents if none are named.
+func (h *Hub) refreshUsage(why agent.Reason, ids ...string) {
+	if h.agents.RefreshUsage(context.Background(), why, ids...) {
 		h.changed()
 	}
 }

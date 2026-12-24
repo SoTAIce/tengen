@@ -237,6 +237,8 @@ func newDesk(t *testing.T) *desk {
 	return d
 }
 
+func init() { collectorConf = "" } // whether it is there must not matter to the tests
+
 // open starts the Hub, but none of what the push does by itself.
 func (d *desk) open() {
 	d.t.Helper()
@@ -362,7 +364,7 @@ func TestPushReadsNoUsage(t *testing.T) {
 	}
 	// That it is on counts as somebody who looks, but seldom, and pushing often
 	// does not make it more.
-	d.hub.push = d.p
+	d.hub.push.Store(d.p)
 	last, first := map[string]time.Time{}, d.now()
 	for d.now().Before(first.Add(3 * time.Hour)) {
 		seen := d.counted()
@@ -1080,8 +1082,10 @@ func TestPushGoesDirectly(t *testing.T) {
 func TestPushFailures(t *testing.T) {
 	d := newDesk(t)
 	other := newBoard(t, d.now)
-	var answer func(w http.ResponseWriter, r *http.Request)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, r) }))
+	var answer atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer.Load().(func(http.ResponseWriter, *http.Request))(w, r)
+	}))
 	defer srv.Close()
 	safe := httptest.NewTLSServer(other)
 	defer safe.Close()
@@ -1104,7 +1108,9 @@ func TestPushFailures(t *testing.T) {
 		}},
 		{"tls", safe.URL, nil}, {"refused", gone.URL, nil},
 	} {
-		answer = c.answer
+		if c.answer != nil {
+			answer.Store(c.answer)
+		}
 		got, err := d.p.try(context.Background(), PushEdit{Server: c.server, Token: pushToken})
 		if err != nil || got.OK || got.Error == nil || got.Error.Code != c.want {
 			t.Errorf("%s: %+v %+v %v", c.want, got, got.Error, err)
@@ -1120,7 +1126,7 @@ func TestPushFailures(t *testing.T) {
 func TestPushSettings(t *testing.T) {
 	d := newDesk(t)
 	b := newBoard(t, d.now)
-	d.hub.push = d.p
+	d.hub.push.Store(d.p)
 	var v PushView
 	if d.must("GET", "/api/push", nil, &v); v.On || v.HasToken || v.Level != levelSummary || v.Device == "" {
 		t.Errorf("%+v", v)
@@ -1175,6 +1181,72 @@ func TestPushSettings(t *testing.T) {
 	}
 	if err := d.call("GET", "/api/push/test", nil, nil); err == nil {
 		t.Error("a test needs a POST")
+	}
+}
+
+// With the collector of the dashboard on the same computer, each says what only
+// it knows, and nothing is told twice.
+func TestPushBesideCollector(t *testing.T) {
+	d := newDesk(t)
+	b := newBoard(t, d.now)
+	soon := d.now().Add(time.Hour)
+	d.usage = map[string]agent.Usage{"claude": plan(12, 40, soon), "codex": plan(33, 44, soon), "antigravity": plan(5, 6, soon)}
+	d.hub.push.Store(d.p)
+	mark := filepath.Join(d.home, "dashboard.json")
+	if exists(d.home, "dashboard.json") {
+		t.Error("marked though it is off")
+	}
+	yes := true
+	if err := d.p.edit(PushEdit{On: true, Server: b.URL, Token: pushToken, Level: levelState, Collector: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := read(t, d.home, "dashboard.json"); !strings.Contains(raw, b.URL) || strings.Contains(raw, pushToken) {
+		t.Error(raw)
+	}
+	d.hub.keepUsageFresh()
+	if d.mu.Lock(); fmt.Sprint(d.reads) != "[codex]" {
+		t.Error("read", d.reads)
+	}
+	d.mu.Unlock()
+	d.hub.refreshUsage(agent.Watched) // the page is open, so the others are known as well
+	d.add("a", "claude", "", "one")
+	d.says("a", `{"type":"user","timestamp":"NOW","message":{"content":"x"}}`, `{"type":"assistant","timestamp":"NOW","message":{"id":"m","content":[{"type":"text","text":"y"}],"usage":{"input_tokens":100,"output_tokens":7}}}`)
+	d.tick()
+	d.wait(2 * time.Minute)
+	if c := b.card("claude:a"); c.Status != "running" {
+		t.Errorf("the conversation is not told: %+v", c)
+	}
+	b.mu.Lock()
+	for _, id := range []string{"claude", "gemini"} {
+		if _, ok := b.limits[id]; ok {
+			t.Error("told the plan of", id)
+		}
+	}
+	if _, ok := b.limits["codex"]; !ok {
+		t.Error("nothing about Codex")
+	}
+	b.mu.Unlock()
+	if v := d.p.view(); !v.Collector || len(v.Plans) != 1 || v.Plans[0].Agent != "codex" {
+		t.Errorf("%+v", v)
+	}
+	if again := newPush(d.home, d.hub); !again.conf.Collector {
+		t.Error("not kept")
+	}
+	d.p.edit(PushEdit{Server: b.URL}) // off, and nothing said about the collector
+	if _, err := os.Stat(mark); err == nil || !d.p.conf.Collector {
+		t.Error("still marked, or forgotten")
+	}
+	d.p.edit(PushEdit{On: true, Server: b.URL})
+	if d.p.leave(); exists(d.home, "dashboard.json") {
+		t.Error("marked after the end")
+	}
+
+	// Where it was set up, that is the default.
+	defer func() { collectorConf = "" }()
+	collectorConf = filepath.Join(d.home, "config.json")
+	os.Remove(d.p.file)
+	if !newPush(d.home, d.hub).conf.Collector {
+		t.Error("the collector was not found")
 	}
 }
 

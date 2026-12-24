@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,11 +75,14 @@ func (r *Registry) hasUsage(id string) bool {
 }
 
 // RefreshUsage reads the usage of all agents whose last answer is old enough.
-// It reports whether anything was read.
-func (r *Registry) RefreshUsage(ctx context.Context, why Reason) bool {
+// Naming some leaves the others alone. It reports whether anything was read.
+func (r *Registry) RefreshUsage(ctx context.Context, why Reason, ids ...string) bool {
 	var wg sync.WaitGroup
 	read := make(chan bool, len(r.reading))
 	for id := range r.reading {
+		if len(ids) > 0 && !slices.Contains(ids, id) {
+			continue
+		}
 		wg.Go(func() { read <- r.refresh(ctx, id, why, nil) })
 	}
 	wg.Wait()

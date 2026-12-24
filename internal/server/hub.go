@@ -59,7 +59,7 @@ type Hub struct {
 	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
 	crew   *crew
 
-	push *push
+	push atomic.Pointer[push]
 
 	mu       sync.Mutex
 	logins   map[string]Login // by agent
@@ -89,7 +89,7 @@ func NewHub(home string) (*Hub, error) {
 func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) {
 	h := &Hub{feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
-	h.push = newPush(home, h)
+	h.push.Store(newPush(home, h))
 	err := h.recallNews()
 	if err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 		return nil, err
 	}
 	go func() {
-		defer func() { go h.watchFeed(); go h.push.watch(); go h.push.send() }() // when it is known what there was before
+		defer func() { go h.watchFeed(); go h.push.Load().watch(); go h.push.Load().send() }() // when it is known what there was before
 		var ids []string
 		st.View(func(d *store.Data) {
 			for _, t := range d.Terminals {
@@ -726,7 +726,7 @@ func (h *Hub) Close() {
 	}
 	h.mu.Unlock()
 	told := make(chan struct{})
-	go func() { h.push.leave(); close(told) }()
+	go func() { h.push.Load().leave(); close(told) }()
 	h.stopSessions(ids)
 	h.closePages()
 	<-told
@@ -823,6 +823,9 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	env := append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=tengen",
 		"TENGEN_HOME="+h.home, "TENGEN_WORKSPACE_ID="+w.ID, "TENGEN_TERMINAL_ID="+t.ID, "TENGEN_REPO_PATH="+repo.Path,
 		"NARWHAL_REPO_PATH="+repo.Path) // for setup scripts from before the program had this name
+	if t.Agent != agent.Shell { // what the user starts there by hand is not a conversation of Tengen
+		env = append(env, "TENGEN_AGENT="+t.Agent)
+	}
 	suggests := t.Agent == "claude" && t.Parent == ""
 	if _, set := os.LookupEnv(suggestVar); suggests && !set {
 		env = append(env, suggestVar+"=true")
@@ -890,7 +893,7 @@ func cleanEnv(env []string) []string {
 		switch k, _, _ := strings.Cut(kv, "="); k {
 		case "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
 			"TMUX", "TMUX_PANE", "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
-			"TENGEN_WORKSPACE_ID", "TENGEN_TERMINAL_ID", "TENGEN_SETUP", "TENGEN_SH", "TENGEN_REPO_PATH", "TENGEN_HOME",
+			"TENGEN_WORKSPACE_ID", "TENGEN_TERMINAL_ID", "TENGEN_AGENT", "TENGEN_SETUP", "TENGEN_SH", "TENGEN_REPO_PATH", "TENGEN_HOME",
 			"NARWHAL_WORKSPACE_ID", "NARWHAL_TERMINAL_ID", "NARWHAL_REPO_PATH", "NARWHAL_HOME":
 		default:
 			out = append(out, kv)
