@@ -435,7 +435,8 @@ type NewTask struct {
 	Lead      *store.Member  `json:"lead"`
 	Team      []store.Member `json:"team"`
 	PlanFirst bool           `json:"planFirst"`
-	Decides   bool           `json:"decides"` // the lead answers most permissions of its helpers
+	Decides   bool           `json:"decides"`   // the lead answers most permissions of its helpers
+	AutoModel bool           `json:"autoModel"` // the lead chooses models, where the user has not
 	// Levels is how deep helpers may nest: 1 if only the lead may start some.
 	Levels int `json:"levels"`
 }
@@ -489,7 +490,7 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 		}
 		go h.refreshUsage(usageEvery)
 		plan = []string{req.Lead.Agent}
-		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Decides: req.Decides, Levels: min(max(req.Levels, 1), maxLevels)}
+		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Decides: req.Decides, AutoModel: req.AutoModel, Levels: min(max(req.Levels, 1), maxLevels)}
 	}
 	if len(plan) == 0 {
 		plan = []string{agent.Shell}
@@ -739,6 +740,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 			start.PlanFirst = t.PlanFirst && t.PlanState != "approved"
 			start.Context = h.stands(t)
 			start.Records = h.recorded(t)
+			start.Models = h.modelChoices(t)
 		}
 		if left := max(maxPrompt-len([]rune(t.Prompt)), 1000); len([]rune(start.Context)) > left {
 			start.Context = cutAt(start.Context, left) + "\n\n[Tengen] Cut off here. Read all of it with brief."

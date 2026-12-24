@@ -39,6 +39,7 @@ type ToolArgs struct {
 	After    string `json:"after,omitempty"`
 	Part     string `json:"part,omitempty"`
 	Record   string `json:"record,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
 type param struct {
@@ -94,6 +95,13 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			}
 			seen[m.Agent] = true
 		}
+		pick := param{name: "model", about: "Another model of that agent, only if the user or the task asks for one." + models, optional: true}
+		why := param{name: "why", about: "In a few words in the language of the user: how hard this part is, or why this model. The user sees it. Needed with model", optional: true}
+		better := []param{helperParam, {name: "message", about: "What to tell it"}}
+		if open := h.modelChoices(t); open != "" {
+			pick.about = "Which model does it, by how hard the part is. " + open + models
+			better = append(better, param{name: "model", about: "A stronger model of the same agent, or default. For one that has finished and did not reach the conditions with a lighter model: do not try that a second time", optional: true}, why)
+		}
 		out := []Tool{}
 		if role == agent.Helper {
 			out = append(out, ask, read)
@@ -121,9 +129,9 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 				param{name: "task", about: "The complete task, with all context, file names and what to report back"},
 				param{name: "name", about: "A few words that tell the user what this helper does", optional: true},
 				param{name: "after", about: "Ids of finished helpers on whose work this part builds, separated by commas. It gets all they have handed over. Their files have to be merged before", optional: true},
-				param{name: "model", about: "Another model of that agent, only if the user or the task asks for one." + models, optional: true}),
+				pick, why),
 			tool("wait", "Wait until a helper has finished, failed or asks a question, and return that news. Can take many minutes."),
-			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", helperParam, param{name: "message", about: "What to tell it"}),
+			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", better...),
 			tool("merge", "Take over the files a finished helper has changed into your folder.", helperParam),
 			tool("decide", "Answer when a helper asks for permission to do something. Applies to this one time only.", helperParam,
 				param{name: "decision", about: "allow, deny, or user to leave it to the user", oneOf: []string{"allow", "deny", "user"}},
@@ -176,7 +184,7 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record, &a.Why} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)
@@ -198,7 +206,7 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 	case "wait":
 		return h.wait(ctx, t)
 	case "message":
-		return h.messageHelper(t, a.Helper, a.Message)
+		return h.messageHelper(t, a)
 	case "merge":
 		return h.mergeHelper(t, a.Helper)
 	case "decide":

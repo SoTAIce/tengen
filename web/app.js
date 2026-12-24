@@ -255,6 +255,8 @@ function when(iso) {
 const canPlan = (id) => !!state.agents.find((a) => a.id === id)?.canPlan;
 const modelLabel = (agent, model) => state.agents.find((a) => a.id === agent)?.models?.find((m) => m.id === model)?.name || model;
 // usualModel is what an agent uses when none is chosen, as far as it is known.
+// modelOf is the model of a helper in a few letters, also if it is the usual one.
+const modelOf = (y) => modelLabel(y.agent, y.model) || usualModel(y.agent) || t('默认型号', 'default model');
 const usualModel = (agent) => { const id = state.agents.find((a) => a.id === agent)?.default; return id ? modelLabel(agent, id) : ''; };
 const modelName = (agent, model) => { const usual = usualModel(agent); return agentName(agent) + ' · ' + (modelLabel(agent, model) || (usual ? t(`默认（${usual}）`, `default (${usual})`) : t('默认型号', 'default model'))); };
 
@@ -849,11 +851,11 @@ function story(steps, events) {
     if (p.kind === 'say') rows.push({ id: 's' + parts++, say: p.text, at: p.at, steps: [] });
     else if (p.kind === 'you' && !p.event) rows.push({ id: 'y' + parts++, kind: 'heard', text: p.text, at: p.at });
     else if (!p.event) { if (last?.steps) last.steps.push(p); else rows.push({ id: 's' + parts++, say: '', at: p.at, steps: [p] }); }
-    else if (p.kind === 'start' && last?.kind === 'start') { last.who.push(p.helper); last.text = ''; }
+    else if (p.kind === 'start' && last?.kind === 'start' && !p.with && !last.with) { last.who.push(p.helper); last.text = ''; }
     else {
       const asked = !p.mine && ['reply', 'you-reply'].includes(p.kind) && rows.findLast((r) => r.kind === 'ask' && r.who[0] === p.helper && !r.reply);
       if (asked) Object.assign(asked, { reply: p.text, byUser: p.kind === 'you-reply' });
-      else rows.push({ id: 'e' + p.at + p.kind + p.helper, kind: p.kind, who: [p.helper], text: p.text, at: p.at, mine: p.mine });
+      else rows.push({ id: 'e' + p.at + p.kind + p.helper, with: p.with, kind: p.kind, who: [p.helper], text: p.text, at: p.at, mine: p.mine });
     }
   }
   return rows;
@@ -1001,9 +1003,12 @@ function eventRow(r, y, x, live) {
   if (r.kind === 'record') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('写好了项目记录', 'Wrote the project record')), h('span', { className: 'el dim', title: r.text }, r.text));
   if (r.kind === 'gate') return line('', h('span', { className: 'dim' }, t('还没做完，已退回继续', 'Not finished, sent back to go on')));
   const took = () => { const z = who[0] && talks.get(who[0].id)?.turns?.findLast((q) => ms(q.start) <= ms(r.at)); return z && ms(z.end) > ms(z.start) ? h('span', { className: 'took' }, span(ms(z.end) - ms(z.start))) : ''; };
+  // chosen reads a model and why it was chosen: "claude-haiku-5-5 only looks things up".
+  const chosen = (s) => { const [id, ...why] = s.split(' '), agent = who[0]?.agent; return [id === 'default' ? usualModel(agent) || t('默认型号', 'default model') : modelLabel(agent, id), why.join(' ')]; };
   const chips = who.length ? who.map(chip) : h('b', {}, t('帮手', 'Helper'));
   switch (r.kind) {
-    case 'start': return line('', t('启动', 'Started'), chips, text('dim'));
+    case 'start': return line('', t('启动', 'Started'), chips, r.with ? h('span', { className: 'el dim', title: r.text }, chosen(r.with).join(' · ')) : text('dim'));
+    case 'model': { const [name, why] = chosen(r.text); return line('', chips, t('换成 ', 'goes on with ') + name, h('span', { className: 'el dim' }, why)); }
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
     case 'failed': return r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
@@ -1201,7 +1206,7 @@ class Talk {
     const word = { working: t('工作中', 'Working'), waiting: t('在等帮手', 'Waits for helpers'), asking: t('等负责人回答', 'Waits for the lead') }[now.s] || stateText(x);
     const kept = this.child && view.sel === x.id && !narrow() && button('pin', t('一直显示这个帮手。点一下，恢复自动切换到正在工作的', 'Stays on this helper. Press to follow whoever works again'), () => { Object.assign(view, { sel: null, inner: 'chat' }); render(); });
     if (kept) { kept.classList.add('auto1'); kept.append(t('回到自动', 'Follow')); }
-    paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1' }, agentName(x.agent) + (x.model ? ' · ' + modelLabel(x.agent, x.model) : '')),
+    paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1', title: x.why || '' }, agentName(x.agent) + (x.model || x.why ? ' · ' + modelOf(x) : '')),
       h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }), kept || '',
       h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
   }
@@ -1643,10 +1648,11 @@ class Lane {
     this.track = h('span', { className: 'trk' });
     this.line = swapper('ln3');
     this.name = h('b', { className: 'el' });
+    this.kind = h('small', { className: 'el dim' });
     this.icon = h('span', { className: 'ic1' });
     this.took = h('span', { className: 'num' });
     this.sig = h('span', { className: 'stm' });
-    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else { view.sel = null; render(); talks.get(y?.workspaceId)?.box.focus(); } } }, this.icon, this.name, h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
+    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else { view.sel = null; render(); talks.get(y?.workspaceId)?.box.focus(); } } }, this.icon, h('span', { className: 'lnm' }, this.name, this.kind), h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
     this.el.lane = this;
   }
   draw({ y, depth, bars, now, took, tokens, on }) {
@@ -1654,10 +1660,11 @@ class Lane {
     this.el.className = `lane ${y.agent}`;
     this.el.dataset.s = now.s;
     this.el.setAttribute('aria-current', String(on));
-    this.el.title = boss ? t(`${roleName(boss)} 的帮手`, `Helper of ${roleName(boss)}`) : agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '');
+    this.el.title = boss ? t(`${roleName(boss)} 的帮手`, `Helper of ${roleName(boss)}`) : agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '') + (y.why ? (lang === 'zh' ? '，' : ', ') + y.why : '');
+    this.kind.textContent = y.why ? modelOf(y) : '';
     paint(this.icon, agentIcon(y.agent));
     this.name.textContent = roleName(y);
-    this.name.style.paddingInlineStart = depth ? depth * 10 + 'px' : '';
+    this.name.parentNode.style.paddingInlineStart = depth ? depth * 10 + 'px' : '';
     paint(this.track, bars.map(([cls, a, b]) => h('i', { className: cls + (b == null ? ' open' : ''), style: `--a:${a.toFixed(1)};` + (b == null ? '' : `--b:${b.toFixed(1)}`) })));
     swap(this.line, (now.about && now.s === 'asking' ? t('问负责人：', 'Asks the lead: ') + now.about : now.text) || '');
     this.line.classList.toggle('code', !!now.code);
@@ -1917,7 +1924,7 @@ const start = {
     this.now = {
       at: {}, repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
       each: (old.each || []).filter(known), lead: known(old.lead) ? old.lead : first, team: (old.team || []).filter(known),
-      plan: old.plan !== false, decides: old.decides !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
+      plan: old.plan !== false, decides: old.decides !== false, auto: old.auto !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
     };
     const other = can.filter((a) => a.canLead).sort((a, b) => b.installed - a.installed).map((a) => ({ agent: a.id, model: '' }));
     if (!this.now.each.length) this.now.each = other.slice(0, 2);
@@ -1960,7 +1967,7 @@ const start = {
     const spent = (eff.way === 'one' ? [eff.one] : eff.way === 'each' ? eff.each : [eff.lead, ...eff.team]).filter((m, i, l) => roomOf(m.agent)?.used >= 90 && l.findIndex((o) => o.agent === m.agent) === i);
     const plans = eff.way !== 'team' && (eff.way === 'one' ? [eff.one] : eff.each).every((m) => canPlan(m.agent));
     const tick = (key, label, hint) => h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), h('span', {}, label, h('span', { className: 'dim' }, hint)));
-    const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('nested', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
+    const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('auto', t('按难度选型号', 'Models by difficulty'), t('没指定型号的帮手，由负责人来选', 'The lead chooses where you have named none')), tick('nested', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
       : [plans ? tick('planning', t('先出计划', 'Plan first'), t('同意后才动手', 'It starts when you approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents'), t('把大任务拆开并行做', 'To do parts of a large task at once')), tick('delegate', t('允许委托其他模型', 'Allow other models'), t('把合适的部分交给别家', 'To hand suitable parts to them'))]);
     paint(this.bar, this.ways, h('button', { type: 'button', className: 'pill opts1', onclick: (e) => popup(e.currentTarget, 'optm', h('div', { className: 'optl' }, choices())) }, plans && n.planning ? t('选项 · 先出计划', 'Options · plan first') : t('选项', 'Options'), icon('pick')));
     paint(this.extra, eff.way === 'one' ? '' : h('div', { className: 'mems' }, h('span', { className: 'dim' }, named ? t('按你 @ 的分工', 'As you said with @') : eff.way === 'team' ? t('帮手', 'Helpers') : t('谁来做', 'Who')), who),
@@ -1973,7 +1980,7 @@ const start = {
     this.busy = true;
     if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
     const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: words,
-      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
+      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, autoModel: n.auto, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
     if (!made) return;
     this.box.value = '';
@@ -2411,7 +2418,7 @@ function taskMenu(e, x) {
     ...(archived ? [] : [['edit', t('重命名', 'Rename'), () => { renaming = x.id; render(); side.querySelector('.rename')?.select(); }], ['pin', w.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'), () => act(null, () => editTask(x, { pinned: !w.pinned }))]]),
     ['gauge', t('token 用量', 'Tokens used'), () => tokenView(w.id)],
     ['copy', t('复制标题', 'Copy the title'), () => act(null, () => navigator.clipboard.writeText(x.name), t('已复制', 'Copied'))],
-    ...(leadOf(w.id)?.team?.length ? [[leadOf(w.id).decides ? 'kept' : 'idle', t('批准先由负责人判断', 'The lead decides on permissions'), () => act(null, () => editTask(x, { decides: !leadOf(w.id).decides }))]] : []),
+    ...(leadOf(w.id)?.team?.length ? [[leadOf(w.id).decides ? 'kept' : 'idle', t('批准先由负责人判断', 'The lead decides on permissions'), () => act(null, () => editTask(x, { decides: !leadOf(w.id).decides }))], [leadOf(w.id).autoModel ? 'kept' : 'idle', t('按难度选型号', 'Models by difficulty'), () => act(null, () => editTask(x, { autoModel: !leadOf(w.id).autoModel }))]] : []),
     null,
     ...(busy ? [['stop', t('停止', 'Stop'), () => act(null, () => Promise.all(taskTerms(x).filter((y) => y.agent !== 'shell' && look(y) === 'working').map((y) => api('POST', `/terminals/${y.id}/interrupt`))))]] : []),
     archived ? ['box', t('取消归档', 'Put back'), () => act(null, () => editTask(x, { archived: false }))] : ['box', t('归档', 'Archive'), () => archive(x), busy ? t('还在工作，先停止', 'At work, stop it first') : ''],

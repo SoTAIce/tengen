@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,21 +19,23 @@ import (
 type Model struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// About is what its maker says it is for, and what it costs, if the CLI tells.
+	About string `json:"about,omitempty"`
 }
 
 // What the CLIs offered when this was written, for the time before they have
 // been asked, or cannot say because nobody has signed in.
 var knownModels = map[string][]Model{
-	"claude": {{"claude-opus-5-6", "Opus 5.6"}, {"claude-sonnet-5-6", "Sonnet 5.6"}, {"claude-haiku-5-5", "Haiku 5.5"}, {"claude-fable-5-2", "Fable 5.2"}},
-	"codex": {{"gpt-6.3-astra", "GPT-6.3-Astra"}, {"gpt-6.2-sol", "GPT-6.2-Sol"}, {"gpt-6.2-astra", "GPT-6.2-Astra"}, {"gpt-6.1-terra", "GPT-6.1 Terra"},
-		{"gpt-6-luna", "GPT-6-Luna"}},
-	"antigravity": {{"gemini-4-neon-high", "Gemini 4 Neon (High)"}, {"gemini-4-neon-medium", "Gemini 4 Neon (Medium)"},
-		{"gemini-helium-high", "Gemini Helium (High)"}, {"gemini-helium-medium", "Gemini Helium (Medium)"}},
+	"claude": {{ID: "claude-opus-5-6", Name: "Opus 5.6"}, {ID: "claude-sonnet-5-6", Name: "Sonnet 5.6"}, {ID: "claude-haiku-5-5", Name: "Haiku 5.5"}, {ID: "claude-fable-5-2", Name: "Fable 5.2"}},
+	"codex": {{ID: "gpt-6.3-astra", Name: "GPT-6.3-Astra"}, {ID: "gpt-6.2-sol", Name: "GPT-6.2-Sol"}, {ID: "gpt-6.2-astra", Name: "GPT-6.2-Astra"}, {ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra"},
+		{ID: "gpt-6-luna", Name: "GPT-6-Luna"}},
+	"antigravity": {{ID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)"}, {ID: "gemini-4-neon-medium", Name: "Gemini 4 Neon (Medium)"},
+		{ID: "gemini-helium-high", Name: "Gemini Helium (High)"}, {ID: "gemini-helium-medium", Name: "Gemini Helium (Medium)"}},
 }
 
 // Claude Code lists only the newest of each kind, but runs these as well.
 var olderModels = map[string][]Model{
-	"claude": {{"claude-opus-5-5", "Opus 5.5"}, {"claude-sonnet-5-5", "Sonnet 5.5"}, {"claude-fable-5-1", "Fable 5.1"}},
+	"claude": {{ID: "claude-opus-5-5", Name: "Opus 5.5"}, {ID: "claude-sonnet-5-5", Name: "Sonnet 5.5"}, {ID: "claude-fable-5-1", Name: "Fable 5.1"}},
 }
 
 // Models lists what an agent can use.
@@ -51,7 +54,7 @@ func (r *Registry) Models(id string) []Model {
 		}
 	}
 	for _, m := range r.defs[id].Models {
-		add(Model{m, m})
+		add(Model{ID: m, Name: m})
 	}
 	for _, m := range list {
 		add(m)
@@ -70,7 +73,14 @@ func (r *Registry) loadModels() {
 	if r.models == nil {
 		r.models = map[string][]Model{}
 	}
+	raw, _ = os.ReadFile(r.defaultsFile())
+	json.Unmarshal(raw, &r.defaults)
+	if r.defaults == nil {
+		r.defaults = map[string]string{}
+	}
 }
+
+func (r *Registry) defaultsFile() string { return filepath.Join(r.home, "defaults.json") }
 
 // Asking again sooner than this would tell nothing new.
 const askEvery = 30 * time.Second
@@ -129,8 +139,10 @@ func (r *Registry) RefreshModels(ctx context.Context) (changed bool) {
 	if changed {
 		r.mu.Lock()
 		raw, _ := json.MarshalIndent(r.models, "", "  ")
+		usual, _ := json.MarshalIndent(r.defaults, "", "  ")
 		r.mu.Unlock()
 		os.WriteFile(r.modelsFile(), raw, 0o600)
+		os.WriteFile(r.defaultsFile(), usual, 0o600)
 	}
 	return changed
 }
@@ -148,12 +160,16 @@ var listers = map[string]lister{
 	"antigravity": {[]string{"models"}, "", antigravityModels},
 }
 
-// "Opus 5.6 · For complex work"
+// "Opus 5.6 · For complex work · $4/$20 per Mtok"
 var claudeName = regexp.MustCompile(`^[A-Z][a-z]+ [0-9][0-9.]*`)
+
+// "Use the default model (currently Opus 5.6) · $4/$20 per Mtok"
+var claudeCurrent = regexp.MustCompile(`(Opus|Sonnet|Haiku|Fable) [0-9][0-9.]*`)
 
 func claudeModels(out []byte) (list []Model) {
 	in := bufio.NewScanner(bytes.NewReader(out))
 	in.Buffer(nil, 8<<20)
+	var usual Model // the default can be one that is not in the list itself
 	for in.Scan() {
 		var l struct {
 			Response struct {
@@ -165,17 +181,23 @@ func claudeModels(out []byte) (list []Model) {
 		json.Unmarshal(in.Bytes(), &l)
 		for _, m := range l.Response.Response.Models {
 			if m.Value == "default" {
+				_, price, _ := strings.Cut(m.Description, "·")
+				usual = Model{m.ResolvedModel, claudeCurrent.FindString(m.Description), strings.TrimSpace(price)}
 				continue
 			}
 			id, name := m.ResolvedModel, claudeName.FindString(m.Description)
+			_, about, _ := strings.Cut(m.Description, "·")
 			if id == "" {
 				id = m.Value
 			}
 			if name == "" {
 				name = m.DisplayName
 			}
-			list = append(list, Model{id, name})
+			list = append(list, Model{id, name, strings.TrimSpace(about)})
 		}
+	}
+	if usual.ID != "" && usual.Name != "" && !slices.ContainsFunc(list, func(m Model) bool { return m.ID == usual.ID }) {
+		list = append(list, usual)
 	}
 	return
 }
@@ -185,12 +207,13 @@ func codexModels(out []byte) (list []Model) {
 		Models []struct {
 			Slug, Visibility string
 			Name             string `json:"display_name"`
+			Description      string
 		}
 	}
 	json.Unmarshal(out, &d)
 	for _, m := range d.Models {
 		if m.Visibility == "list" {
-			list = append(list, Model{m.Slug, m.Name})
+			list = append(list, Model{m.Slug, m.Name, m.Description})
 		}
 	}
 	return
@@ -200,7 +223,7 @@ func antigravityModels(out []byte) (list []Model) {
 	for _, line := range strings.Split(string(out), "\n") {
 		id, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
 		if id, name = strings.TrimSpace(id), strings.TrimSpace(name); ok && modelName.MatchString(id) && name != "" {
-			list = append(list, Model{id, name})
+			list = append(list, Model{ID: id, Name: name})
 		}
 	}
 	return

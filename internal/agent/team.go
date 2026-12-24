@@ -194,9 +194,17 @@ func roleNote(o Start) string {
 		b.WriteString(pick("How much of their plans is used up: "+o.Usage+". Take this into account: give large parts to those with much left, only small ones or none to those above 80%, and start no more helpers than the task needs. You get new numbers whenever you start a helper. ",
 			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
 	}
+	if o.Models != "" {
+		where, wo := " They are listed with the tool start.", "可选的型号写在 start 工具的说明里。"
+		if shell {
+			where, wo = " "+o.Models, o.Models
+		}
+		b.WriteString(pick("The user leaves it to you which model does a part, where none is named. Judge how hard each part is before you start it, choose a model that is good enough for it, and say why in a few words (why); the user sees that."+where+" If a lighter model does not reach the conditions, do not try again with it: send the part back with message and a stronger model. ",
+			"没有指定型号的，由你按难度来选：启动每个帮手前先判断这部分有多难，选一个足以做好的型号，并用几个字写明原因（why），用户会看到。"+wo+"轻量的型号没达到完成条件时，不要用它再试一次，用 message 退回去，同时换成更强的型号。"))
+	}
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: tengen team plan 'text', tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], tengen team start <agent> 'task' (before the agent, --model <model> if a certain model is asked for, --after <helper> if it builds on another part), tengen team wait, tengen team message <helper> 'text', tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
-			"你的工具是这些命令：tengen team plan '分工'、tengen team brief --done-when '完成条件' '简报'、tengen team look <页面> ['脚本']、tengen team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>；要接着别人的结果做时，加 --after <帮手>）、tengen team wait、tengen team message <帮手> '内容'、tengen team merge <帮手>、tengen team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
+		b.WriteString(pick("Your tools are shell commands: tengen team plan 'text', tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], tengen team start <agent> 'task' (before the agent, --model <model> with --why 'reason' for a certain model, --after <helper> if it builds on another part), tengen team wait, tengen team message <helper> 'text' (before the helper, --model <model> --why 'reason' for a stronger model), tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
+			"你的工具是这些命令：tengen team plan '分工'、tengen team brief --done-when '完成条件' '简报'、tengen team look <页面> ['脚本']、tengen team start <agent> '任务'（要用某个型号时，在 agent 前加 --model <型号> --why '原因'；要接着别人的结果做时，加 --after <帮手>）、tengen team wait、tengen team message <帮手> '内容'（要换更强的型号时，在帮手前加 --model <型号> --why '原因'）、tengen team merge <帮手>、tengen team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
 	} else {
 		b.WriteString(pick("Use the tools of the tengen MCP server, not your own sub-agents. ", "请用 tengen 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}

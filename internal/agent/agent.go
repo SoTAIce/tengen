@@ -312,9 +312,10 @@ type Start struct {
 	Past                   string // what was done in the project before
 	Usage                  string // of the plans of the team, see TeamUsage
 	PlanFirst              bool
-	Records                bool // the lead writes in the record of the project
-	Planning               bool // only make a plan
-	Planned                bool // the conversation was started or continued as a plan before
+	Models                 string // among which the lead chooses, see Choices
+	Records                bool   // the lead writes in the record of the project
+	Planning               bool   // only make a plan
+	Planned                bool   // the conversation was started or continued as a plan before
 }
 
 // RunCommand is the hidden command that installs an agent and becomes it.

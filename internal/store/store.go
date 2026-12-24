@@ -37,10 +37,11 @@ type Member struct {
 type Event struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"` // between a lead and a helper: start, ask, reply, more, done, failed,
-	// merge; what the user did: you, you-reply, you-more to a helper, or without
+	// merge, model; what the user did: you, you-reply, you-more to a helper, or without
 	// one allow, always, deny, answer to the agent itself
 	Helper string `json:"helper"`
 	Text   string `json:"text"`
+	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why
 }
 
 // Message is one that waits until an agent has finished.
@@ -86,10 +87,12 @@ type Terminal struct {
 	Team        []Member   `json:"team,omitempty"`    // whom a lead may start as helpers
 	Levels      int        `json:"levels,omitempty"`  // how deep helpers may nest below it, 1 if not set
 	PlanFirst   bool       `json:"planFirst,omitempty"`
-	Decides     bool       `json:"decides,omitempty"`  // about the permissions of its helpers
-	Planning    bool       `json:"planning,omitempty"` // it may look, but not change anything yet
-	Planned     bool       `json:"planned,omitempty"`  // it has planned in this conversation before
-	Briefed     bool       `json:"briefed,omitempty"`  // it was told that it may use other models
+	AutoModel   bool       `json:"autoModel,omitempty"` // a lead chooses models by how hard a part is
+	Why         string     `json:"why,omitempty"`       // a helper has this model
+	Decides     bool       `json:"decides,omitempty"`   // about the permissions of its helpers
+	Planning    bool       `json:"planning,omitempty"`  // it may look, but not change anything yet
+	Planned     bool       `json:"planned,omitempty"`   // it has planned in this conversation before
+	Briefed     bool       `json:"briefed,omitempty"`   // it was told that it may use other models
 	Plan        string     `json:"plan,omitempty"`
 	PlanAt      *time.Time `json:"planAt,omitempty"`    // when it was submitted
 	PlanState   string     `json:"planState,omitempty"` // "pending", "approved" or "changes"

@@ -58,6 +58,8 @@ token 数来自别处（`internal/result/tokens.go`）：Claude Code 的会话�
 
 可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。默认型号只用来显示：Claude Code 看它自己列出的默认项和设置文件，Codex 问 `app-server` 的 `config/read` 与 `model/list`，Antigravity 只知道你用 `/model` 选过的。没选型号时，启动命令里不会带上型号。
 
+负责人按难度选型号时，能选哪些由 `internal/agent/choices.go` 决定：Claude Code 和 Codex 的型号列表里带有用途说明，Claude Code 还有价格，这些原样交给负责人；去掉比默认贵的、上一代的和没有说明的。它写进 `start` 工具的说明里，`message` 也能换型号，用于返工。
+
 ## 代码结构
 
 | 目录 | 内容 |

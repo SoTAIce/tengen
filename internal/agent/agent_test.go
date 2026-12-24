@@ -172,15 +172,15 @@ func TestModels(t *testing.T) {
 		}
 	}
 	got := claudeModels([]byte(`{"type":"control_response","response":{"response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default","description":"x"},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","description":"Opus 5.6 · For complex work"},{"value":"new","displayName":"New","description":"something"}]}}}` + "\n"))
-	if want := []Model{{"claude-opus-5-6", "Opus 5.6"}, {"new", "New"}}; !reflect.DeepEqual(got, want) {
+	if want := []Model{{ID: "claude-opus-5-6", Name: "Opus 5.6", About: "For complex work"}, {ID: "new", Name: "New"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
 	got = codexModels([]byte(`{"models":[{"slug":"gpt-6","display_name":"GPT-6","visibility":"list"},{"slug":"x","display_name":"X","visibility":"hide"}]}`))
-	if want := []Model{{"gpt-6", "GPT-6"}}; !reflect.DeepEqual(got, want) {
+	if want := []Model{{ID: "gpt-6", Name: "GPT-6"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
 	got = antigravityModels([]byte("Fetching available models...\r\ngemini-4-neon-high\tGemini 4 Neon (High)\r\n\tx\r\nError: no\r\n"))
-	if want := []Model{{"gemini-4-neon-high", "Gemini 4 Neon (High)"}}; !reflect.DeepEqual(got, want) {
+	if want := []Model{{ID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
 
@@ -193,7 +193,7 @@ func TestModels(t *testing.T) {
 		t.Error("asked never, or too often")
 	}
 	again, _ := Load(home)
-	if want := []Model{{"one", "One"}, {"two", "Two"}}; !reflect.DeepEqual(again.Models("antigravity"), want) {
+	if want := []Model{{ID: "one", Name: "One"}, {ID: "two", Name: "Two"}}; !reflect.DeepEqual(again.Models("antigravity"), want) {
 		t.Errorf("%v", again.Models("antigravity"))
 	}
 }

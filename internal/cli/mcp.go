@@ -45,9 +45,9 @@ const teamUsage = `usage, for agents that work in a team:
   tengen team brief [--helper H] [--part N]              read where the task stands, or all that H handed over
   tengen team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
                                                           after a script has pressed or measured something
-  tengen team start [--name N] [--model M] [--after H,H] <agent> "task"
+  tengen team start [--name N] [--model M --why W] [--after H,H] <agent> "task"
   tengen team wait                                       for news from helpers
-  tengen team message <helper> "text"                    answer it or ask for more
+  tengen team message [--model M --why W] <helper> "text" answer it or ask for more
   tengen team merge <helper>                             take over its files
   tengen team decide <helper> allow|deny|user ["why"]    about a permission it asks for
   tengen team record "what later conversations need"     the entry about this task in the record of the project
@@ -68,6 +68,7 @@ func cmdTeam(c *client, args []string) error {
 		fl.StringVar(&a.Name, "name", "", "")
 		fl.StringVar(&a.Model, "model", "", "")
 		fl.StringVar(&a.After, "after", "", "")
+		fl.StringVar(&a.Why, "why", "", "")
 		if err := fl.Parse(rest); err != nil || fl.NArg() < 2 {
 			return usage
 		}
@@ -84,8 +85,14 @@ func cmdTeam(c *client, args []string) error {
 		a.Brief = strings.Join(fl.Args(), " ")
 	case name == "look" && (len(rest) == 1 || len(rest) == 2):
 		a.Page, a.Script = rest[0], strings.Join(rest[1:], "")
-	case name == "message" && len(rest) > 1:
-		a.Helper, a.Message = rest[0], strings.Join(rest[1:], " ")
+	case name == "message":
+		fl := flag.NewFlagSet("message", flag.ContinueOnError)
+		fl.StringVar(&a.Model, "model", "", "")
+		fl.StringVar(&a.Why, "why", "", "")
+		if err := fl.Parse(rest); err != nil || fl.NArg() < 2 {
+			return usage
+		}
+		a.Helper, a.Message = fl.Arg(0), strings.Join(fl.Args()[1:], " ")
 	case name == "merge" && len(rest) == 1:
 		a.Helper = rest[0]
 	case name == "decide" && len(rest) > 1:

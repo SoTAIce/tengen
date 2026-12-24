@@ -284,6 +284,7 @@ func cmdNew(c *client, args []string) error {
 	levels := fl.Int("levels", 4, "with --lead: how deep helpers may have helpers of their own, 1 for not at all")
 	planFirst := fl.Bool("plan", true, "with --lead: show the plan in the web UI before anyone starts")
 	decides := fl.Bool("decide", true, "with --lead: the lead decides on harmless and ordinary permissions of its helpers")
+	autoModel := fl.Bool("auto-model", true, "with --lead: the lead chooses models by how hard a part is, where none is named")
 	repoKey := fl.String("repo", "", "repository name or id (default: the current one)")
 	if err := fl.Parse(args); err != nil {
 		return err
@@ -305,7 +306,7 @@ func cmdNew(c *client, args []string) error {
 	if err != nil {
 		return err
 	}
-	req := server.NewTask{Subagents: *subagents, Delegate: *delegate, PlanFirst: *planFirst, Levels: *levels, Decides: *decides}
+	req := server.NewTask{Subagents: *subagents, Delegate: *delegate, PlanFirst: *planFirst, Levels: *levels, Decides: *decides, AutoModel: *autoModel}
 	if *lead != "" {
 		m := parseMembers(*lead)
 		if len(m) != 1 || len(list) > 0 {

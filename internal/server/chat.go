@@ -203,7 +203,7 @@ func (h *Hub) handOver(from store.Terminal, m store.Message, planning bool) erro
 	next.Team, next.Levels, next.PlanFirst, next.Decides, next.Log, next.Seen = from.Team, from.Levels, from.PlanFirst, from.Decides, from.Log, from.Seen
 	next.Plan, next.PlanAt, next.PlanState, next.PlanNote = from.Plan, from.PlanAt, from.PlanState, from.PlanNote
 	next.Brief, next.BriefAt, next.DoneWhen = from.Brief, from.BriefAt, from.DoneWhen
-	next.Record, next.RecordAt = from.Record, from.RecordAt
+	next.Record, next.RecordAt, next.AutoModel = from.Record, from.RecordAt, from.AutoModel
 	if err := h.follow(from.ID, next.ID); err != nil {
 		return err
 	}

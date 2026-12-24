@@ -399,6 +399,9 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if err := h.agents.CheckMember(member); err != nil {
 		return "", err
 	}
+	if a.Model != "" && a.Model != "default" && a.Why == "" && h.choosesModel(lead, a.Agent) {
+		return "", errors.New("say with why, in a few words in the language of the user, why this model suits this part")
+	}
 	if a.Task == "" {
 		return "", errors.New("describe the task")
 	}
@@ -437,6 +440,15 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		return "", err
 	}
 	h.note(lead.ID, t.ID, "start", a.Task)
+	if a.Why != "" {
+		h.editTerminal(lead.ID, func(x *store.Terminal) {
+			for i := range x.Log {
+				if e := &x.Log[i]; e.Kind == "start" && e.Helper == t.ID {
+					e.With = cmp.Or(t.Model, "default") + " " + t.Why
+				}
+			}
+		})
+	}
 	go h.watch(lead.ID, t, 0)
 	usage := h.agents.TeamUsage(lead.Team)
 	if usage != "" {
@@ -449,6 +461,29 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		missing = " The brief it was given is from before the latest request of the user. Write a new one with brief if anything in it is not right any more, and new conditions for being done."
 	}
 	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
+}
+
+// choosesModel tells whether a lead may choose among the models of an agent. The
+// user has the first word: whoever is named with an @ or has a model stays so.
+func (h *Hub) choosesModel(lead store.Terminal, id string) bool {
+	return lead.AutoModel && slices.ContainsFunc(lead.Team, func(m store.Member) bool { return m.Agent == id && m.Model == "" && m.As == "" }) && h.agents.Choices(id) != nil
+}
+
+// modelChoices tells a lead what it may choose from. It is empty if the user
+// has settled that already.
+func (h *Hub) modelChoices(lead store.Terminal) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range lead.Team {
+		if !seen[m.Agent] && h.choosesModel(lead, m.Agent) {
+			seen[m.Agent] = true
+			out = append(out, "Models of "+m.Agent+": "+agent.Describe(h.agents.Choices(m.Agent))+".")
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "A light one for looking things up, sorting, small edits and running tests; one in between for ordinary features and their tests; the default for core logic, for what people look at, and for the last check. In doubt take the default: a good result matters more than what it costs. " + strings.Join(out, " ") + " Others only if the user names them."
 }
 
 func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs) (store.Terminal, error) {
@@ -467,9 +502,9 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 	if err := h.markStart(copied); err != nil {
 		return store.Terminal{}, err
 	}
-	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true}
+	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true, Why: shorten(a.Why, 80)}
 	if lead.Levels > 1 {
-		x.Team, x.Levels, x.Decides = slices.Clone(lead.Team), lead.Levels-1, lead.Decides
+		x.Team, x.Levels, x.Decides, x.AutoModel = slices.Clone(lead.Team), lead.Levels-1, lead.Decides, lead.AutoModel
 		for i := range x.Team {
 			x.Team[i].As = "" // the parts are given out
 		}
@@ -668,13 +703,23 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 	return text, nil
 }
 
-func (h *Hub) messageHelper(lead store.Terminal, id, text string) (string, error) {
+func (h *Hub) messageHelper(lead store.Terminal, a ToolArgs) (string, error) {
+	id, text := a.Helper, a.Message
 	t, err := h.helper(lead.ID, id)
 	if err != nil {
 		return "", err
 	}
 	if text == "" {
 		return "", errors.New("the message is empty")
+	}
+	model := t.Model
+	if a.Model != "" {
+		if _, model = h.agents.Named(t.Agent, a.Model); model == "default" {
+			model = h.agents.Default(t.Agent) // by its name, or the conversation would go on with the one it had
+		}
+		if err := h.agents.CheckModel(t.Agent, model); err != nil {
+			return "", err
+		}
 	}
 	c := h.crew
 	c.mu.Lock()
@@ -688,6 +733,14 @@ func (h *Hub) messageHelper(lead store.Terminal, id, text string) (string, error
 	}
 	if err := h.claim(lead, id); err != nil {
 		return "", err
+	}
+	if model != t.Model {
+		err := h.editTerminal(id, func(x *store.Terminal) { x.Model, x.Why = model, shorten(a.Why, 80) })
+		if err != nil {
+			h.release(id)
+			return "", err
+		}
+		h.note(lead.ID, id, "model", strings.TrimSpace(cmp.Or(model, "default")+" "+a.Why))
 	}
 	note, err := h.followUp(lead, t, text)
 	if err != nil {

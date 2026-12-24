@@ -17,6 +17,8 @@ type TaskEdit struct {
 	Pinned   *bool   `json:"pinned"`
 	Decides  *bool   `json:"decides"` // whether the lead decides on permissions
 	Archived *bool   `json:"archived"`
+	// AutoModel is whether the lead chooses models by how hard a part is.
+	AutoModel *bool `json:"autoModel"`
 }
 
 // EditTask applies an edit to all workspaces of a task. Archiving keeps files
@@ -70,6 +72,9 @@ func (h *Hub) EditTask(id string, e TaskEdit) error {
 		for _, t := range d.Terminals {
 			if e.Decides != nil && in[t.WorkspaceID] && len(t.Team) > 0 {
 				t.Decides = *e.Decides
+			}
+			if e.AutoModel != nil && in[t.WorkspaceID] && len(t.Team) > 0 {
+				t.AutoModel = *e.AutoModel
 			}
 		}
 		return nil
