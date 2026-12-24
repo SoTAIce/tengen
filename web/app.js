@@ -245,6 +245,8 @@ function announce(before) {
   const unread = state.terminals.filter((x) => x.unread);
   document.title = (unread.length ? `(${unread.length}) ` : '') + 'Narwhal';
   const mode = notifyMode();
+  // What has been dealt with elsewhere needs no notification any more.
+  if (host && before) for (const x of before.terminals) if (x.unread && !state.terminals.some((y) => y.id === x.id && y.unread)) host('seen:' + x.id);
   if (!before || mode === 'off' || !host && ('Notification' in window ? Notification.permission : '') !== 'granted') return;
   const old = new Map(before.terminals.map((x) => [x.id, x]));
   for (const x of unread) {
@@ -271,13 +273,14 @@ function showTerminal(id) {
   if (x.parent) openHelper(id);
 }
 window.narwhalOpen = showTerminal;
+window.narwhalMuted = () => toast(t('Windows 里关掉了 Narwhal 的通知。', 'Notifications of Narwhal are switched off in Windows.'), true, [t('去打开', 'Settings'), () => host('settings')]);
 function notifyDialog() {
   const blocked = !host && (!('Notification' in window) || Notification.permission === 'denied');
   const pick = (mode, label, hint) => h('label', { className: 'check nw1' }, h('input', { type: 'radio', name: 'notify', checked: notifyMode() === mode, onchange: () => { localStorage.notify = mode; tellNotify(); ask(); } }), h('span', {}, h('b', {}, label), h('span', { className: 'dim' }, hint)));
   const ask = () => { if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission(); };
   dialog(t('通知', 'Notifications'), [
     h('div', { className: 'nws' }, pick('all', t('全部', 'All'), t('做完、出错、要你处理时都通知', 'When something is done, fails or needs you')), pick('wait', t('只在要我处理时', 'Only when I am needed'), t('等你批准、回答，或出错时', 'When it waits for you, or fails')), pick('off', t('关闭', 'None'), t('只看左侧铃铛上的数字', 'Only the number on the bell'))),
-    h('p', { className: 'dim' }, host ? t('你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Narwhal 会留在右下角的托盘里，有消息照样通知。', 'The conversation you are looking at does not notify. When you close the window and let the agents go on, Narwhal stays next to the clock and still tells you.')
+    h('p', { className: 'dim' }, host ? t('先弹出横幅，再留在 Windows 的通知中心，看过对话后自动清掉。你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Narwhal 会留在右下角的托盘里，有消息照样通知。', 'A banner comes up, and the notification stays in the notification centre of Windows until you have seen the conversation. The one you are looking at does not notify. When you close the window and let the agents go on, Narwhal stays next to the clock and still tells you.')
       : blocked ? t('浏览器不允许这个页面发通知。请点地址栏左边的图标，把通知改为允许。', 'The browser does not allow notifications here. Click the icon left of the address and allow them.') : t('你正在看的对话不会通知。页面要开着才能通知。', 'The conversation you are looking at does not notify. The page has to stay open.')),
     h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn', disabled: blocked, onclick: async () => { if (!host && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return toast(t('没有得到浏览器的允许', 'The browser did not allow it'), true); notify('', t('通知正常', 'Notifications work'), t('以后有消息会像这样提醒你。', 'This is how you will hear of news.')); } }, t('发一条试试', 'Send one to try')))], '', null);
 }
@@ -312,6 +315,7 @@ function markSeen(id) {
   const x = state?.terminals.find((y) => y.id === id);
   if (!x?.unread) return;
   x.unread = false; // the next state confirms it
+  host?.('seen:' + id);
   api('POST', `/terminals/${id}/seen`).catch(() => {});
 }
 

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -171,10 +173,20 @@ func (y *tray) say(tip string) {
 
 // tell shows a notification. It can be called from anywhere.
 func (y *tray) tell(a alert) {
-	y.mu.Lock()
-	y.waiting = append(y.waiting, a)
-	y.mu.Unlock()
-	postMessage.Call(uintptr(y.window), wmTrayShow, 0, 0)
+	go func() { // Windows can take its time
+		if w := toasts(); w != nil {
+			err := w.show(a)
+			if err == nil {
+				return
+			}
+			toastFailed(err)
+		}
+		// At our icon then, as before Windows 10.
+		y.mu.Lock()
+		y.waiting = append(y.waiting, a)
+		y.mu.Unlock()
+		postMessage.Call(uintptr(y.window), wmTrayShow, 0, 0)
+	}()
 }
 
 func (y *tray) show() {
@@ -202,6 +214,13 @@ func (y *tray) show() {
 			y.current = a.ID
 		}
 		y.mu.Unlock()
+	}
+}
+
+// forget takes back a notification that the user needs no more.
+func (y *tray) forget(id string) {
+	if w := toasts(); w != nil {
+		go w.hide(id)
 	}
 }
 
@@ -239,7 +258,11 @@ func (y *tray) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 		y.show()
 		return 0
 	case msg == wmTrayOpen:
-		y.open("")
+		id := ""
+		if lp == 1 {
+			id = fmt.Sprintf("%08x", uint32(wp))
+		}
+		y.open(id)
 		return 0
 	case msg == wmTrayEnd:
 		postQuit.Call(0)
@@ -372,6 +395,11 @@ func background(home string, d daemon) (id string, open bool) {
 					y.tell(n.alert())
 				}
 			}
+			for n := range seen { // answered or read in a browser, for example
+				if !slices.ContainsFunc(list, func(m news) bool { return m.ID == n.ID }) {
+					y.forget(n.ID)
+				}
+			}
 			seen, first = now, false
 		}
 	}()
@@ -392,15 +420,20 @@ func loop() {
 	}
 }
 
-// wake asks a program that stays next to the clock to open its window.
-func wake() bool {
+// wake asks the program that runs already to show its window, and in it the
+// conversation of a terminal if there is an id.
+func wake(id string) bool {
 	class, _ := windows.UTF16PtrFromString(trayClass)
 	h, _, _ := findWindow.Call(uintptr(unsafe.Pointer(class)), 0)
 	if h == 0 {
 		return false
 	}
 	allowSetForeground.Call(^uintptr(0)) // it may come to the front
-	postMessage.Call(h, wmTrayOpen, 0, 0)
+	if n, err := strconv.ParseUint(id, 16, 32); err == nil {
+		postMessage.Call(h, wmTrayOpen, uintptr(n), 1)
+	} else {
+		postMessage.Call(h, wmTrayOpen, 0, 0)
+	}
 	return true
 }
 

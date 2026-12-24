@@ -28,7 +28,7 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 通知
 
-窗口开着时由页面决定要不要通知，因为只有它知道用户在看哪个对话；它把内容发给 `Narwhal.exe`，由 `cmd/narwhal-desktop/tray_windows.go` 通过托盘图标显示。窗口关掉后，`Narwhal.exe` 每两秒问一次 `GET /api/news`。
+窗口开着时由页面决定要不要通知，因为只有它知道用户在看哪个对话；它把内容发给 `Narwhal.exe`，由 `cmd/narwhal-desktop/toast_windows.go` 直接调用 Windows Runtime 显示，用不了时退回托盘图标的提示。点通知时，Windows 用 `narwhal:open/<终端>` 链接启动 `Narwhal.exe`，它再转告已经在运行的那一个。窗口关掉后，`Narwhal.exe` 每两秒问一次 `GET /api/news`。
 
 ## 输入预测
 

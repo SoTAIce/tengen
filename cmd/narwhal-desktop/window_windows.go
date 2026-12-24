@@ -127,6 +127,7 @@ type window struct {
 	next   errand
 	tray   *tray
 	home   string
+	off    atomic.Bool // the user has to be told that Windows shows no notifications
 }
 
 // edges maps where the page was grabbed to what Windows calls that part.
@@ -322,13 +323,33 @@ func (w *window) heard(text string) {
 	case "note":
 		var a alert
 		if json.Unmarshal([]byte(more), &a) == nil && w.tray != nil {
-			w.tray.tell(a)
+			if a.ID != "" {
+				w.tray.tell(a)
+			} else {
+				go w.try(a)
+			}
 		}
+	case "seen":
+		if w.tray != nil {
+			w.tray.forget(more)
+		}
+	case "settings":
+		openInBrowser("ms-settings:notifications")
 	case "open": // links belong into the user's browser
 		if strings.HasPrefix(more, "https://") || strings.HasPrefix(more, "http://") {
 			openInBrowser(more)
 		}
 	}
+}
+
+// try shows a notification that the user has asked for to see whether it works.
+func (w *window) try(a alert) {
+	if y := toasts(); y != nil && y.off() {
+		w.off.Store(true)
+		postMessage.Call(uintptr(w.handle), wmApp, 0, 0)
+		return
+	}
+	w.tray.tell(a)
 }
 
 // grab lets Windows move or resize the window as if its frame had been grabbed.
@@ -345,6 +366,9 @@ func (w *window) maximized() bool {
 // tell lets the page draw the right button.
 func (w *window) tell() {
 	w.web.Eval(fmt.Sprintf("window.narwhalWindow?.(%t)", w.maximized()))
+	if w.off.Swap(false) {
+		w.web.Eval("window.narwhalMuted?.()")
+	}
 	if list := w.list.Load(); list != nil {
 		raw, _ := json.Marshal(map[string]any{"now": w.place, "list": append([]string{}, *list...)})
 		w.web.Eval("window.narwhalPlaces?.(" + string(raw) + ")")

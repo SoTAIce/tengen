@@ -104,6 +104,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	toastFailed = func(err error) { note(home, fmt.Errorf("notifications: %w", err)) }
+	if err := register(home, self); err != nil {
+		note(home, err) // notifications have no name then
+	}
 	engine := filepath.Join(filepath.Dir(self), "bin", "narwhal.exe")
 	if _, err := os.Stat(engine); err != nil {
 		return errors.New(t("找不到 bin 文件夹里的程序。请先把压缩包完整解压到一个文件夹，再从那里打开 Narwhal。",
@@ -114,7 +118,10 @@ func run() error {
 	mutex, mutexErr := windows.CreateMutex(nil, false, name)
 	inBrowser, wanted := false, ""
 	for i, a := range os.Args[1:] {
-		if a == browserFlag {
+		if id, ok := linked(a); ok { // from a notification
+			wanted = id
+			break
+		} else if a == browserFlag {
 			inBrowser = true
 		} else if a == openFlag && i+2 < len(os.Args) {
 			wanted = os.Args[i+2]
@@ -124,7 +131,8 @@ func run() error {
 	if !first {
 		// The other one shows its window only when the engine is up.
 		for end := time.Now().Add(startLimit); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
-			if raise() || wake() {
+			// Only its icon can be told which conversation is wanted.
+			if wanted != "" && wake(wanted) || (wanted == "" || time.Until(end) < startLimit-2*time.Second) && (raise() || wake("")) {
 				return nil
 			}
 		}
