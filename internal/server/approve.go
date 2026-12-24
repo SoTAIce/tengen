@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +132,99 @@ func doubtful(p *term.Prompt, msg string) bool {
 	}
 	said, short := strings.CutSuffix(askedOnMenu.ReplaceAllString(msg, ""), "…") // only its beginning is reported
 	return !short || !strings.HasPrefix(bare(shown), bare(said))
+}
+
+// whatAsked completes a question for permission from the record of the
+// conversation, where a CLI writes a command before it asks. That is needed
+// where its report does not arrive, and where it shows only the beginning of a
+// long command. See term.Options.Asked.
+func (h *Hub) whatAsked(id string, p *term.Prompt, msg string) (text, full string) {
+	shown, ok := shownCommand(p.Text)
+	if !ok && !p.Cut || codexAsks.MatchString(p.Text) { // Codex shows all, and does not write it down before
+		return "", msg
+	}
+	if !strings.Contains(msg, ":") { // "permission prompt", which tells nothing
+		msg = ""
+	}
+	tries := 8
+	if msg != "" && !p.Cut {
+		tries = 2 // it is not needed then, only nicer to read
+	}
+	for range tries {
+		if turns, err := h.Result(id); err == nil && len(turns) > 0 {
+			open, fits := turns[len(turns)-1].Open, []string{}
+			for _, c := range open {
+				if c = strings.TrimSpace(strings.ReplaceAll(c, "\r\n", "\n")); !slices.Contains(fits, c) && (ok && isWhole(c, shown, msg) || !ok && endOf(c, p.Text, msg) != "") {
+					fits = append(fits, c)
+				}
+			}
+			if len(fits) == 1 {
+				if !ok {
+					text = " Bash command\n\n" + fits[0] + "\n\n" + strings.TrimPrefix(p.Text, endOf(fits[0], p.Text, msg)+"\n\n")
+				} else if leftOut.MatchString(shown[strings.LastIndex(shown, "\n")+1:]) {
+					text = strings.Replace(p.Text, shownBlock(p.Text), fits[0], 1)
+				}
+				return text, "Approve Bash: " + fits[0]
+			}
+			if len(open) > 0 && msg == "" { // it asks for something else than it seems, which makes it doubtful
+				full = "Approve Bash: " + open[0]
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return "", cmp.Or(msg, full)
+}
+
+var leftOut = regexp.MustCompile(`(?i)^\s*[…⋯]\s*\(?\+?(\d+) (?:more )?lines?\b[^\n]*$`)
+
+// isWhole tells whether command is the one of which a menu shows the beginning,
+// or all: as many lines as it says have to be missing, and what the CLI reports,
+// which can be cut too, has to be the same.
+func isWhole(command, shown, msg string) bool {
+	if !isReported(command, msg) {
+		return false
+	}
+	lines := strings.Split(shown, "\n")
+	m := leftOut.FindStringSubmatch(lines[len(lines)-1])
+	if m == nil {
+		_, _, same := reported(shown, "Approve Bash: "+command)
+		return same
+	}
+	hidden, _ := strconv.Atoi(m[1])
+	all := strings.Split(command, "\n")
+	return hidden > 0 && hidden < len(all) && (strings.TrimSpace(all[len(all)-hidden-1]) == "") == (len(lines) > 1 && strings.TrimSpace(lines[len(lines)-2]) == "") && bare(strings.Join(all[:len(all)-hidden], "")) == bare(strings.Join(lines[:len(lines)-1], ""))
+}
+
+// isReported tells whether a report can be about command. No report says nothing
+// against that.
+func isReported(command, msg string) bool {
+	said, short := strings.CutSuffix(askedOnMenu.ReplaceAllString(msg, ""), "…")
+	return msg == "" || askedOnMenu.MatchString(msg) && strings.HasPrefix(bare(command), bare(said)) && (short || bare(command) == bare(said))
+}
+
+// endOf returns the first paragraphs of a menu that began above the top of the
+// screen, if they are the end of command: Claude Code shows long ones in full.
+func endOf(command, text, msg string) (end string) {
+	parts := strings.Split(text, "\n\n")
+	for i := range parts[:len(parts)-1] {
+		if s := strings.Join(parts[:i+1], "\n\n"); len(bare(s)) >= 40 && strings.HasSuffix(bare(command), bare(s)) {
+			end = s
+		}
+	}
+	if !isReported(command, msg) || !strings.HasSuffix(strings.ToLower(strings.TrimSpace(text)), "do you want to proceed?") {
+		return ""
+	}
+	return end
+}
+
+// shownBlock is the part of a menu with the command, as it stands there.
+func shownBlock(text string) string {
+	for _, ask := range []*regexp.Regexp{claudeAsks, codexAsks, agyAsks} {
+		if m := ask.FindStringSubmatch(text); m != nil {
+			return m[len(m)-1]
+		}
+	}
+	return ""
 }
 
 func dedent(s string) string {

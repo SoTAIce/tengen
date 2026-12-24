@@ -69,13 +69,16 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 		models := ""
 		seen := map[string]bool{}
 		for _, m := range t.Team {
-			if !seen[m.Agent] {
+			switch {
+			case !seen[m.Agent]:
 				ids = append(ids, m.Agent)
+				if m.Model != "" {
+					models += " Without it, " + m.Agent + " uses " + m.Model + "."
+				}
+			case m.Model != "":
+				models += " " + m.Agent + " can also use " + m.Model + "."
 			}
 			seen[m.Agent] = true
-			if m.Model != "" {
-				models += " " + m.Agent + " uses " + m.Model + " by default."
-			}
 		}
 		out := []Tool{}
 		if role == agent.Helper {
@@ -110,7 +113,8 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 		"It works in the same folder as you, can read and edit the files there, and sees nothing of this conversation. "+
 		"The call returns when it is done, which can take many minutes. Calls can run in parallel if the agents do not edit the same files.",
 		param{name: "agent", about: "Which agent should do it: " + known(ids), oneOf: ids},
-		param{name: "task", about: "The complete task, with all context, file paths and what to report back"})}
+		param{name: "task", about: "The complete task, with all context, file paths and what to report back"},
+		param{name: "model", about: "Which model of that agent, only if the user names one", optional: true})}
 }
 
 // CallTool runs a tool for the agent in terminal id. Ending ctx gives up.
@@ -132,7 +136,7 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason} {
 		*s = strings.TrimSpace(*s)
 	}
-	a.Agent = h.agents.ByName(a.Agent)
+	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)
 	switch name {
 	case "plan":
 		return h.proposePlan(ctx, t, a.Plan)
@@ -149,7 +153,7 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 	case "ask_lead":
 		return h.askLead(ctx, t, a.Question)
 	}
-	return h.Delegate(ctx, id, a.Agent, a.Task)
+	return h.Delegate(ctx, id, a.Agent, a.Model, a.Task)
 }
 
 func known(ids []string) string {

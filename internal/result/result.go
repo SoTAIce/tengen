@@ -5,6 +5,7 @@ package result
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,6 +28,12 @@ type Turn struct {
 	Model  string    `json:"model,omitempty"`
 	Start  time.Time `json:"start,omitzero"`
 	End    time.Time `json:"end,omitzero"` // of the last thing it did
+	// Open is what it has begun to do and has no result of yet: a command, or
+	// the name of another tool.
+	Open []string `json:"-"`
+	// Unfinished is true if it had said something, but was still in the middle
+	// of the work: that is no answer yet.
+	Unfinished bool `json:"unfinished,omitempty"`
 }
 
 // Step is one thing an agent did: "run", "edit", "read", "search", "web",
@@ -282,6 +289,8 @@ var added = regexp.MustCompile(`^(<(command-|local-command-|bash-|task-notificat
 func claude(next lines) ([]Turn, error) {
 	var t talk
 	current := ""
+	var open []struct{ id, what string }
+	opened := "" // the message that these belong to
 	err := each(next, func(l struct {
 		Type                                  string
 		IsMeta, IsSidechain, IsCompactSummary bool
@@ -312,9 +321,27 @@ func claude(next lines) ([]Turn, error) {
 				t.ask(s, l.Timestamp)
 			}
 			t.seen(l.Timestamp, "")
+			var parts []struct {
+				ID string `json:"tool_use_id"`
+			}
+			json.Unmarshal(l.Message.Content, &parts)
+			for _, p := range parts {
+				for i := range open {
+					if open[i].id == p.ID {
+						open = slices.Delete(open, i, i+1)
+						break
+					}
+				}
+			}
+			if s != "" { // what was cut off before has no result
+				open = nil
+			}
 		case "assistant": // one message is spread over several lines
 			if l.Message.Model == "<synthetic>" && s == "No response requested." {
 				return // written when a conversation is opened again
+			}
+			if l.Message.ID == "" || l.Message.ID != opened { // it goes on only with all results
+				open, opened = nil, l.Message.ID
 			}
 			t.answer(s, l.Message.ID != "" && l.Message.ID == current)
 			if s != "" {
@@ -322,17 +349,27 @@ func claude(next lines) ([]Turn, error) {
 			}
 			t.seen(l.Timestamp, l.Message.Model)
 			var parts []struct {
-				Type, Name string
-				Input      json.RawMessage
+				Type, Name, ID string
+				Input          json.RawMessage
 			}
 			json.Unmarshal(l.Message.Content, &parts)
 			for _, p := range parts {
+				if p.Type == "tool_use" {
+					var run struct{ Command string }
+					json.Unmarshal(p.Input, &run)
+					open = append(open, struct{ id, what string }{p.ID, cmp.Or(run.Command, p.Name)})
+				}
 				if p.Type == "tool_use" && p.Name != "ToolSearch" && p.Name != "TodoWrite" && p.Name != "AskUserQuestion" {
 					t.step(describe(p.Name, p.Input))
 				}
 			}
 		}
 	})
+	if n := len(t.turns); n > 0 {
+		for _, o := range open {
+			t.turns[n-1].Open, t.turns[n-1].Unfinished = append(t.turns[n-1].Open, o.what), true
+		}
+	}
 	return t.end(), err
 }
 

@@ -705,6 +705,8 @@ exec "$@"`
 // suggestVar lets Claude Code suggest what the user may say next.
 const suggestVar = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
 
+const agyReportsVar = "AGY_CLI_OSC7501"
+
 func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup string, resume bool) error {
 	start := agent.Start{Agent: t.Agent, Prompt: t.Prompt, Session: t.SessionID, Resume: resume, Worktree: !w.Main, Model: t.Model, Subagents: t.Subagents && !resume, Planning: t.Planning, Planned: t.Planned}
 	if !resume {
@@ -728,6 +730,11 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	suggests := t.Agent == "claude" && t.Parent == ""
 	if _, set := os.LookupEnv(suggestVar); suggests && !set {
 		env = append(env, suggestVar+"=true")
+	}
+	// It asks first whether the terminal wants its reports, and the console of
+	// Windows can lose the answer.
+	if _, set := os.LookupEnv(agyReportsVar); t.Agent == "antigravity" && !set {
+		env = append(env, agyReportsVar+"=on")
 	}
 	if exe, err := os.Executable(); err == nil {
 		// Lets agents call the narwhal CLI to start and watch other agents. The
@@ -755,8 +762,9 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		Task: t.Prompt != "" && h.agents.Get(t.Agent).Reports,
 		Answered: func() bool {
 			turns, err := h.Result(t.ID)
-			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != ""
+			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != "" && len(turns[len(turns)-1].Open) == 0
 		},
+		Asked:    func(p *term.Prompt, msg string) (string, string) { return h.whatAsked(t.ID, p, msg) },
 		Suggests: suggests,
 		OnChange: func() { h.sessionChanged(t.ID, t.Parent != "") }})
 	if err != nil {

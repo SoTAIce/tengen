@@ -403,3 +403,25 @@ func TestNestedHelpers(t *testing.T) {
 		t.Errorf("%+v %+v", s.Terminals, s.Workspaces)
 	}
 }
+
+// The user has given parts to two models of one agent.
+func TestNamedModels(t *testing.T) {
+	e := team(t, true, false)
+	if err := e.hub.editTerminal(e.lead, func(t *store.Terminal) {
+		t.Team = []store.Member{{Agent: "codex", As: "Codex"}, {Agent: "codex", Model: "gpt-6.2-sol", As: "GPT-6.2-Sol"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.refused("@Codex is default, @GPT-6.2-Sol is gpt-6.2-sol", "start", ToolArgs{Agent: "codex", Task: "true"})
+	for given, want := range map[ToolArgs]string{
+		{Agent: "codex", Model: "default"}:     "",
+		{Agent: "codex", Model: "GPT-6.2-Sol"}: "gpt-6.2-sol",
+		{Agent: "@GPT-6.2-Sol"}:                "gpt-6.2-sol",
+	} {
+		given.Task = "true"
+		id := strings.Fields(e.ok("Started helper", "start", given))[2]
+		if x := must(e.hub.terminal(id)); x.Agent != "codex" || x.Model != want {
+			t.Errorf("%+v: %s %q", given, x.Agent, x.Model)
+		}
+	}
+}

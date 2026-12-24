@@ -4,13 +4,15 @@
 
 ## 状态是怎么来的
 
-agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己的状态，Narwhal 应答探测并解析。如果这些信号没有传到（旧版 Windows 的控制台可能会丢掉），就看标题和输出，再看会话记录里最后一个请求有没有回答：停下来却没有回答，就算在等你。其他 agent 按输出推测：有输出算工作中，安静 3 秒算完成，因此可能误判。
+agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己的状态，Narwhal 应答探测并解析。Claude Code 和 Antigravity 会先问终端是否支持，而 Windows 的控制台可能会丢掉这个回答，它们就不汇报了。Antigravity 用环境变量 `AGY_CLI_OSC7501=on` 直接打开；Claude Code 没有这样的开关，所以在它没有汇报时，从画面上认出带有按键说明的菜单，算作在等你。标题说它停下时，也要过 1 秒还没有菜单才算完成。其余的看标题和输出，再看会话记录里最后一个请求有没有回答：停下来却没有回答，就算在等你。其他 agent 按输出推测：有输出算工作中，安静 3 秒算完成，因此可能误判。
 
 最终回答读自各 CLI 保存在本机的会话记录（`~/.claude`、`~/.codex`、`~/.gemini/antigravity-cli`），Narwhal 只读不改。这些格式没有公开承诺，CLI 大改版后可能需要跟着更新；读不到时仍可看终端。
 
 ## 批准是怎么做的
 
 各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选时逐项勾选，每一步都看画面确认；自己写的答案要先出现在画面上，才会提交。读不出来的提问仍在命令行里回答。
+
+命令行只显示长命令的开头时，完整的命令取自会话记录：开头、隐藏的行数和 CLI 报告的内容都对得上，而且只有一条符合，才会显示出来；对不上就标明没有显示全。帮手要你批准时，卡片出现在负责人的会话里。
 
 卡片上的说明来自对菜单文字的解析（`web/app.js` 的 `readMenu`）。认不出格式时显示原文，认出时也不会丢掉任何一行。
 
@@ -44,7 +46,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 
 启动 Claude Code 和 Codex 时，Narwhal 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`start`、`wait`、`message`、`merge`，帮手是 `ask_lead`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `narwhal delegate` 和 `narwhal team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `narwhal agy-state` 报告，这是它官方提供的窗口标题脚本接口。
 
-可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。
+可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。默认型号只用来显示：Claude Code 看它自己列出的默认项和设置文件，Codex 问 `app-server` 的 `config/read` 与 `model/list`，Antigravity 只知道你用 `/model` 选过的。没选型号时，启动命令里不会带上型号。
 
 ## 代码结构
 

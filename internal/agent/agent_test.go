@@ -198,6 +198,60 @@ func TestModels(t *testing.T) {
 	}
 }
 
+func TestDefaultModels(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_MODEL", "")
+	put := func(path, text string) {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(text), 0o755)
+	}
+	codex := func(chosen string) {
+		put(bin+"/codex", `#!/bin/sh
+[ "$1" = debug ] && { echo '{"models":[{"slug":"g-1","display_name":"G 1","visibility":"list"},{"slug":"g-2","display_name":"G 2","visibility":"list"}]}'; exit; }
+[ "$1" = app-server ] || exit 1
+echo '{"id":1,"result":{}}'
+echo '{"id":2,"result":{"data":[{"id":"g-1","model":"g-1","isDefault":false},{"id":"g-2","model":"g-2","isDefault":true}]}}'
+echo '{"id":3,"result":{"config":{"model":`+chosen+`}}}'
+cat > /dev/null
+`)
+	}
+	codex("null")
+	put(bin+"/claude", `#!/bin/sh
+echo '{"response":{"response":{"models":[{"value":"default","resolvedModel":"c-big","description":"Big 1"},{"value":"small","resolvedModel":"c-small","description":"Small 1"}]}}}'
+`)
+	put(bin+"/agy", "#!/bin/sh\nprintf 'one\\tOne (High)\\n'\n")
+	r, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(claude, codex, antigravity string) {
+		t.Helper()
+		r.AskAgain()
+		r.RefreshModels(t.Context())
+		if a, b, c := r.Default("claude"), r.Default("codex"), r.Default("antigravity"); a != claude || b != codex || c != antigravity {
+			t.Errorf("%q %q %q, want %q %q %q", a, b, c, claude, codex, antigravity)
+		}
+	}
+	check("c-big", "g-2", "")
+	put(home+"/.claude/settings.json", `{"model":"small"}`)
+	put(home+"/.gemini/antigravity-cli/settings.json", `{"model":"One (High)"}`)
+	codex(`"g-1"`)
+	check("c-small", "g-1", "one")
+	t.Setenv("ANTHROPIC_MODEL", "c-own")
+	check("c-own", "g-1", "one")
+
+	// Agents write names in many ways.
+	for _, c := range [][4]string{{"codex", "G-1", "codex", "g-1"}, {"gpt", "g 2", "codex", "g-2"}, {"codex", "", "codex", ""}, {"codex", "new", "codex", "new"},
+		{"@G-1", "", "codex", "g-1"}, {"One (High)", "", "antigravity", "one"}, {"nobody", "", "nobody", ""}} {
+		if a, m := r.Named(c[0], c[1]); a != c[2] || m != c[3] {
+			t.Errorf("%q: %q %q", c, a, m)
+		}
+	}
+}
+
 func TestCodexKeepsNothing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

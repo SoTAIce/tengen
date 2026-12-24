@@ -482,6 +482,13 @@ exec sleep 60
 		}
 	}
 
+	if err := e.call("POST", path+"/tools/delegate", ToolArgs{Agent: "codex", Model: "GPT-6.2-Sol", Task: "three"}, nil); err != nil {
+		t.Error(err)
+	}
+	if x := e.hub.Snapshot().Terminals; x[len(x)-1].Model != "gpt-6.2-sol" {
+		t.Errorf("model: %+v", x[len(x)-1])
+	}
+
 	for _, bad := range [][2]string{{"claude", "x"}, {"gemini", "x"}, {"codex", " "}, {"codex", "crash"}} {
 		if a, err := ask(bad[0], bad[1]); err == nil {
 			t.Errorf("%v gave %q", bad, a)
@@ -501,7 +508,7 @@ exec sleep 60
 
 	// When the caller gives up, the work stops.
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _, err := e.hub.Delegate(ctx, lead, "codex", "hang"); replies <- reply{err: err} }()
+	go func() { _, err := e.hub.Delegate(ctx, lead, "codex", "", "hang"); replies <- reply{err: err} }()
 	e.until("hang", func(State) bool { _, err := os.Stat(filepath.Join(made[0].Path, "hang.pid")); return err == nil })
 	cancel()
 	if r := <-replies; r.err == nil {

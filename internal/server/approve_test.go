@@ -220,3 +220,46 @@ func TestLeadDecides(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	waits(id, "")
 }
+
+func TestWholeCommand(t *testing.T) {
+	long := "$tmp = Join-Path $env:TEMP 'e2e'\nif (Test-Path $tmp) { Remove-Item -Recurse $tmp }\nNew-Item -Path $tmp | Out-Null\n\necho 4\necho 5"
+	shown := "$tmp = Join-Path $env:TEMP 'e2e'\nif (Test-Path $tmp) { Remove-Item -Recurse $tmp }\nNew-Item -Path $tmp |\nOut-Null\n⋯ (3 lines hidden)"
+	for name, c := range map[string]struct {
+		command, shown, msg string
+		want                bool
+	}{
+		"as reported":          {long, shown, "Approve Bash: $tmp = Join-Path $env:TEMP 'e2e' if (Test-…", true},
+		"not reported":         {long, shown, "", true},
+		"another beginning":    {strings.Replace(long, "e2e", "e3e", 1), shown, "", false},
+		"more lines":           {long + "\nrm -rf /", shown, "", false},
+		"fewer lines":          {strings.TrimSuffix(long, "\necho 5"), shown, "", false},
+		"reports another":      {long, shown, "Approve Bash: ls…", false},
+		"reports only a part":  {long, shown, "Approve Bash: $tmp = Join-Path $env:TEMP 'e2e'", false},
+		"not a command":        {long, shown, "Approve Write: x", false},
+		"short":                {"ls -l", "ls -l", "", true},
+		"short, not reported":  {"ls -l; rm x", "ls -l", "", false},
+		"short, with a remark": {"ls -l", "ls -l\n\nReason: outside workspace", "", true},
+	} {
+		if got := isWhole(c.command, c.shown, c.msg); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestEndOfCommand(t *testing.T) {
+	long := "one\ntwo is a rather long line of a command\n\nthree is another long line of it"
+	menu := "two is a rather long line of a command\n\nthree is another long line of it\n\n A warning\n\n Do you want to proceed?"
+	if got := endOf(long, menu, ""); got != "two is a rather long line of a command\n\nthree is another long line of it" {
+		t.Errorf("%q", got)
+	}
+	for name, got := range map[string]string{
+		"another command":  endOf(long+" x", menu, ""),
+		"another report":   endOf(long, menu, "Approve Bash: ls…"),
+		"another question": endOf(long, strings.Replace(menu, "proceed", "make this edit", 1), ""),
+		"too short":        endOf("a\nls", "ls\n\n Do you want to proceed?", ""),
+	} {
+		if got != "" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

@@ -109,11 +109,15 @@ func (r *Registry) RefreshModels(ctx context.Context) (changed bool) {
 			cmd.WaitDelay = time.Second
 			out, _ := output(cmd)
 			models := list.parse(out)
+			def := r.askDefault(ctx, id, argv, cmd.Env, out, models)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.defaults[id] != def {
+				r.defaults[id], changed = def, true
+			}
 			if len(models) == 0 {
 				return
 			}
-			r.mu.Lock()
-			defer r.mu.Unlock()
 			before, _ := json.Marshal(r.models[id])
 			after, _ := json.Marshal(models)
 			if !bytes.Equal(before, after) {

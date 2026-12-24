@@ -29,7 +29,7 @@ func (h *Hub) Delegates(t store.Terminal) []agent.Info {
 
 // Delegate runs another agent for the agent in terminal id, in the same folder,
 // and returns its final answer. Ending ctx stops that agent.
-func (h *Hub) Delegate(ctx context.Context, id, agentID, task string) (string, error) {
+func (h *Hub) Delegate(ctx context.Context, id, agentID, model, task string) (string, error) {
 	parent, err := h.terminal(id)
 	if err != nil {
 		return "", err
@@ -47,6 +47,13 @@ func (h *Hub) Delegate(ctx context.Context, id, agentID, task string) (string, e
 		return "", fmt.Errorf("cannot delegate to %q, choose one of: %s", agentID, strings.Join(names, ", "))
 	}
 
+	if model == "default" {
+		model = ""
+	}
+	if err := h.agents.CheckModel(agentID, model); err != nil {
+		return "", err
+	}
+
 	h.delegateMu.Lock()
 	busy := 0
 	for _, t := range h.Snapshot().Terminals {
@@ -58,7 +65,7 @@ func (h *Hub) Delegate(ctx context.Context, id, agentID, task string) (string, e
 		h.delegateMu.Unlock()
 		return "", fmt.Errorf("%d delegated agents are still running, wait for one to finish", busy)
 	}
-	t, err := h.OpenTerminal(store.Terminal{WorkspaceID: parent.WorkspaceID, Agent: agentID, Prompt: task, Parent: id}, "")
+	t, err := h.OpenTerminal(store.Terminal{WorkspaceID: parent.WorkspaceID, Agent: agentID, Model: model, Prompt: task, Parent: id}, "")
 	h.delegateMu.Unlock()
 	if err != nil {
 		return "", err

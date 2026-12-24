@@ -177,6 +177,7 @@ type Prompt struct {
 	own     *string  // what stands where an own answer goes, nil if there is no place for it yet
 	at      int      // the option that is marked now, or len(Options) for the submit row
 	submit  bool     // there is such a row
+	sure    bool     // the program says below which keys answer it
 }
 
 // Option is one line of a menu.
@@ -201,6 +202,8 @@ var (
 	writeIn    = regexp.MustCompile(`(?i)^(type something( else)?|write-in|other)\s*(\.{1,3}|…|:)?$`)
 	ticks      = regexp.MustCompile(`\s*[✔✓☑☒☐]`)
 	submitLine = regexp.MustCompile(`^[\s│┃|]*([❯›>▶→•●]\s*)?(?:Submit|Next)[\s│┃|]*$`)
+	// menuKeys stand below a menu, and not below a text that looks like one.
+	menuKeys   = regexp.MustCompile(`(?i)↑/↓|\b(enter|return) to (select|confirm|submit|continue)\b|\btab to amend\b|^\W*esc to (cancel|exit|reject)\W*$`)
 	answerKeys = regexp.MustCompile(`(?i)^\s*enter submit\b.*\besc\b`)
 	// asksToRun begins a question for permission. The command below it can hold
 	// the same words, and lines across the screen, to look like another one.
@@ -286,6 +289,9 @@ func menuEndingAt(lines []string, end int) *Prompt {
 	}
 	if p.at < 0 {
 		return nil
+	}
+	for _, l := range lines[end+1:] {
+		p.sure = p.sure || menuKeys.MatchString(l)
 	}
 	p.Options[last-1].More = rest(lines[end+1 : min(end+3, len(lines))])
 	p.own = ownAnswer(p.Options[last-1].Label, lines[end+1:min(end+10, len(lines))])

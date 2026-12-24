@@ -59,6 +59,7 @@ func parseParts(paths []string, parse parser) ([]Turn, error) {
 
 func antigravity(next lines) ([]Turn, error) {
 	var t talk
+	var open []string // commands without a result yet
 	err := each(next, func(l struct {
 		Source, Type, Content, Model string
 		CreatedAt                    time.Time `json:"created_at"`
@@ -67,7 +68,7 @@ func antigravity(next lines) ([]Turn, error) {
 			Args map[string]any
 		} `json:"tool_calls"`
 	}) {
-		t.now = l.CreatedAt
+		t.now, open = l.CreatedAt, nil
 		switch {
 		case strings.HasPrefix(l.Source, "USER") && (l.Type == "USER_INPUT" || l.Type == "REQUEST"):
 			t.ask(userRequest(l.Content), l.CreatedAt)
@@ -87,10 +88,16 @@ func antigravity(next lines) ([]Turn, error) {
 					}
 				}
 				args, _ := json.Marshal(c.Args)
+				if s, ok := c.Args["CommandLine"].(string); ok {
+					open = append(open, s)
+				}
 				t.step(describe(c.Name, args))
 			}
 		}
 	})
+	if n := len(t.turns); n > 0 && len(open) > 0 {
+		t.turns[n-1].Open, t.turns[n-1].Unfinished = open, true
+	}
 	return t.end(), err
 }
 

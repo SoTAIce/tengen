@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -290,17 +291,29 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		return "", errors.New("submit a plan first and wait until the user approves it")
 	}
 	member := store.Member{}
-	var names []string
+	var names, asked []string
 	for _, m := range lead.Team {
-		if m.Agent == a.Agent && (member.Agent == "" || a.Model != "" && m.Model == a.Model) {
-			member = m
+		if m.Agent == a.Agent {
+			if member.Agent == "" || a.Model != "" && m.Model == a.Model {
+				member = m
+			}
+			if m.As != "" {
+				asked = append(asked, "@"+m.As+" is "+cmp.Or(m.Model, "default"))
+			}
 		}
 		names = append(names, m.Agent)
+	}
+	if a.Model == "" && len(asked) > 1 {
+		return "", fmt.Errorf("the user has named several models of %s, so say which one this is for with model: %s", a.Agent, strings.Join(asked, ", "))
 	}
 	if member.Agent == "" {
 		return "", fmt.Errorf("%q is not in your team, choose one of: %s", a.Agent, strings.Join(names, ", "))
 	}
-	if a.Model != "" {
+	if a.Model == "default" {
+		if slices.ContainsFunc(lead.Team, func(m store.Member) bool { return m.Agent == a.Agent && m.Model == "" }) {
+			member.Model = ""
+		}
+	} else if a.Model != "" {
 		member.Model = a.Model
 	}
 	if err := h.agents.CheckMember(member); err != nil {
@@ -538,7 +551,7 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 		return text + "\n\n---\n\nStill at work: " + strings.Join(busy, "; ") + ". Call wait again for them.", nil
 	}
 	if text != "" {
-		return text + "\n\n---\n\nNo other helper is at work.", nil
+		return text + "\n\n---\n\nNo other helper is at work. Once you need nothing more from them, merge what you want, check it, and end with the final report for the user.", nil
 	}
 	text = "No helper is at work and there is no news."
 	for _, t := range h.helpers(lead.ID) {

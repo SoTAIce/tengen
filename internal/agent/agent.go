@@ -107,6 +107,7 @@ type Registry struct {
 
 	mu       sync.Mutex
 	models   map[string][]Model // as listed by the CLIs
+	defaults map[string]string  // what they use when nobody chooses
 	asked    time.Time
 	options  map[string]bool // see hasOption
 	accounts accounts
@@ -120,7 +121,7 @@ func Load(home string) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Registry{home: home, self: self, defs: map[string]Def{}, models: map[string][]Model{}, options: map[string]bool{}, usage: map[string]*Usage{}}
+	r := &Registry{home: home, self: self, defs: map[string]Def{}, models: map[string][]Model{}, defaults: map[string]string{}, options: map[string]bool{}, usage: map[string]*Usage{}}
 	r.loadAccounts()
 	r.loadModels()
 	for id, d := range builtin {
@@ -171,12 +172,13 @@ type Info struct {
 	CanLead   bool    `json:"canLead"`
 	CanPlan   bool    `json:"canPlan"` // it can be kept from changing files while it plans
 	Models    []Model `json:"models"`
+	Default   string  `json:"default,omitempty"` // the model it uses when none is chosen, if that is known
 }
 
 func (r *Registry) List() []Info {
 	out := []Info{}
 	for id, d := range r.defs {
-		out = append(out, Info{id, d.Name, r.find(id) != nil, d.Package != "", len(d.ResumeArgs) > 0, d.canDelegate, r.CanPlan(id), r.Models(id)})
+		out = append(out, Info{id, d.Name, r.find(id) != nil, d.Package != "", len(d.ResumeArgs) > 0, d.canDelegate, r.CanPlan(id), r.Models(id), r.Default(id)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Installed != out[j].Installed {
@@ -249,8 +251,8 @@ const (
 // The same for handing parts to other models.
 const (
 	othersEN = "\n\nYou may also hand suitable parts to agents of other models with the \"delegate\" tool of the \"narwhal\" MCP server. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
-	shellEN  = "\n\nYou may also hand suitable parts to agents of other models with the shell command: narwhal delegate codex 'the task' (or claude instead of codex). It prints the answer when that agent is done, which can take many minutes. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
-	shellZH  = "\n\n你也可以用命令行把合适的部分交给其他模型的 agent：narwhal delegate codex '任务内容'（也可以把 codex 换成 claude）。它做完后命令会打印结果，可能要等很多分钟。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
+	shellEN  = "\n\nYou may also hand suitable parts to agents of other models with the shell command: narwhal delegate codex 'the task' (or claude instead of codex). Only if the user names a model, put it before the agent: --model <model>. It prints the answer when that agent is done, which can take many minutes. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
+	shellZH  = "\n\n你也可以用命令行把合适的部分交给其他模型的 agent：narwhal delegate codex '任务内容'（也可以把 codex 换成 claude）。只有用户点名某个型号时，才在 agent 前面加上 --model <型号>。它做完后命令会打印结果，可能要等很多分钟。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
 	othersZH = "\n\n你也可以用 narwhal 这个 MCP 服务的 delegate 工具，把合适的部分交给其他模型的 agent。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
 )
 

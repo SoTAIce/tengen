@@ -30,10 +30,12 @@ type rpc struct {
 
 // cmdDelegate and cmdTeam are for agents that cannot use the MCP server.
 func cmdDelegate(c *client, args []string) error {
-	if len(args) < 2 {
-		return errors.New(`usage: narwhal delegate <agent> "task"`)
+	fl := flag.NewFlagSet("delegate", flag.ContinueOnError)
+	model := fl.String("model", "", "")
+	if err := fl.Parse(args); err != nil || fl.NArg() < 2 {
+		return errors.New(`usage: narwhal delegate [--model M] <agent> "task"`)
 	}
-	return c.tool("delegate", server.ToolArgs{Agent: args[0], Task: strings.Join(args[1:], " ")})
+	return c.tool("delegate", server.ToolArgs{Agent: fl.Arg(0), Model: *model, Task: strings.Join(fl.Args()[1:], " ")})
 }
 
 const teamUsage = `usage, for agents that work in a team:

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"narwhal/internal/status"
 )
 
 func TestFindPrompt(t *testing.T) {
@@ -313,5 +316,76 @@ func TestTwoQuestions(t *testing.T) {
 		if p == nil || p.Cut != (want == "") || want != "" && p.Text != strings.TrimRight(want, "\n") {
 			t.Errorf("%q: %+v", screen, p)
 		}
+	}
+}
+
+// An agent whose reports do not arrive says in the title that it rests, though
+// it waits in a menu. An answer from before the menu does not make it done.
+const silentMenu = `
+stty raw -echo
+printf '\033]0;◐ Agent\007working'; sleep 0.3
+printf '\033]0;✳ Agent\007'; sleep 0.3
+printf '\033[H\033[2J%s\r\n\r\n❯ 1. Yes\r\n  2. No\r\n\r\nenter to select · esc to cancel\r\n' "$1"
+IFS= read -rsn1 k
+printf '\033]0;◐ Agent\007\033[H\033[2J'
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do printf '\r%s' $i; sleep 0.05; done
+printf '\033]0;✳ Agent\007'; sleep 60
+`
+
+func TestMenuWithoutReports(t *testing.T) {
+	for text, want := range map[string]Status{
+		"Which one?":              {State: status.Blocked, Kind: "question"},
+		"Do you want to proceed?": {State: status.Blocked, Kind: "permission", Msg: "approve Bash: ls"},
+	} {
+		t.Run(want.Kind, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var seen []Status
+			var s *Session
+			ready := make(chan struct{})
+			s, err := Start(Options{Argv: []string{"bash", "-c", silentMenu, "menu", text}, Agent: true, Task: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LANG=C.UTF-8"},
+				Answered: func() bool { return true }, Asked: func(*Prompt, string) (string, string) { return "", "approve Bash: ls" },
+				OnChange: func() {
+					<-ready
+					mu.Lock()
+					defer mu.Unlock()
+					if st := s.Info().Status; len(seen) == 0 || seen[len(seen)-1] != st {
+						seen = append(seen, st)
+					}
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(ready)
+			defer s.Stop()
+			for end := time.Now().Add(5 * time.Second); s.Info().Prompt == nil; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("no menu: %+v", s.Info())
+				}
+			}
+			if st := s.Info().Status; st != want {
+				t.Errorf("%+v", st)
+			}
+			if err := s.Answer(s.Info().Prompt.ID, Choice{}); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(6 * time.Second); s.Info().Status.State != status.Done; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("not done: %+v", s.Info())
+				}
+			}
+			time.Sleep(100 * time.Millisecond) // the last call comes a little later
+			mu.Lock()
+			defer mu.Unlock()
+			var states []string
+			for _, st := range seen {
+				if n := len(states); n == 0 || states[n-1] != string(st.State) {
+					states = append(states, string(st.State))
+				}
+			}
+			if got := strings.Join(states, " "); got != "working blocked working done" {
+				t.Error(got)
+			}
+		})
 	}
 }

@@ -43,6 +43,10 @@ func TestLeadKnowsUsageAndParts(t *testing.T) {
 	if got := WithoutNote(o.Prompt + note); got != o.Prompt {
 		t.Errorf("the user sees %q", got)
 	}
+	o.Team[0].Model = "gpt-x"
+	if note = roleNote(o); !strings.Contains(note, "@Codex 是 codex，型号 gpt-x") {
+		t.Error(note)
+	}
 	o.Prompt, o.Usage, o.Team[0].As = "Write it", "", ""
 	if note = roleNote(o); strings.Contains(note, "@") || strings.Contains(note, "used") {
 		t.Error(note)

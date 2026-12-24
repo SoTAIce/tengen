@@ -54,6 +54,12 @@ type Options struct {
 	// Answered checks elsewhere whether the task was done, for versions of an
 	// agent that do not report. It is called without locks held.
 	Answered func() bool
+	// Asked finds out elsewhere what a question for permission is about: the
+	// program may not have reported it, or show only a part of it, and it reports
+	// all in one line. msg is what it has reported. It returns what should stand for the text of the menu, or nothing
+	// if that is all right, and the words of a full report: "approve Bash: ls".
+	// It is called without locks held.
+	Asked func(p *Prompt, msg string) (text, full string)
 	// OnChange is called without locks held, after status, title or exit changes.
 	OnChange func()
 }
@@ -90,11 +96,17 @@ type Session struct {
 	exited     bool
 	exitCode   int
 	reply      []byte
-	screen     *screen   // nil for a plain shell
-	prompt     *Prompt   // the menu an agent waits in
+	screen     *screen // nil for a plain shell
+	prompt     *Prompt // the menu an agent waits in
+	found      *Status // that menu, if only the screen tells that it waits
+	foundID    string
+	asked      askedFor
+	gone       int       // how often it was not there any more
+	restAt     time.Time // when the title said that it rests now
 	drewAt     time.Time // when it last wrote to the screen
 	next       string    // the message that Claude Code suggests
 	look       *time.Timer
+	looking    bool // it is about to fire
 	last       Status
 	lastTitle  string
 }
@@ -121,8 +133,14 @@ func Start(o Options) (*Session, error) {
 		Title: func(t string) {
 			s.title = t
 			if st, ok := status.FromTitle(t); ok && s.opts.Agent {
-				if s.began && st == status.Idle {
-					st = status.Done
+				if st == status.Idle {
+					if s.titled == status.Working {
+						s.restAt = time.Now()
+						time.AfterFunc(restFor+10*time.Millisecond, s.notifyIfChanged)
+					}
+					if s.began {
+						st = status.Done
+					}
 				}
 				s.titled = st
 			}
@@ -227,7 +245,10 @@ func (s *Session) handleOutput(p []byte) {
 		s.screen.write(p)
 		if s.look == nil {
 			s.look = time.AfterFunc(lookAfter, s.lookForPrompt)
-		} else {
+		} else if s.found == nil { // else soon, or it would seem to wait while it draws all the time
+			s.look.Reset(lookAfter)
+		} else if !s.looking {
+			s.looking = true
 			s.look.Reset(lookAfter)
 		}
 	}
@@ -251,16 +272,91 @@ func (s *Session) handleOutput(p []byte) {
 // lookAfter is how long the screen has to rest before a menu on it counts.
 const lookAfter = 120 * time.Millisecond
 
+// restFor is how long the title has to say that an agent rests before it is
+// taken for done: it says the same when a menu is about to appear.
+const restFor = time.Second
+
+// setups are menus from before the work begins.
+var setups = regexp.MustCompile(`(?i)\b(log ?in|sign ?in|trust|theme|text style|api key)\b`)
+
+// findWait looks for a menu on the screen of an agent that does not report,
+// because its version cannot, or because the console keeps its reports, as
+// those of Windows can.
+func (s *Session) findWait() {
+	s.mu.Lock()
+	s.looking = false
+	var p *Prompt
+	if s.screen != nil && !s.exited && !s.reportsLocked() {
+		if p = s.screen.prompt(); p != nil && !p.sure {
+			p = nil
+		}
+	}
+	switch {
+	case p == nil && s.found != nil && !s.reportsLocked() && !s.exited && s.gone < 2: // it may only be drawn again
+		s.gone++
+		s.looking = true
+		s.look.Reset(lookAfter)
+		s.mu.Unlock()
+		return
+	case p == nil:
+		s.found, s.foundID, s.gone = nil, "", 0
+		s.mu.Unlock()
+		return
+	case s.foundID == p.ID:
+		s.gone = 0
+		s.mu.Unlock()
+		return
+	}
+	now := &Status{State: status.Blocked, Kind: "question"}
+	switch {
+	case permits.MatchString(p.Text):
+		now.Kind = "permission"
+	case !s.began && setups.MatchString(p.Text):
+		now.Kind = "setup"
+	}
+	s.found, s.foundID, s.gone = now, p.ID, 0
+	s.mu.Unlock()
+}
+
+// askedFor is what Asked has found out about a menu.
+type askedFor struct{ id, text, msg string }
+
+// readMenu returns the menu in which a blocked agent waits, with all that is
+// known about it. It is called with mu held, which it gives up for a while.
+func (s *Session) readMenu() *Prompt {
+	for range 3 {
+		st := s.statusLocked()
+		if s.screen == nil || st.State != status.Blocked {
+			return nil
+		}
+		p := s.screen.prompt()
+		if p == nil || s.opts.Asked == nil || st.Kind != "permission" || s.screen.clipped {
+			return p
+		}
+		if s.asked.id == p.ID {
+			if s.asked.text != "" {
+				p.Text, p.Cut = s.asked.text, false
+			}
+			return p
+		}
+		s.mu.Unlock()
+		text, msg := s.opts.Asked(p, st.Msg)
+		s.mu.Lock()
+		s.asked = askedFor{p.ID, text, msg} // and look again, for time has passed
+	}
+	return nil
+}
+
 // lookForPrompt keeps the menu up to date in which a blocked agent waits.
 func (s *Session) lookForPrompt() {
+	s.findWait()
+	defer s.notifyIfChanged()
 	s.mu.Lock()
+	menu := s.readMenu()
 	before, next := s.prompt, s.next
-	s.prompt, s.next = nil, ""
+	s.prompt, s.next = menu, ""
 	if s.screen != nil && s.opts.Suggests && s.statusLocked().State == status.Done {
 		s.next = s.screen.suggestion()
-	}
-	if s.screen != nil && s.statusLocked().State == status.Blocked {
-		s.prompt = s.screen.prompt()
 	}
 	changed := next != s.next || (before == nil) != (s.prompt == nil) || before != nil && (before.ID != s.prompt.ID || before.Cut != s.prompt.Cut)
 	s.mu.Unlock()
@@ -308,8 +404,17 @@ func (s *Session) reportedLocked() Status {
 		}
 		return st
 	}
+	if s.found != nil {
+		return *s.found
+	}
 	st := s.restLocked()
+	if s.titled != "" && (st == status.Done || st == status.Idle) && time.Since(s.restAt) < restFor {
+		return Status{State: status.Working}
+	}
 	if s.asking && st != status.Working && st != status.Blocked {
+		if s.prompt != nil && permits.MatchString(s.prompt.Text) {
+			return Status{State: status.Blocked, Kind: "permission"}
+		}
 		return Status{State: status.Blocked, Kind: "question"}
 	}
 	return Status{State: st, Reported: s.titled != ""}
@@ -393,7 +498,11 @@ type Info struct {
 func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Info{s.statusLocked(), s.title, s.exited, s.exitCode, s.prompt, s.next}
+	st := s.statusLocked()
+	if s.prompt != nil && st.Kind == "permission" && s.asked.id == s.prompt.ID && s.asked.msg != "" {
+		st.Msg = s.asked.msg
+	}
+	return Info{st, s.title, s.exited, s.exitCode, s.prompt, s.next}
 }
 
 // Done is closed after the program has exited and its output was delivered.

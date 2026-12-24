@@ -233,6 +233,8 @@ function stateText(x) {
     idle: t('空闲', 'Idle'), stopped: t('已停止', 'Stopped'),
   }[s];
 }
+// saidBy is what an agent reports about its state, for people.
+const saidBy = (x) => (/^permission prompt$/i.test(x.status.msg || '') ? '' : plain((x.status.msg || '').replace(/^approve [\w-]+: /i, '')));
 const began = (x) => (ms(x.startedAt) > ms(x.createdAt) ? x.startedAt : x.createdAt);
 function span(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -250,7 +252,9 @@ function when(iso) {
 }
 const canPlan = (id) => !!state.agents.find((a) => a.id === id)?.canPlan;
 const modelLabel = (agent, model) => state.agents.find((a) => a.id === agent)?.models?.find((m) => m.id === model)?.name || model;
-const modelName = (agent, model) => agentName(agent) + ' · ' + (modelLabel(agent, model) || t('默认型号', 'default model'));
+// usualModel is what an agent uses when none is chosen, as far as it is known.
+const usualModel = (agent) => { const id = state.agents.find((a) => a.id === agent)?.default; return id ? modelLabel(agent, id) : ''; };
+const modelName = (agent, model) => { const usual = usualModel(agent); return agentName(agent) + ' · ' + (modelLabel(agent, model) || (usual ? t(`默认（${usual}）`, `default (${usual})`) : t('默认型号', 'default model'))); };
 
 function announce(before) {
   const unread = state.terminals.filter((x) => x.unread);
@@ -264,7 +268,7 @@ function announce(before) {
     const was = old.get(x.id);
     if ((was?.unread && look(was) === look(x)) || x.judge === 'lead' || isVisible(x.id) || mode === 'wait' && !['blocked', 'error'].includes(look(x))) continue;
     const w = wsOf(x.workspaceId);
-    notify(x.id, `${stateText(x)} · ${w?.name || ''}`, (look(x) === 'done' ? x.answer : (x.status.msg || '').replace(/^approve [\w-]+: /i, '')) || agentName(x.agent));
+    notify(x.id, `${stateText(x)} · ${w?.name || ''}`, (look(x) === 'done' ? x.answer : saidBy(x)) || agentName(x.agent));
   }
 }
 // Notifications: all, only when something waits for the user, or none. The
@@ -612,7 +616,7 @@ function pickModel(anchor, now, agents, onpick) {
     const fresh = agents.map((a) => state.agents.find((b) => b.id === a.id) || a); // the list may have grown meanwhile
     items = [];
     const groups = fresh.map((a) => {
-      const all = [{ id: '', name: t('默认型号', 'Default model') }, ...(a.models || [])];
+      const usual = usualModel(a.id), all = [{ id: '', name: usual ? t(`默认（${usual}）`, `Default (${usual})`) : t('默认型号', 'Default model') }, ...(a.models || [])];
       const hits = all.filter((m) => !q || `${a.name} ${m.name} ${m.id}`.toLowerCase().includes(low));
       if (/^[a-z0-9][\w.:/@[\]-]*$/i.test(q) && !all.some((m) => m.id === q)) hits.push({ id: q, name: t(`使用“${q}”`, `Use “${q}”`), typed: true });
       if (!hits.length) return '';
@@ -636,7 +640,7 @@ function pickModel(anchor, now, agents, onpick) {
   };
   const menu = popup(anchor, 'models', input, list);
   // The CLIs are asked again what they offer, which can take some seconds.
-  const known = () => JSON.stringify(state.agents.map((a) => a.models));
+  const known = () => JSON.stringify(state.agents.map((a) => [a.models, a.default]));
   let before = known();
   api('POST', '/models').catch(() => {});
   const watch = setInterval(() => { if (!menu.isConnected) clearInterval(watch); else if (known() !== before) { before = known(); fill(); } }, 500);
@@ -746,6 +750,7 @@ class Mention {
 
 // handle is a name as it stands behind an @.
 const handle = (p) => p.label.replace(/\s+/g, '-');
+const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for a regular expression
 // mentioned finds who is named with an @ in a text, each once.
 function mentioned(text, people) {
   const out = [];
@@ -929,7 +934,10 @@ class Round {
       this.extra.textContent = kids ? t(`${kids} 个子代理`, `${kids} subagent${kids > 1 ? 's' : ''}`) : '';
     }
     const by = () => h('div', { className: 'by' }, h('span', {}, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')), y.end ? h('span', {}, when(y.end)) : '', button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(y.answer), t('已复制', 'Copied'))));
-    keep(this.out, o.live ? [] : y.answer ? [['an', y.answer + lang, () => { const md = markdown(y.answer, h); [...md.children].forEach((c, k) => c.style.setProperty('--k', Math.min(k, 6))); return h('div', { className: 'an' }, md, by()); }]]
+    // The lead of a team ends with a report. What it says before that is none.
+    const report = helpers > 0 && !x.parent && !y.unfinished && !o.busy;
+    const cut = () => h('div', { className: 'cut1' }, h('span', { className: 'dim' }, t('它停在这里，还没有给出最终答复。', 'It stopped here and has not given its final answer.')), h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => talk.say(t('请从停下的地方继续，做完后给我最终答复。', 'Go on where you stopped, and give me the final answer when it is done.'))) }, t('让它继续', 'Let it go on')));
+    keep(this.out, o.live ? [] : y.unfinished && o.end ? [['cut', y.answer + lang, () => h('div', { className: 'an' }, y.answer ? markdown(y.answer, h) : '', cut())]] : y.answer ? [['an', y.answer + report + lang, () => { const md = markdown(y.answer, h); [...md.children].forEach((c, k) => c.style.setProperty('--k', Math.min(k, 6))); return h('div', { className: report ? 'an rep1' : 'an' }, report ? h('h2', {}, t('任务报告', 'Report')) : '', md, by()); }]]
       : [['no', String(o.halted) + o.end + lang, () => h('p', { className: 'dim' }, o.end && o.halted ? t('你停止了这次回答。', 'You stopped this answer.') : o.end ? '' : t('没有回答。', 'No answer.'))]]);
     return this.el;
   }
@@ -1040,7 +1048,10 @@ class Talk {
     let { to, text } = this.box.letter;
     const named = mentioned(text, this.people('*'));
     // With more than one name the lead hands out the parts.
-    if (!this.child && named.length + !!to > 1 || !to && named.length) { text = (to ? `@${handle(to)} ` : '') + text; to = null; if (!this.child) text = (this.x.team?.length ? t('请按 @ 写明的分工安排：', 'Hand this out as the @ says: ') : t('请按 @ 写明的分工，把各部分委托给它们：', 'Delegate the parts to those named with @: ')) + '\n' + text; }
+    if (!this.child && named.length + !!to > 1 || !to && named.length) { text = (to ? `@${handle(to)} ` : '') + text; to = null; if (!this.child) {
+      const which = named.filter((p) => !p.member && p.model).map((p) => `@${p.as} = ${p.agent} ${p.model}`).join(t('，', ', ')), models = which ? t(`（${which}）`, ` (${which})`) : '';
+      text = (this.x.team?.length ? t(`请按 @ 写明的分工安排${models}：`, `Hand this out as the @ says${models}: `) : t(`请按 @ 写明的分工，把各部分委托给它们${models}：`, `Delegate the parts to those named with @${models}: `)) + '\n' + text;
+    } }
     if (!to && this.x?.status.state === 'blocked') return toast(t('先处理上面的提示，写好的话会留在这里', 'Answer the question above first. Your text stays here'), true);
     const all = this.toAll && this.others().length && !to ? [this, ...this.others()] : [this];
     const ok = await act(null, () => (to ? this.pass(to, text) : Promise.all(all.map((talk) => talk.say(text)))));
@@ -1064,8 +1075,8 @@ class Talk {
       if (y.parent) openHelper(y.id);
       return true;
     }
-    if (this.x.team?.length) return this.say(t(`请把这件事交给 ${to.label}：`, `Hand this to ${to.label}: `) + text);
-    this.picked = { agent: to.agent, model: to.model, plan: false };
+    if (this.x.team?.length) { const who = to.model ? `${to.label} (${to.agent} ${to.model})` : to.label; return this.say(t(`请把这件事交给 ${who}：`, `Hand this to ${who}: `) + text); }
+    this.picked = { agent: to.agent, model: to.model || (to.agent === this.x.agent && this.x.model) || '', plan: false };
     return this.say(text);
   }
   // changes tells whether c differs from how the agent works now.
@@ -1198,7 +1209,7 @@ class Talk {
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
     const entries = turns.map((y, i) => {
       const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
-      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, events: events[i], plan: i === planAt && x.plan, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
+      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
     });
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
@@ -1217,7 +1228,9 @@ class Talk {
     if (!this.drawn && this.turns != null) { this.drawn = true; this.follow.jump(); }
 
     // The box below. A question that waits takes its place.
-    const card = menu ? this.card = this.card?.key === x.id + menu.id + menu.cut + x.judge + lang ? this.card : { key: x.id + menu.id + menu.cut + x.judge + lang, el: askCard(x) } : this.card = null;
+    // The conversation of the lead next to this one asks it already.
+    const atLead = this.child && menu && [...(talks.get(topOf(x)?.workspaceId)?.calls.children || [])].some((el) => el.matches('.ask') && el.dataset.id === x.id && el.getClientRects().length);
+    const card = menu && !atLead ? this.card = this.card?.key === x.id + menu.id + menu.cut + x.judge + lang ? this.card : { key: x.id + menu.id + menu.cut + x.judge + lang, el: askCard(x) } : this.card = null;
     const typed = this.box.el.contains(document.activeElement);
     keep(this.asks, card ? [[card.key + (card.n ||= ++drawnCards), '', () => card.el]] : []);
     this.foot.hidden = !!w.parent && !this.child;
@@ -1233,7 +1246,7 @@ class Talk {
     const stuck = s === 'blocked' && !menu || !this.child && !this.turns?.length && !x.running;
     this.box.text.disabled = stuck && !typed;
     const later = x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'it reads this when its current work is done') : t('它做完这一步就会看到', 'it reads this after its current step');
-    this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
+    this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : atLead ? t('在负责人的会话里决定', 'Decide in the conversation of the lead') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
       : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`让${gap(name)}接着做`, `Give ${name} more to do`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
     this.box.text.setAttribute('aria-label', this.child ? t(`对${gap(name)}说`, `Message to ${name}`) : t('消息', 'Message'));
     this.box.ghost.offer(s === 'done' && !this.sent ? x.next || '' : '');
@@ -1262,12 +1275,12 @@ class Talk {
   // drawCalls shows above the box of a lead which helpers wait for the user.
   drawCalls(x, crew) {
     const need = this.child || !crew ? [] : crewOf(x).map(({ y }) => y).filter((y) => look(y) === 'blocked');
-    keep(this.calls, need.map((y) => [y.id + (y.menu?.id || ''), JSON.stringify([y.menu, y.status, y.name, lang]), () => {
-      const m = y.menu && readMenu(y.menu, y.status.msg);
-      // Only what is seen in full can be allowed from here.
-      const short = m?.once >= 0 && m.kind === 'run' && !y.menu.cut && !m.extra.length && m.body.length <= 60 && !m.body.includes('\n');
-      return h('div', { className: 'note2' }, mark('blocked'), h('b', { className: 'el' }, roleName(y)), h('span', { className: 'el g1' }, stateText(y), ' ', short ? h('code', {}, m.body) : h('span', { className: 'dim' }, m?.about || y.status.msg || '')),
-        short ? h('button', { type: 'button', className: 'btn', onclick: (e) => answerMenu(e.currentTarget, y, { option: m.once }, 'allow', m.about) }, t('允许这一次', 'Allow once')) : '', h('button', { type: 'button', className: 'btn', 'data-id': y.id, onclick: () => openHelper(y.id) }, t('打开', 'Open')));
+    // The first is asked here in full, as if one had opened that helper.
+    keep(this.calls, need.map((y, i) => [y.id + (y.menu?.id || '') + !i, JSON.stringify([y.menu, y.status, y.judge, y.name, lang]), () => {
+      if (y.menu && !i) return askCard(y);
+      const about = y.menu && readMenu(y.menu, y.status.msg)?.about || saidBy(y);
+      return h('div', { className: 'note2' }, mark('blocked'), h('b', { className: 'el' }, roleName(y)), h('span', { className: 'el g1' }, stateText(y), ' ', h('span', { className: 'dim' }, about)),
+        h('button', { type: 'button', className: 'btn', 'data-id': y.id, onclick: () => openHelper(y.id) }, t('打开', 'Open')));
     }]));
   }
 
@@ -1484,7 +1497,7 @@ function askCard(y) {
   const cut = m.cut ? h('p', { className: 'amb warn1' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.')) : '';
 
   if (!question) {
-    const about = read.about || y.status.msg || '', always = m.options.map((o, i) => [wholeOption(o), i]).filter(([o]) => !['once', 'no'].includes(optionKind(o)));
+    const about = read.about || saidBy(y), always = m.options.map((o, i) => [wholeOption(o), i]).filter(([o]) => !['once', 'no'].includes(optionKind(o)));
     const main = always.find(([o]) => optionKind(o) === 'always'), others = always.filter((a) => a !== main);
     const tick = main && h('input', { type: 'checkbox' });
     const what = read.kind === 'file' ? t('想改动一个文件', 'wants to change a file') : t('想运行一条命令', 'wants to run a command');
@@ -1500,7 +1513,7 @@ function askCard(y) {
     return el;
   }
 
-  const asked = y.status.kind === 'question', q = asked ? readQuestion(m.text) : null, about = q ? plain(q.ask) : y.status.msg || '';
+  const asked = y.status.kind === 'question', q = asked ? readQuestion(m.text) : null, about = q ? plain(q.ask) : saidBy(y);
   const said = (list, text) => `${about} → ${[...list.map((i) => m.options[i].label), text].filter(Boolean).join(t('、', ', '))}`;
   const pick = (i) => { const kind = asked ? '' : optionKind(wholeOption(m.options[i])); answer({ option: i }, asked ? 'answer' : kind === 'no' ? 'deny' : kind === 'always' ? 'always' : kind ? 'allow' : 'answer', asked ? said([i]) : about || m.options[i].label); };
   const send = () => { const text = draft.text.trim(); if (m.multi ? draft.on.size || text : text) answer({ options: [...draft.on].sort(), text }, 'answer', said([...draft.on].sort(), text)); };
@@ -1752,13 +1765,28 @@ const start = {
   people: (word) => byModel(usable(), word, '').map((p) => ({ ...p, hint: p.hint || (p.model ? '' : t('写明由它做哪部分', 'Say which part it does')) })),
   // asked is how the task will be started, with what the text says about it.
   asked() {
-    const n = this.now, who = mentioned(this.box.value, this.people('*')).map(({ agent, model, as }) => ({ agent, model, as }));
+    const n = this.now, named = mentioned(this.box.value, this.people('*')).map(({ agent, model, as }) => ({ agent, model, as }));
+    // The name of an agent alone means the model that was chosen for it here.
+    const chosen = n.way === 'each' ? n.each : n.way === 'one' && named.length === 1 ? [n.one] : n.way === 'one' ? [...n.team, n.one] : n.team;
+    const who = named.map((m) => (m.model ? m : { ...m, model: n.at[m.agent] ?? chosen.find((c) => c.agent === m.agent)?.model ?? '' }));
     if (!who.length) return { ...n, who };
     if (n.way === 'each') return { ...n, each: who.slice(0, 8), who };
     if (n.way === 'one' && who.length === 1) return { ...n, one: who[0], who };
     const can = usable().filter((a) => a.canLead), able = who.filter((m) => can.some((a) => a.id === m.agent)).slice(0, 6);
     const lead = n.way === 'team' ? n.lead : can.some((a) => a.id === n.one.agent) ? n.one : n.lead;
     return { ...n, way: 'team', lead, team: able, who };
+  },
+  // choose sets the model of one who is named in the text.
+  choose(m, model) {
+    const a = state.agents.find((x) => x.id === m.agent), own = this.people('*').filter((p) => p.agent === m.agent);
+    // Where the text names a model, the new one takes its place there.
+    if (own.some((p) => p.model && handle(p).toLowerCase() === m.as.toLowerCase() || p.model && p.label.toLowerCase() === m.as.toLowerCase())) {
+      const next = own.find((p) => p.model === model) || own.find((p) => !p.model);
+      this.box.value = this.box.text.value.replace(new RegExp(`([@＠])${literal(m.as)}`), (_, at) => at + handle(next));
+      if (next.model) return render();
+    }
+    this.now.at[a.id] = model;
+    render();
   },
   bar: h('div', { className: 'bar1' }),
   extra: h('div', { className: 'more' }),
@@ -1768,7 +1796,7 @@ const start = {
     const known = (m) => m && can.some((a) => a.id === m.agent);
     const first = { agent: (can.find((a) => a.installed) || can[0])?.id, model: '' };
     this.now = {
-      repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
+      at: {}, repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
       each: (old.each || []).filter(known), lead: known(old.lead) ? old.lead : first, team: (old.team || []).filter(known),
       plan: old.plan !== false, decides: old.decides !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
     };
@@ -1798,15 +1826,16 @@ const start = {
         ...repos.map((r) => ['fold', r.name, () => set(() => { n.repo = r.id; })]),
         ['plus', t('添加文件夹…', 'Add a folder…'), repoDialog],
       ]) }, icon(repo ? 'fold' : 'chat'), h('span', { className: 'el' }, repo ? repo.name : t('不用文件夹', 'No folder')), icon('pick'))],
-    [eff.way === 'one' ? (named ? h('span', { className: 'pill still' }, modelName(eff.one.agent, eff.one.model)) : model(n.one, usable(), (m) => { n.one = m; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
+    [eff.way === 'one' ? (named ? model(eff.one, usable().filter((a) => a.id === eff.one.agent), (m) => this.choose(eff.who[0], m.model), t('型号', 'Model')) : model(n.one, usable(), (m) => { n.one = m; n.at = {}; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
     // Who works on it, each in a word. A click changes one; what it has used of
     // its plan stands in the hint, and below only when little is left.
     const short = (m) => (m.model ? modelLabel(m.agent, m.model) : agentName(m.agent));
+    const usual = (m) => (!m.model && usualModel(m.agent) ? h('span', { className: 'dim el' }, usualModel(m.agent)) : '');
     const about = (m) => [modelName(m.agent, m.model), usable().find((a) => a.id === m.agent)?.installed ? roomText(m.agent) : t('首次使用时自动安装', 'Installed on first use')].filter(Boolean).join(' · ');
     const from = eff.way === 'team' ? crew : usable(), list = eff.way === 'team' ? n.team : n.each, most = eff.way === 'team' ? 4 : 8;
-    const who = named ? (eff.way === 'team' ? eff.team : eff.each).map((m) => h('span', { className: 'mem still', title: about(m) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m))))
-      : [list.map((m, i) => h('span', { className: 'mem' }, h('button', { type: 'button', className: 'el', title: about(m), onclick: (e) => pickModel(e.currentTarget, m, from, (agent, name) => set(() => { list[i] = { agent, model: name }; })) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m))),
+    const who = named ? (eff.way === 'team' ? eff.team : eff.each).map((m) => h('span', { className: 'mem' }, h('button', { type: 'button', className: 'el', title: about(m), onclick: (e) => pickModel(e.currentTarget, m, from.filter((a) => a.id === m.agent), (_, name) => this.choose(m, name)) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m)), usual(m))))
+      : [list.map((m, i) => h('span', { className: 'mem' }, h('button', { type: 'button', className: 'el', title: about(m), onclick: (e) => pickModel(e.currentTarget, m, from, (agent, name) => set(() => { list[i] = { agent, model: name }; n.at = {}; })) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m)), usual(m)),
         list.length > 1 ? button('x', t(`去掉 ${short(m)}`, `Remove ${short(m)}`), () => set(() => list.splice(i, 1))) : '')),
       list.length < most ? button('plus', t('再加一个', 'Add one'), () => set(() => { const rest = from.filter((a) => a.canLead && !list.some((m) => m.agent === a.id)); list.push({ agent: (rest[0] || from[0]).id, model: '' }); }), { className: 'ib add1' }) : ''];
     const spent = (eff.way === 'one' ? [eff.one] : eff.way === 'each' ? eff.each : [eff.lead, ...eff.team]).filter((m, i, l) => roomOf(m.agent)?.used >= 90 && l.findIndex((o) => o.agent === m.agent) === i);
@@ -1819,7 +1848,7 @@ const start = {
       spent.length ? h('p', { className: 'low1' }, spent.map((m) => { const u = roomOf(m.agent), when = u.resets ? inTime(u.resets) : ''; return h('span', {}, u.used >= 99.5 ? t(`${agentName(m.agent)} 的额度已用完${when ? '，' + when : ''}`, `The plan of ${agentName(m.agent)} is used up. ${when}`) : t(`${agentName(m.agent)} 的额度快用完了${when ? '，' + when : ''}`, `Little is left of the plan of ${agentName(m.agent)}. ${when}`)); })) : '');
   },
   async run() {
-    const n = this.asked(), alone = n.who.length === 1 && n.way !== 'team', words = alone ? this.box.value.replace(new RegExp(`[@＠]${n.who[0].as.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s，,：:]*`), '').trim() : this.box.value;
+    const n = this.asked(), alone = n.who.length === 1 && n.way !== 'team', words = alone ? this.box.value.replace(new RegExp(`[@＠]${literal(n.who[0].as)}[\\s，,：:]*`), '').trim() : this.box.value;
     if (!words) return toast(t('还没写要做什么', 'Say what should be done'), true);
     if (this.busy) return;
     this.busy = true;
@@ -1829,6 +1858,7 @@ const start = {
     this.busy = false;
     if (!made) return;
     this.box.value = '';
+    this.now.at = {};
     this.key = '';
     state = await api('GET', '/state');
     view.face = 'chat';
@@ -1853,7 +1883,7 @@ function renderHome() {
       const s = overall(x.terms), lead = x.terms.findLast((y) => look(y) === s && !y.parent) || x.terms.find((y) => look(y) === s), kept = x.list.some((w) => w.accepted) && s === 'done';
       return h('button', { type: 'button', className: 'tr ' + s, 'data-id': x.id, oncontextmenu: (e) => taskMenu(e, x), onclick: () => openTask(x.id), onkeydown: (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); const l = [...board.querySelectorAll('.tr')]; l[l.indexOf(e.currentTarget) + d]?.focus(); } } },
         mark(kept ? 'kept' : s, stateText(lead)),
-        h('span', { className: 't1' }, h('b', { className: 'el' }, x.name), h('span', { className: 'el ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, s === 'blocked' ? `${agentName(lead.agent)} ${lead.status.msg || stateText(lead)}` : s === 'error' ? lead.status.msg || stateText(lead) : s === 'working' ? lead.status.msg : lead.answer)),
+        h('span', { className: 't1' }, h('b', { className: 'el' }, x.name), h('span', { className: 'el ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, s === 'blocked' ? `${agentName(lead.agent)} ${saidBy(lead) || stateText(lead)}` : s === 'error' ? saidBy(lead) || stateText(lead) : s === 'working' ? lead.status.msg : lead.answer)),
         h('span', { className: 'ags dim' }, [...new Set([...x.terms, ...x.copies.flatMap((w) => termsOf(w.id))].filter((y) => y.agent !== 'shell').map((y) => y.agent))].map((a) => agentIcon(a)), h('span', { className: 'el' }, agentNames(x))), h('span', { className: 'fo dim el' }, x.repo?.scratch ? '' : x.repo?.name || ''), h('span', { className: 'dim el at' }, s === 'working' ? timer(began(lead)) : when(x.at)));
     }));
   };
@@ -2299,7 +2329,7 @@ function renderFrame() {
   const row = (x) => {
     const terms = taskTerms(x), s = overall(terms), x0 = terms.findLast((y) => look(y) === s && !y.parent) || terms.find((y) => look(y) === s);
     const kept = x.list.some((w) => w.accepted) && s === 'done';
-    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? x0.status.msg || stateText(x0) : s === 'working' ? x0.status.msg || t('正在处理', 'At work') : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : x0.answer || stateText(x0);
+    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? saidBy(x0) || stateText(x0) : s === 'working' ? x0.status.msg || t('正在处理', 'At work') : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : x0.answer || stateText(x0);
     const crew = [...new Set([...x.list, ...x.copies].flatMap((w) => termsOf(w.id)).filter((y) => y.agent !== 'shell').map((y) => y.agent))];
     if (renaming === x.id) {
       const done = (save) => { if (renaming !== x.id) return; renaming = null; const name = input.value.trim(); if (save && name && name !== x.name) act(null, () => editTask(x, { name })); render(); };

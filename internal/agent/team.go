@@ -117,20 +117,24 @@ func roleNote(o Start) string {
 	var parts []string
 	for _, m := range o.Team {
 		if m.As != "" {
-			parts = append(parts, "@"+m.As+pick(" is ", " 是 ")+strings.TrimSpace(m.Agent+" "+m.Model))
+			s := "@" + m.As + pick(" is ", " 是 ") + m.Agent
+			if m.Model != "" {
+				s += pick(" with model ", "，型号 ") + m.Model
+			}
+			parts = append(parts, s)
 		}
 	}
 	if len(parts) > 0 {
-		b.WriteString(pick("The user has said with @ who does which part: "+strings.Join(parts, ", ")+". Keep to that: give each of these parts to exactly that helper. Hand out only the rest as you see fit. ",
-			"用户用 @ 写明了哪部分由谁做："+strings.Join(parts, "，")+"。请照办，把这些部分交给指定的帮手，其余的再由你安排。"))
+		b.WriteString(pick("The user has said with @ who does which part: "+strings.Join(parts, ", ")+". Keep to that: give each of these parts to exactly that helper, with the model named here. Hand out only the rest as you see fit. ",
+			"用户用 @ 写明了哪部分由谁做："+strings.Join(parts, "；")+"。请照办，把这些部分交给指定的帮手和型号，其余的再由你安排。"))
 	}
 	if o.Usage != "" {
 		b.WriteString(pick("How much of their plans is used up: "+o.Usage+". Take this into account: give large parts to those with much left, only small ones or none to those above 80%, and start no more helpers than the task needs. You get new numbers whenever you start a helper. ",
 			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
 	}
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task', narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
-			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))
+		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task' (with --model <model> before the agent if a certain model is asked for), narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
+			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>）、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))
 	} else {
 		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
@@ -138,7 +142,7 @@ func roleNote(o Start) string {
 	if o.PlanFirst {
 		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
 	}
-	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself, and give one final answer.",
-		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后亲自核对，给出一个最终答复。"))
+	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself, and end with a final report. The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; what you checked, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
+		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后亲自核对，并以一份任务报告结束。用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；你核对了什么、发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))
 	return b.String()
 }
