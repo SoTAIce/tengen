@@ -107,7 +107,7 @@ func (r *Registry) RefreshModels(ctx context.Context) (changed bool) {
 				cmd.Env = env // accounts can have different models
 			}
 			cmd.WaitDelay = time.Second
-			out, _ := cmd.Output()
+			out, _ := output(cmd)
 			models := list.parse(out)
 			if len(models) == 0 {
 				return

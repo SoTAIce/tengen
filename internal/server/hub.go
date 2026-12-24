@@ -39,6 +39,7 @@ type Hub struct {
 
 	chatMu    sync.Mutex // messages of all conversations are sent one after the other
 	scratchMu sync.Mutex
+	pages     pages
 	prep      *prep // Git, when it has to be fetched first
 	quit      chan struct{}
 	jobMu     sync.Mutex
@@ -652,6 +653,7 @@ func (h *Hub) Close() {
 	}
 	h.mu.Unlock()
 	h.stopSessions(ids)
+	h.closePages()
 }
 
 // ---- terminals ----

@@ -216,7 +216,9 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 .screen, .xterm-width-cache-measure-container { text-spacing-trim: space-all; }
 
 /* Files and changes */
+.nav1 { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 6px; flex: none; border-bottom: 1px solid var(--line); } .navt { display: flex; } .nav1 input[type=text] { flex: 1; min-width: 0; height: 26px; border-radius: 13px; background: var(--up); border-color: transparent; padding: 0 12px; font-size: 12.5px; } .nav1 input[type=text]:focus { background: var(--bg); border-color: var(--edge); }
 .pvw { background: var(--side); padding: 14px; } .paper { max-width: 980px; min-height: 100%; margin: auto; padding: 18px 22px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); } .paper:has(iframe) { padding: 0; overflow: hidden; height: 100%; }
+.pvw:has(iframe) { padding: 0; } .pvw .paper:has(iframe) { border: 0; border-radius: 0; max-width: none; }
 .paper img { max-width: 100%; display: block; margin: auto; } .paper iframe { display: block; width: 100%; height: 100%; min-height: 420px; border: 0; background: #fff; } .paper .text { font: 12.5px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .review { overflow: auto; display: block; }
 .files { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; } .files .btns { padding-inline-start: 8px; } .files .btns strong { font-weight: 400; color: var(--dim); }
@@ -280,3 +282,5 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 .rename { grid-column: 2 / 4; grid-row: 1 / 3; height: 30px; min-width: 0; padding: 0 8px; }
 .it time { display: flex; align-items: center; } .it time .icon { width: 11px; height: 11px; margin-inline-end: 4px; vertical-align: -1px; }
 .toast button { pointer-events: auto; margin-inline-start: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+.stores { display: grid; gap: 10px; } .store1 { display: flex; gap: 14px; align-items: baseline; } .store1 > span:first-child { flex: 1; min-width: 0; } .store1 code { display: block; overflow-wrap: anywhere; } .pill.place { max-width: 190px; }

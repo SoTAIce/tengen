@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -110,4 +112,34 @@ func IsLink(path string) bool {
 	}
 	attrs, err := syscall.GetFileAttributes(p)
 	return err == nil && attrs&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+// Free tells how many bytes fit on the disk of dir.
+func Free(dir string) (bytes uint64, err error) {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return 0, err
+	}
+	err = windows.GetDiskFreeSpaceEx(p, &bytes, nil, nil)
+	return
+}
+
+var helpers = sync.OnceValue(func() windows.Handle {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	return job
+})
+
+// Bind ends a program, and what it has started, together with this one. It is
+// for programs that run in the background without a terminal.
+func Bind(p *os.Process) {
+	if h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(p.Pid)); err == nil {
+		windows.AssignProcessToJobObject(helpers(), h)
+		windows.CloseHandle(h)
+	}
 }

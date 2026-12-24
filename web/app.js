@@ -25,6 +25,8 @@ const DRAWINGS = {
   small: '<path d="M13 6.5H9.5V3M3 9.5h3.5V13M9.5 6.5 13 3M6.5 9.5 3 13"/>',
   x: '<path d="m4 4 8 8M12 4l-8 8"/>',
   chev: '<path d="m6 4 4 4-4 4"/>',
+  web: '<circle cx="8" cy="8" r="5.500"/><path d="M2.500 8h11M8 2.500c2 1.600 2.600 3.500 2.600 5.500S10 12 8 13.500C6 12 5.400 10 5.400 8S6 4.100 8 2.500z"/>',
+  out: '<path d="M7 3.500H3.500v9h9V9M9.500 3h3.500v3.500M13 3 7.500 8.500"/>',
   pick: '<path d="m4.500 6.500 3.500 3.500 3.500-3.500"/>',
   fold: '<path d="M2 4h4l1.500 1.500H14v7H2z"/>',
   chat: '<path d="M2.500 3.500h11v7.500H7l-3 2.500V11H2.500z"/>',
@@ -450,23 +452,66 @@ const fileList = (ws, files, onpick) => h('ul', { className: 'fl' }, files.map((
   f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))))));
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
 
-// Preview shows the files an agent made, one at a time.
-class Preview {
+// addresses finds the local servers that agents have mentioned.
+const LOCAL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{2,5}(?:\/[^\s)"'`<>\]，。；、（）]*)?/g;
+function addresses(turns) {
+  const out = new Set();
+  for (const y of (turns || []).slice(-12)) for (const s of [y.answer, ...(y.steps || []).map((p) => p.text)]) for (const m of String(s || '').match(LOCAL) || []) { const u = webAddress(m); if (u && new URL(u).port !== location.port) out.add(u); }
+  return [...out].slice(-4);
+}
+// webAddress understands what people type: a port, an address, a file.
+function webAddress(s) {
+  s = s.trim();
+  if (/^:?\d{2,5}(\/.*)?$/.test(s)) s = 'http://localhost:' + s.replace(/^:/, '');
+  else if (/^(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(s)) s = 'http://' + s;
+  else if (!/^https?:\/\//i.test(s) && /^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|app|cn|sg|ai|co|edu|gov)([:/]|$)/i.test(s)) s = 'https://' + s;
+  try { const u = new URL(s); if (!/^https?:$/.test(u.protocol)) return ''; if (/^(0\.0\.0\.0|\[::\])$/.test(u.hostname)) u.hostname = 'localhost'; return u.href; } catch { return ''; }
+}
+
+// Browser shows the files an agent made, and pages: those among the files, with
+// their scripts, and those of a server that runs on this computer.
+class Browser {
   constructor(ws) {
     this.ws = ws;
     this.bar = h('div', { className: 'fb', role: 'tablist' });
+    this.address = h('input', { type: 'text', spellcheck: false, autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); this.visit(this.address.value); } }, onfocus: () => this.address.select() });
+    this.nav = h('div', { className: 'nav1' }, this.tools = h('span', { className: 'navt' }), this.address, this.more = h('span', { className: 'navt' }));
     this.body = h('div', { className: 'bd pvw' });
-    this.el = h('div', { className: 'face' }, this.bar, this.body);
+    this.el = h('div', { className: 'face' }, this.bar, this.nav, this.body);
+    this.visited = []; // pages that were opened by hand
   }
-  show(files) {
-    const list = files.filter((f) => f.status !== 'deleted');
-    if (!list.some((f) => f.path === this.path)) this.path = (list.find((f) => /\.(html?|md)$/i.test(f.path)) || list[0])?.path;
-    paint(this.bar, list.map((f) => h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(f.path === this.path), title: f.path, onclick: () => { this.path = f.path; render(); } }, f.path.split('/').pop())), h('span', { className: 'g1' }),
-      this.path ? button('down', t('下载', 'Download'), (e) => act(e.currentTarget, async () => save(await fetchFile(this.ws, this.path), this.path.split('/').pop()))) : '');
-    const key = JSON.stringify([this.path, files.stamp]);
+  visit(text) {
+    const url = webAddress(text);
+    if (url) { this.visited = [url, ...this.visited.filter((u) => u !== url)].slice(0, 4); this.open(url); } else if (text.trim()) { this.asked = true; this.open(text.trim().replace(/^[./\\]+/, '').replaceAll('\\', '/')); }
+  }
+  open(path) { this.path = path; this.key = ''; this.address.blur(); render(); }
+  get web() { return /^https?:/.test(this.path || ''); }
+  get page() { return this.web || /\.html?([?#].*)?$/i.test(this.path || ''); }
+  show(files, turns) {
+    const list = files.filter((f) => f.status !== 'deleted'), sites = [...new Set([...addresses(turns), ...this.visited])];
+    if (!this.path || !this.web && !this.asked && !list.some((f) => f.path === this.path)) this.path = (list.find((f) => /\.html?$/i.test(f.path)) || list.find((f) => /\.md$/i.test(f.path)) || list[0])?.path || sites[0];
+    const tab = (path, label, ic) => h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(path === this.path), title: path, onclick: () => this.open(path) }, ic ? icon(ic) : '', label);
+    paint(this.bar, sites.map((u) => tab(u, u.replace(/^https?:\/\//, '').replace(/\/$/, ''), 'web')), list.map((f) => tab(f.path, f.path.split('/').pop())));
+    this.bar.hidden = !sites.length && !list.length;
+    this.address.placeholder = t('输入网址、端口号或文件名，例如 localhost:3000', 'An address, a port or a file, such as localhost:3000');
+    this.address.setAttribute('aria-label', t('地址', 'Address'));
+    if (document.activeElement !== this.address) this.address.value = this.path || '';
+    paint(this.tools, button('again', t('重新载入', 'Reload'), () => { this.key = ''; render(); }, { disabled: !this.path }));
+    paint(this.more, this.page ? button('out', t('在浏览器里打开', 'Open in your browser'), () => act(null, async () => { window.open(await this.where(), '_blank', 'noopener'); })) : '',
+      this.path && !this.web ? button('down', t('下载', 'Download'), (e) => act(e.currentTarget, async () => save(await fetchFile(this.ws, this.path), this.path.split('/').pop()))) : '');
+    const key = JSON.stringify([this.path, this.web ? '' : files.stamp, lang]);
     if (key === this.key) return;
     this.key = key;
-    if (!this.path) return this.body.replaceChildren(h('p', { className: 'nil' }, t('还没有文件。', 'No files yet.')));
+    if (!this.path) return this.body.replaceChildren(h('p', { className: 'nil' }, t('还没有文件。agent 做出网页，或你在上面输入地址后，会显示在这里。', 'Nothing here yet. Pages that the agent makes show up here, or enter an address above.')));
+    if (this.page && isLocal) {
+      this.where().then((src) => {
+        if (key !== this.key) return;
+        // Pages have an address of their own, so they cannot reach this one.
+        const frame = h('iframe', { src, title: this.path, sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads', allow: 'clipboard-write; fullscreen' });
+        this.body.replaceChildren(h('div', { className: 'paper' }, frame));
+      }, (e) => { if (key === this.key) this.body.replaceChildren(h('p', { className: 'nil' }, e.message)); });
+      return;
+    }
     fileBody(this.ws, this.path).then((f) => {
       if (key !== this.key) return f.release();
       this.release?.();
@@ -474,7 +519,15 @@ class Preview {
       this.body.replaceChildren(h('div', { className: 'paper' }, f.body));
     }, (e) => { if (key === this.key) this.body.replaceChildren(h('p', { className: 'nil' }, e.message)); });
   }
+  async where() {
+    if (this.web) return this.path;
+    this.site ||= (await api('POST', `/workspaces/${this.ws}/site`)).url;
+    const [, path, rest] = this.path.match(/^([^?#]*)(.*)$/);
+    return this.site + '/' + path.split('/').map(encodeURIComponent).join('/') + rest;
+  }
 }
+// Pages are served on this computer only.
+const isLocal = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 
 // ---------- choosing a model ----------
 
@@ -784,7 +837,7 @@ class Talk {
     this.chat = h('div', { className: 'face chat' }, wrap, this.foot);
     this.strip = h('div', { className: 'fb', role: 'tablist' });
     this.host = h('div', { className: 'host' });
-    this.preview = new Preview(this.ws);
+    this.preview = new Browser(this.ws);
     this.diff = new Diff(this.ws);
     this.flow = new Flow();
     this.panel = h('div', { className: 'panel' }, this.strip, this.host, this.preview.el, this.diff.el);
@@ -916,7 +969,7 @@ class Talk {
     const word = { working: t('工作中', 'Working'), waiting: t('在等帮手', 'Waits for helpers'), asking: t('等负责人回答', 'Waits for the lead') }[now.s] || stateText(x);
     paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1' }, agentName(x.agent) + (x.model ? ' · ' + modelLabel(x.agent, x.model) : '')),
       h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }),
-      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('预览', 'Preview')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
+      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
   }
 
   drawPanel(w, x, panel, many, readable, crew) {
@@ -929,12 +982,12 @@ class Talk {
     const tab = (on, onclick, label, close) => h('span', { className: 'tab' + (on ? ' on' : '') }, h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(on), onclick }, label), close || '');
     paint(this.strip, list.map((y) => tab(panel === 'cli' && y === at, () => pick('cli', y.id), [agentIcon(y.agent), agentName(y.agent)],
       y.agent === 'shell' ? button('x', t('关闭终端', 'Close terminal'), (e) => act(e.currentTarget, () => api('DELETE', `/terminals/${y.id}`)), { 'data-id': y.id }) : '')),
-    many ? '' : [tab(panel === 'prev', () => pick('prev'), t('预览', 'Preview')), tab(panel === 'diff', () => pick('diff'), [t('改动', 'Changes'), this.files.length ? h('span', { className: 'dim' }, this.files.length) : ''])],
+    many ? '' : [tab(panel === 'prev', () => pick('prev'), t('浏览器', 'Browser')), tab(panel === 'diff', () => pick('diff'), [t('改动', 'Changes'), this.files.length ? h('span', { className: 'dim' }, this.files.length) : ''])],
     this.child ? '' : button('plus', t('再开一个命令行', 'Open another command line'), (e) => act(e.currentTarget, async () => pick('cli', (await api('POST', `/workspaces/${w.id}/terminals`, { agent: 'shell' })).id))),
     h('span', { className: 'g1' }),
     many || !readable ? '' : [button(view.wide ? 'small' : 'big', view.wide ? t('同时显示对话', 'Show the conversation too') : t('只看这一边', 'Only this side'), () => { view.wide = !view.wide; render(); }), button('x', t('收起', 'Close the panel'), () => setPanel(''))]);
     if (this.cliShown) places.set(at.id, this.host);
-    if (panel === 'prev') this.preview.show(this.files);
+    if (panel === 'prev') this.preview.show(this.files, this.child ? this.turns : [...(this.turns || []), ...crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || [])]);
     if (panel === 'diff') this.diff.sync();
   }
 
@@ -1470,7 +1523,7 @@ function renderTask(task) {
   else { put(panesRow, talksNow); bits = now.map((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face })); }
   const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.face === id), onclick: () => { view.face = id; render(); } }, label);
   paint(head, h('h1', { className: 'el', title: task.name, 'data-id': task.id }, task.name), h('span', { className: 'dim el x' + (one ? '' : ' g1') }, task.repo?.scratch ? '' : task.repo?.name || ''),
-    one ? bits[0] : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('预览', 'Preview')), tab('diff', t('改动', 'Changes'))),
+    one ? bits[0] : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'))),
     one && !crew && !view.panel ? h('button', { type: 'button', className: 'btn', onclick: () => setPanel('cli') }, icon('term'), 'CLI') : '',
     crew && localStorage.crew === 'off' && !narrow() && helpersOf(now[0].x).length ? h('button', { type: 'button', className: 'btn', onclick: () => { delete localStorage.crew; render(); } }, icon('flow'), t('流程', 'Flow')) : '',
     task.list[0].main ? '' : button('more', t('更多', 'More'), (e) => taskMenu(e, task)));
@@ -1857,6 +1910,29 @@ addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && state && !document.querySelector('dialog[open]') && !e.target.closest('input, textarea, select, .xterm, [popover]')) { e.preventDefault(); go('new'); }
 });
 
+// storageDialog tells where everything is kept, and moves it to another disk.
+async function storageDialog() {
+  const names = { narwhal: t('Narwhal 的数据：对话列表、文件副本、装好的命令行工具', 'Narwhal: list of conversations, copies of files, installed tools'), 'claude-projects': t('Claude Code 的对话原文', 'Conversations of Claude Code'), 'codex-sessions': t('Codex 的对话原文', 'Conversations of Codex'), 'antigravity-brain': t('Antigravity 的对话原文', 'Conversations of Antigravity'), 'antigravity-conversations': t('Antigravity 的对话索引', 'Index of the conversations of Antigravity') };
+  const list = h('div', { className: 'stores' }, h('p', { className: 'dim' }, t('正在计算大小…', 'Adding up the sizes…')));
+  const to = h('input', { type: 'text', spellcheck: false, placeholder: t('例如 D:\\Narwhal', 'Such as D:\\Narwhal'), 'aria-label': t('新的位置', 'New location') }), all = h('input', { type: 'checkbox' });
+  const can = host && !places_?.now, quote = (s) => (/[^\w:\\/.-]/.test(s) ? `"${s}"` : s), shell = h('code', {});
+  const line = () => { shell.textContent = `narwhal move ${all.checked ? '--transcripts ' : ''}${quote(to.value.trim() || t('<新的文件夹>', '<new folder>'))}`; };
+  to.addEventListener('input', line); all.addEventListener('change', line); line();
+  const d = dialog(t('数据存放位置', 'Where the data is'), [list, field(t('移到这个文件夹', 'Move to this folder'), to),
+    h('label', { className: 'check' }, all, h('span', {}, t('各家的对话原文也一起移动', 'Also move the conversations of the CLIs'))),
+    h('p', { className: 'dim' }, t('原来的位置会留下一个链接，路径不变，已有的对话都能接着用。先复制并核对，再删除原来的文件。移动各家的对话原文前，请先关掉在 Narwhal 之外运行的 Claude Code、Codex 和 Antigravity。', 'A link stays at the old place, so paths and conversations go on working. Files are copied and checked before the old ones are deleted. Before you move the conversations of the CLIs, close those that run outside of Narwhal.')),
+    can ? '' : h('p', {}, t('先停止 Narwhal，再运行：', 'Stop Narwhal, then run: '), shell)], can ? t('关闭窗口并移动', 'Close the window and move') : '', async () => {
+    const path = to.value.trim();
+    if (!/^[a-z]:[\\/]./i.test(path)) { toast(t('请写完整的路径，例如 D:\\Narwhal', 'Write the full path, such as D:\\Narwhal'), true); return false; }
+    host((all.checked ? 'move+:' : 'move:') + path);
+    return true;
+  }, 'wide');
+  const got = await api('GET', '/storage').catch(() => null);
+  if (!d.isConnected || !got) return;
+  const size = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
+  list.replaceChildren(...got.map((p) => h('div', { className: 'store1' }, h('span', {}, names[p.name] || p.name, h('code', { className: 'dim' }, p.real)), h('span', { className: 'num dim' }, size(p.size)))));
+}
+
 function showLogin() {
   const input = h('input', { type: 'text', autofocus: true, required: true, placeholder: 'http://127.0.0.1:7420/#token=…' });
   app.replaceChildren(h('div', { className: 'login' }, h('h1', {}, t('需要访问令牌', 'A token is needed')),
@@ -1886,9 +1962,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // it when that is dragged or a button is pressed.
 const host = window.chrome?.webview ? (text) => window.chrome.webview.postMessage(text) : null;
 let maximized = false;
+let places_ = null; // where the program around the page can run Narwhal
 if (host) {
   document.documentElement.classList.add('framed');
   window.narwhalWindow = (max) => { maximized = max; document.documentElement.classList.toggle('max', max); render(); };
+  window.narwhalPlaces = (p) => { places_ = p; render(); };
   const grip = 5;
   const edge = (e) => (maximized ? '' : (e.clientY < grip ? 'top' : e.clientY >= innerHeight - grip ? 'bottom' : '') + (e.clientX < grip ? 'left' : e.clientX >= innerWidth - grip ? 'right' : ''));
   const shape = { top: 'ns', bottom: 'ns', left: 'ew', right: 'ew', topleft: 'nwse', bottomright: 'nwse', topright: 'nesw', bottomleft: 'nesw' };
@@ -1968,7 +2046,8 @@ function renderFrame() {
   paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (innerWidth <= 860) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
     h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
     button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['system', t('跟随系统', 'Same as the system')], ['light', t('浅色', 'Light')], ['dark', t('深色', 'Dark')]].map(([id, label]) => [(localStorage.theme || 'system') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
-      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }]])),
+      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])),
+    places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
     host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: () => host(k) }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
   if (side.querySelector('.rename') === document.activeElement && renaming) return; // a name is being written
   const scroll = side.querySelector('.tree')?.scrollTop || 0;

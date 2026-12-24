@@ -30,6 +30,7 @@ const (
 	wmSize           = 0x0005
 	wmSetFocus       = 0x0007
 	wmClose          = 0x0010
+	wmApp            = 0x8000
 	wmDestroy        = 0x0002
 	wmEraseBkgnd     = 0x0014
 	wmGetMinMaxInfo  = 0x0024
@@ -121,6 +122,9 @@ type window struct {
 	max    bool
 	closed bool
 	origin string // of our own page
+	place  string // the WSL distribution it runs in
+	list   atomic.Pointer[[]string]
+	next   errand
 }
 
 // edges maps where the page was grabbed to what Windows calls that part.
@@ -131,17 +135,22 @@ var errNoWebView = errors.New("WebView2 is not installed")
 // ownWindow shows link in a window without a title bar and returns when it has
 // been closed. If that is not possible it returns an error before anything is
 // shown. failed is called instead of returning when it only turns out later.
-func ownWindow(home, link string, failed func(error)) error {
+func ownWindow(home, link, place string, failed func(error)) (errand, error) {
 	version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil || version == "" {
-		return errors.Join(errNoWebView, err)
+		return errand{}, errors.Join(errNoWebView, err)
 	}
 	runtime.LockOSThread()
 	origin, _, _ := strings.Cut(link, "/#")
-	w := &window{file: filepath.Join(home, "window.json"), origin: origin}
+	w := &window{file: filepath.Join(home, "window.json"), origin: origin, place: place}
 	if err := w.create(); err != nil {
-		return err
+		return errand{}, err
 	}
+	go func() { // WSL can be slow to answer
+		list := distros()
+		w.list.Store(&list)
+		postMessage.Call(uintptr(w.handle), wmApp, 0, 0)
+	}()
 	late := time.AfterFunc(webviewLimit, func() { failed(errors.New("WebView2 does not start")) })
 	w.web = edge.NewChromium()
 	w.web.DataPath = filepath.Join(home, "webview")
@@ -189,7 +198,7 @@ func ownWindow(home, link string, failed func(error)) error {
 	for {
 		r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) <= 0 {
-			return nil
+			return w.next, nil
 		}
 		translateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		dispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
@@ -285,6 +294,12 @@ func (w *window) heard(text string) {
 	case "ready":
 		w.spoke.Store(true)
 		w.tell()
+	case "place", "move", "move+":
+		if what != "place" && !filepath.IsAbs(more) {
+			return
+		}
+		w.next = errand{what, more}
+		postMessage.Call(uintptr(w.handle), wmClose, 0, 0)
 	case "open": // links belong into the user's browser
 		if strings.HasPrefix(more, "https://") || strings.HasPrefix(more, "http://") {
 			openInBrowser(more)
@@ -306,6 +321,10 @@ func (w *window) maximized() bool {
 // tell lets the page draw the right button.
 func (w *window) tell() {
 	w.web.Eval(fmt.Sprintf("window.narwhalWindow?.(%t)", w.maximized()))
+	if list := w.list.Load(); list != nil {
+		raw, _ := json.Marshal(map[string]any{"now": w.place, "list": append([]string{}, *list...)})
+		w.web.Eval("window.narwhalPlaces?.(" + string(raw) + ")")
+	}
 }
 
 func (w *window) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
@@ -362,6 +381,11 @@ func (w *window) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 	case wmDPIChanged:
 		to := *(**rect)(unsafe.Pointer(&lp))
 		setWindowPos.Call(uintptr(h), 0, uintptr(to.Left), uintptr(to.Top), uintptr(to.Right-to.Left), uintptr(to.Bottom-to.Top), swpNoZOrder|swpNoActivate)
+		return 0
+	case wmApp:
+		if w.ready {
+			w.tell()
+		}
 		return 0
 	case wmClose:
 		w.closed = true

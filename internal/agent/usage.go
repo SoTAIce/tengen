@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"narwhal/internal/sys"
 	"os"
 	"os/exec"
 	"slices"
@@ -133,12 +135,24 @@ func (r *Registry) readUsage(ctx context.Context, id, account string) {
 	r.usage[key] = &now
 }
 
+// output is cmd.Output for a program that must not outlive this one.
+func output(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	sys.Bind(cmd.Process)
+	err := cmd.Wait()
+	return out.Bytes(), err
+}
+
 // converse sends lines to a program and collects what it answers.
 func converse(cmd *exec.Cmd, how usageReader) ([]byte, error) {
 	if how.done == nil {
 		var failed strings.Builder
 		cmd.Stderr = &failed
-		out, err := cmd.Output()
+		out, err := output(cmd)
 		if err != nil {
 			err = errors.New(strings.TrimSpace(failed.String()))
 			return append(out, "\n"+failed.String()...), err
@@ -156,6 +170,7 @@ func converse(cmd *exec.Cmd, how usageReader) ([]byte, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	sys.Bind(cmd.Process)
 	io.WriteString(in, strings.Join(how.lines, "\n")+"\n")
 	var out []byte
 	lines := bufio.NewReader(pipe)

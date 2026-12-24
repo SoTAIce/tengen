@@ -54,6 +54,8 @@ Usage:
 
   narwhal install <agent>                      install or update claude, codex or antigravity
                                                (missing ones are installed on first use)
+  narwhal move [--transcripts] <folder>        put the data on another disk, with the
+                                               conversations of the CLIs if you wish
 
 IDs can be shortened to any unique prefix.
 `
@@ -66,6 +68,8 @@ func Run(args []string) error {
 	switch cmd {
 	case "serve":
 		return serve(rest)
+	case "move":
+		return cmdMove(rest)
 	case "install":
 		return cmdInstall(rest)
 	case agent.RunCommand:

@@ -109,7 +109,7 @@ func run() error {
 	}
 
 	name, _ := windows.UTF16PtrFromString("Narwhal desktop")
-	_, mutexErr := windows.CreateMutex(nil, false, name)
+	mutex, mutexErr := windows.CreateMutex(nil, false, name)
 	inBrowser := len(os.Args) > 1 && os.Args[1] == browserFlag
 	first := inBrowser || !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
 	if !first {
@@ -121,14 +121,23 @@ func run() error {
 		}
 	}
 
-	d, err := connect(home, engine)
-	if err != nil {
-		return err
+	var d daemon
+	place := readPlace(home)
+	if place != "" {
+		if d, err = connectWSL(home, filepath.Join(filepath.Dir(engine), "narwhal-linux"), place); err != nil {
+			say(err.Error()+t("\n\n这次改为在 Windows 上运行。", "\n\nIt runs on Windows this time."), windows.MB_ICONWARNING)
+			place = ""
+		}
+	}
+	if place == "" {
+		if d, err = connect(home, engine); err != nil {
+			return err
+		}
 	}
 	link := d.URL + "/#token=" + d.Token
-	own := errNoWebView
+	own, next := errNoWebView, errand{}
 	if !inBrowser {
-		own = ownWindow(home, link, func(err error) { note(home, err); again() })
+		next, own = ownWindow(home, link, place, func(err error) { note(home, err); again() })
 	}
 	if own != nil {
 		if !inBrowser {
@@ -137,6 +146,9 @@ func run() error {
 		if err := show(home, link); err != nil {
 			return err
 		}
+	}
+	if next.kind != "" {
+		return next.do(home, self, engine, d, mutex)
 	}
 	if !first {
 		return nil // the other one watches over the windows

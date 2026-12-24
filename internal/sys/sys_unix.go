@@ -4,6 +4,8 @@
 package sys
 
 import (
+	"golang.org/x/sys/unix"
+
 	"errors"
 	"os"
 	"os/exec"
@@ -56,3 +58,16 @@ func IsLink(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
+
+// Free tells how many bytes fit on the disk of dir.
+func Free(dir string) (uint64, error) {
+	var s unix.Statfs_t
+	if err := unix.Statfs(dir, &s); err != nil {
+		return 0, err
+	}
+	return uint64(s.Bavail) * uint64(s.Bsize), nil
+}
+
+// Bind ends a program together with this one, where the system does not do so
+// when their connection breaks.
+func Bind(*os.Process) {}

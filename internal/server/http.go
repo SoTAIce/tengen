@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"narwhal/internal/gitx"
+	"narwhal/internal/move"
 	"narwhal/internal/store"
 	"narwhal/internal/term"
 
@@ -61,7 +62,18 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		}
 		return h.diff(ws, repo)
 	}))
+	api.HandleFunc("GET /api/storage", handle(func(*http.Request, struct{}) (any, error) {
+		places := move.Places(h.home)
+		for i := range places {
+			places[i].Size, _ = move.Size(places[i].Path)
+		}
+		return places, nil
+	}))
 	api.HandleFunc("GET /api/workspaces/{id}/file", h.serveFile)
+	api.HandleFunc("POST /api/workspaces/{id}/site", handle(func(r *http.Request, _ struct{}) (any, error) {
+		url, err := h.Site(r.PathValue("id"))
+		return map[string]string{"url": url}, err
+	}))
 	api.HandleFunc("POST /api/workspaces/{id}/accept", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Accept(r.PathValue("id"))
 	}))
@@ -236,7 +248,7 @@ func staticFiles(web fs.FS) http.Handler {
 	files := http.FileServerFS(web)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
-		hd.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		hd.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob: http://localhost:* http://127.0.0.1:* http://*.localhost:* https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "no-referrer")
 		hd.Set("Cache-Control", "no-cache")
