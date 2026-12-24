@@ -75,13 +75,17 @@ func bestPlace(work rect, dpi int32) rect {
 // fitPlace corrects a place from the last time for the screen as it is now.
 func fitPlace(r rect, before int32, work rect, dpi int32) rect {
 	wide, high := r.Right-r.Left, r.Bottom-r.Top
-	if before > 0 && before != dpi { // the same size for the eye
+	if before <= 0 { // from a version that did not know of scales
+		return bestPlace(work, dpi)
+	}
+	if before != dpi { // the same size for the eye
 		wide, high = wide*dpi/before, high*dpi/before
 	}
 	w, h := work.Right-work.Left, work.Bottom-work.Top
 	if wide > w || high > h || wide < minWide*dpi/96/2 || high < minHigh*dpi/96/2 {
 		return bestPlace(work, dpi)
 	}
+	wide, high = max(wide, min(minWide*dpi/96, w)), max(high, min(minHigh*dpi/96, h))
 	left := max(work.Left, min(r.Left, work.Right-wide))
 	top := max(work.Top, min(r.Top, work.Bottom-high))
 	return rect{left, top, left + wide, top + high}

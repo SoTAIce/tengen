@@ -28,6 +28,8 @@ const (
 	wmMove           = 0x0003
 	wmSize           = 0x0005
 	wmSetFocus       = 0x0007
+	wmShowWindow     = 0x0018
+	wmCheck          = wmApp + 5 // see whether the page is visible
 	wmClose          = 0x0010
 	wmApp            = 0x8000
 	wmDestroy        = 0x0002
@@ -39,6 +41,7 @@ const (
 	wmNCLButtonDown  = 0x00A1
 	wmDPIChanged     = 0x02E0
 	wsOverlapped     = 0x00CF0000 // with a frame, so that Windows animates and snaps it
+	wsClipChildren   = 0x02000000 // nothing is drawn over the page
 	wsMaximize       = 0x01000000
 	swpNoZOrder      = 0x0004
 	swpNoActivate    = 0x0010
@@ -135,6 +138,7 @@ type window struct {
 	file   string      // where its place on the screen is kept
 	max    bool
 	closed bool
+	early  bool   // it was closed before WebView2 was there
 	origin string // of our own page
 	place  string // the WSL distribution it runs in
 	list   atomic.Pointer[[]string]
@@ -144,6 +148,12 @@ type window struct {
 	again  func()      // called when the page has loaded
 	off    atomic.Bool // the user has to be told that Windows shows no notifications
 }
+
+// pageBrush is the colour of the page, for the moments before it is there.
+var (
+	fillRect        = user32.NewProc("FillRect")
+	pageBrush, _, _ = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateSolidBrush").Call(0x0f0e0d) // blue, green, red
+)
 
 // edges maps where the page was grabbed to what Windows calls that part.
 var edges = map[string]uintptr{"left": 10, "right": 11, "top": 12, "topleft": 13, "topright": 14, "bottom": 15, "bottomleft": 16, "bottomright": 17}
@@ -164,11 +174,21 @@ func ownWindow(home, link, place string, again bool, failed func(error)) (errand
 	if err := w.create(); err != nil {
 		return errand{}, err
 	}
+	start := failed
+	failed = func(err error) {
+		if w.early { // the user has closed it meanwhile
+			w.report("start", err)
+			os.Exit(0)
+		}
+		start(err)
+	}
 	go func() { // WSL can be slow to answer
 		list := distros()
 		w.list.Store(&list)
 		postMessage.Call(uintptr(w.handle), wmApp, 0, 0)
 	}()
+	// WebView2 leaves its windows hidden when it starts in one that is not visible.
+	w.show()
 	late := time.AfterFunc(webviewLimit, func() { failed(errors.New("WebView2 does not start")) })
 	w.web = edge.NewChromium()
 	w.web.DataPath = dataFolder(home, again)
@@ -208,8 +228,8 @@ func ownWindow(home, link, place string, again bool, failed func(error)) (errand
 	if c := w.web.GetController().GetICoreWebView2Controller2(); c != nil { // no white before the page is there
 		c.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 0x0d, G: 0x0e, B: 0x0f})
 	}
+	w.reveal(true)
 	w.web.Navigate(link)
-	w.resize()
 	late.Stop()
 	w.again = func() { keepFolder(home, w.web.DataPath) }
 	time.AfterFunc(pageLimit, func() {
@@ -218,7 +238,18 @@ func ownWindow(home, link, place string, again bool, failed func(error)) (errand
 		}
 	})
 	w.ready = true
-	w.show()
+	w.reveal(false)
+	w.focus()
+	w.tell()
+	if w.early {
+		postMessage.Call(uintptr(w.handle), wmClose, 0, 0)
+	}
+	go func() {
+		for _, wait := range []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second} {
+			time.Sleep(wait)
+			postMessage.Call(uintptr(w.handle), wmCheck, 0, 0)
+		}
+	}()
 	w.withTray()
 	return w.next, nil
 }
@@ -259,7 +290,7 @@ func (w *window) create() error {
 	}
 	work, dpi := screenAt(nil)
 	at := bestPlace(work, dpi)
-	h, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), wsOverlapped, uintptr(at.Left), uintptr(at.Top), uintptr(at.Right-at.Left), uintptr(at.Bottom-at.Top), 0, 0, uintptr(instance), 0)
+	h, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), wsOverlapped|wsClipChildren, uintptr(at.Left), uintptr(at.Top), uintptr(at.Right-at.Left), uintptr(at.Bottom-at.Top), 0, 0, uintptr(instance), 0)
 	if h == 0 {
 		return fmt.Errorf("create the window: %w", err)
 	}
@@ -314,10 +345,81 @@ func (w *window) resize() {
 	if ok, _, _ := getClientRect.Call(uintptr(w.handle), uintptr(unsafe.Pointer(&r))); ok == 0 {
 		return
 	}
-	if b, err := w.web.GetController().GetBounds(); err == nil {
+	b, err := w.web.GetController().GetBounds()
+	if err == nil {
 		b.Left, b.Top, b.Right, b.Bottom = r.Left, r.Top, r.Right, r.Bottom
-		w.web.GetController().PutBounds(*b)
+		err = w.web.GetController().PutBounds(*b)
 	}
+	w.report("size of the page", err)
+}
+
+// reveal makes the page visible in the whole window. WebView2 does nothing when
+// it believes that it is visible already; again makes it look anew.
+func (w *window) reveal(again bool) {
+	if w.web == nil || w.web.GetController() == nil {
+		return
+	}
+	c := w.web.GetController()
+	if again {
+		w.report("hide the page", c.PutIsVisible(false))
+	}
+	w.resize()
+	w.report("show the page", c.PutIsVisible(true))
+	w.report("place of the page", c.NotifyParentWindowPositionChanged())
+}
+
+const wsVisible = 0x10000000
+
+// hidden lists the windows of WebView2 that hold the page and are not visible,
+// from the outside to the inside.
+func (w *window) hidden() (out []windows.HWND) {
+	hiddenNow = nil
+	windows.EnumChildWindows(w.handle, childCallback, nil)
+	return hiddenNow
+}
+
+// Windows gives out only so many callbacks, so there is one for all calls. They
+// all come from the thread of the window.
+var (
+	hiddenNow     []windows.HWND
+	childCallback = syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+		var class [64]uint16
+		windows.GetClassName(h, &class[0], int32(len(class)))
+		if strings.HasPrefix(windows.UTF16ToString(class[:]), "Chrome_WidgetWin_") {
+			if style, _, _ := getWindowLong.Call(uintptr(h), ^uintptr(15)); style&wsVisible == 0 {
+				hiddenNow = append(hiddenNow, h)
+			}
+		}
+		return 1
+	})
+	showWindowAsync = user32.NewProc("ShowWindowAsync")
+)
+
+// check looks after the page some time after it was shown. If WebView2 still
+// hides it, its windows are shown without asking.
+func (w *window) check() {
+	if len(w.hidden()) == 0 {
+		return
+	}
+	w.reveal(true)
+	left := w.hidden()
+	w.report("the page was hidden", fmt.Errorf("%d windows of WebView2 stay hidden after another try", len(left)))
+	for _, h := range left {
+		showWindowAsync.Call(uintptr(h), windows.SW_SHOWNA) // they belong to another process
+	}
+}
+
+// report writes down what went wrong without stopping the program.
+func (w *window) report(what string, err error) {
+	if err == nil {
+		return
+	}
+	f, openErr := os.OpenFile(filepath.Join(w.home, "window.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if openErr != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s: %v\n", time.Now().Format(time.RFC3339), what, err)
 }
 
 func (w *window) eval(script string) {
@@ -466,7 +568,21 @@ func (w *window) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmEraseBkgnd:
+		var area rect
+		getClientRect.Call(uintptr(h), uintptr(unsafe.Pointer(&area)))
+		if pageBrush != 0 {
+			fillRect.Call(wp, uintptr(unsafe.Pointer(&area)), pageBrush)
+		}
 		return 1
+	case wmShowWindow:
+		if w.ready && wp != 0 {
+			w.reveal(false)
+		}
+	case wmCheck:
+		if w.ready {
+			w.check()
+		}
+		return 0
 	case wmNCActivate:
 		// Without this Windows would draw a title bar when the window loses the focus.
 		r, _, _ := defWindowProc.Call(uintptr(h), uintptr(msg), wp, ^uintptr(0))
@@ -486,8 +602,8 @@ func (w *window) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 		return 0
 	case wmSize:
 		if w.ready {
-			if wp != 1 { // minimised
-				w.resize()
+			if wp != 1 { // minimised; the page goes on, because it tells of news
+				w.reveal(false)
 			}
 			if now := wp == 2; now != w.max && wp != 1 {
 				w.max = now
@@ -514,6 +630,11 @@ func (w *window) proc(h windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmClose:
+		if !w.ready && w.web != nil { // WebView2 cannot be stopped while it starts
+			w.early = true
+			showWindow.Call(uintptr(h), windows.SW_HIDE)
+			return 0
+		}
 		w.closed = true
 		if w.ready {
 			w.spoke.Store(true)

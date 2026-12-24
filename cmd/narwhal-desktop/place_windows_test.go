@@ -40,12 +40,13 @@ func TestFitPlace(t *testing.T) {
 		dpi    int32
 		want   rect
 	}{
-		"as it was":             {rect{100, 50, 1400, 850}, 96, work, 96, rect{100, 50, 1400, 850}},
-		"from before there was": {rect{100, 50, 1400, 850}, 0, work, 96, rect{100, 50, 1400, 850}},
-		"half outside":          {rect{1500, 600, 2800, 1400}, 96, work, 96, rect{620, 232, 1920, 1032}},
-		"another scale":         {rect{2000, 100, 3000, 800}, 96, second, 144, rect{2000, 100, 3500, 1150}},
-		"too large":             {rect{0, 0, 2500, 900}, 96, work, 96, bestPlace(work, 96)},
-		"nothing":               {rect{}, 96, work, 96, bestPlace(work, 96)},
+		"as it was":     {rect{100, 50, 1400, 850}, 96, work, 96, rect{100, 50, 1400, 850}},
+		"from before":   {rect{100, 50, 1380, 910}, 0, second, 144, bestPlace(second, 144)},
+		"too small":     {rect{100, 50, 800, 450}, 96, work, 96, rect{100, 50, 960, 610}},
+		"half outside":  {rect{1500, 600, 2800, 1400}, 96, work, 96, rect{620, 232, 1920, 1032}},
+		"another scale": {rect{2000, 100, 3000, 800}, 96, second, 144, rect{2000, 100, 3500, 1150}},
+		"too large":     {rect{0, 0, 2500, 900}, 96, work, 96, bestPlace(work, 96)},
+		"nothing":       {rect{}, 96, work, 96, bestPlace(work, 96)},
 	} {
 		if got := fitPlace(c.saved, c.before, c.work, c.dpi); got != c.want {
 			t.Errorf("%s: %+v, want %+v", name, got, c.want)
