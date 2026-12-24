@@ -15,6 +15,7 @@ import (
 type TaskEdit struct {
 	Name     *string `json:"name"`
 	Pinned   *bool   `json:"pinned"`
+	Decides  *bool   `json:"decides"` // whether the lead decides on permissions
 	Archived *bool   `json:"archived"`
 }
 
@@ -64,6 +65,11 @@ func (h *Hub) EditTask(id string, e TaskEdit) error {
 			}
 			if e.Archived != nil {
 				w.Archived = *e.Archived
+			}
+		}
+		for _, t := range d.Terminals {
+			if e.Decides != nil && in[t.WorkspaceID] && len(t.Team) > 0 {
+				t.Decides = *e.Decides
 			}
 		}
 		return nil

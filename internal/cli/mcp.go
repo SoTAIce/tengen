@@ -42,6 +42,7 @@ const teamUsage = `usage, for agents that work in a team:
   narwhal team wait                                       for news from helpers
   narwhal team message <helper> "text"                    answer it or ask for more
   narwhal team merge <helper>                             take over its files
+  narwhal team decide <helper> allow|deny|user ["why"]    about a permission it asks for
   narwhal team ask "question"                             ask your lead`
 
 func cmdTeam(c *client, args []string) error {
@@ -67,6 +68,8 @@ func cmdTeam(c *client, args []string) error {
 		a.Helper, a.Message = rest[0], strings.Join(rest[1:], " ")
 	case name == "merge" && len(rest) == 1:
 		a.Helper = rest[0]
+	case name == "decide" && len(rest) > 1:
+		a.Helper, a.Decision, a.Reason = rest[0], rest[1], strings.Join(rest[2:], " ")
 	case name == "ask" && len(rest) > 0:
 		name, a.Question = "ask_lead", strings.Join(rest, " ")
 	default:

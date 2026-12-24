@@ -115,8 +115,8 @@ func roleNote(o Start) string {
 	}
 	b.WriteString(strings.Join(team, ", ") + pick(". ", "。"))
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task', narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>. ",
-			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>。"))
+		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task', narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
+			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))
 	} else {
 		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
@@ -124,7 +124,7 @@ func roleNote(o Start) string {
 	if o.PlanFirst {
 		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
 	}
-	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), take over the files you want (merge), check the work yourself, and give one final answer.",
-		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；用 merge 取回需要的文件；最后亲自核对，给出一个最终答复。"))
+	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself, and give one final answer.",
+		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后亲自核对，给出一个最终答复。"))
 	return b.String()
 }

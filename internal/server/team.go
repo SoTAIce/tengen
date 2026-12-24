@@ -43,6 +43,8 @@ type crew struct {
 	active  map[string]bool // helpers that owe their lead an answer
 	asks    map[string]*question
 	said    map[string][]string // by the user to a helper at work, which it may not have read yet
+	guarded map[string]bool     // helpers whose lead decides
+	judging map[string]*pending // permissions that helpers ask for now
 	starts  map[string]bool     // leads to start again for news, because the user is involved
 }
 
@@ -52,7 +54,7 @@ type question struct {
 }
 
 func newCrew() *crew {
-	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}}
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
 }
 
 func (c *crew) question(id string) string {
@@ -349,7 +351,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolA
 	}
 	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID}
 	if lead.Levels > 1 {
-		x.Team, x.Levels = lead.Team, lead.Levels-1
+		x.Team, x.Levels, x.Decides = lead.Team, lead.Levels-1, lead.Decides
 	}
 	t, err := h.OpenTerminal(x, repo.Setup)
 	if err != nil {
@@ -387,7 +389,10 @@ func (h *Hub) diff(w store.Workspace, r store.Repo) (*gitx.DiffResult, error) {
 
 // watch waits until a helper has answered and tells its lead.
 func (h *Hub) watch(lead string, t store.Terminal, seen int) {
+	ctx, over := context.WithCancel(context.Background())
+	go h.guard(ctx, lead, t)
 	answer, err := h.finish(context.Background(), t.ID, seen)
+	over()
 	text := ""
 	if err != nil {
 		text = fmt.Sprintf("Helper %s failed: %v", label(t), err)

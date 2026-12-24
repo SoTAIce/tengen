@@ -82,6 +82,7 @@ type Terminal struct {
 	Team        []Member   `json:"team,omitempty"`    // whom a lead may start as helpers
 	Levels      int        `json:"levels,omitempty"`  // how deep helpers may nest below it, 1 if not set
 	PlanFirst   bool       `json:"planFirst,omitempty"`
+	Decides     bool       `json:"decides,omitempty"`  // about the permissions of its helpers
 	Planning    bool       `json:"planning,omitempty"` // it may look, but not change anything yet
 	Planned     bool       `json:"planned,omitempty"`  // it has planned in this conversation before
 	Briefed     bool       `json:"briefed,omitempty"`  // it was told that it may use other models

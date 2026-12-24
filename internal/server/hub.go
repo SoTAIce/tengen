@@ -142,6 +142,9 @@ type TerminalView struct {
 	Question string       `json:"question,omitempty"` // what a helper wants to know from its lead
 	Menu     *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
 	Next     string       `json:"next,omitempty"`     // what it thinks the user may say next
+	// Judge is "lead" while the lead decides on a permission. Otherwise it tells
+	// why the user has to: "risk", "late", or what the lead said about it.
+	Judge string `json:"judge,omitempty"`
 }
 
 type State struct {
@@ -189,7 +192,7 @@ func (h *Hub) Snapshot() State {
 				t.Status = exitStatus(info)
 			}
 		}
-		t.Question = h.crew.question(t.ID)
+		t.Question, t.Judge = h.crew.question(t.ID), h.crew.judge(t.ID, asks(*t))
 		if t.PlanState == "pending" && t.Running {
 			t.Status = term.Status{State: status.Blocked, Kind: "plan", Reported: true}
 			t.Menu = nil
@@ -419,6 +422,7 @@ type NewTask struct {
 	Lead      *store.Member  `json:"lead"`
 	Team      []store.Member `json:"team"`
 	PlanFirst bool           `json:"planFirst"`
+	Decides   bool           `json:"decides"` // the lead answers most permissions of its helpers
 	// Levels is how deep helpers may nest: 1 if only the lead may start some.
 	Levels int `json:"levels"`
 }
@@ -468,7 +472,7 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 			return nil, errors.New("describe the task")
 		}
 		plan = []string{req.Lead.Agent}
-		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Levels: min(max(req.Levels, 1), maxLevels)}
+		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Decides: req.Decides, Levels: min(max(req.Levels, 1), maxLevels)}
 	}
 	if len(plan) == 0 {
 		plan = []string{agent.Shell}

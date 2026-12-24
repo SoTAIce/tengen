@@ -192,7 +192,8 @@ const repoOf = (w) => state.repos.find((r) => r.id === w.repoId);
 const goal = (w) => (repoOf(w)?.folder ? t('原文件夹', 'the folder') : w.base);
 const agentName = (id) => (id === 'shell' ? t('终端', 'Shell') : id === 'gemini' ? 'Gemini CLI' : state.agents.find((a) => a.id === id)?.name || id);
 // A delegated agent is stopped once it has answered.
-const look = (x) => (x.running || x.exitCode != null ? x.status.state : x.answer ? 'done' : 'stopped');
+// While the lead decides on a permission, nobody waits for the user.
+const look = (x) => (x.judge === 'lead' ? 'working' : x.running || x.exitCode != null ? x.status.state : x.answer ? 'done' : 'stopped');
 const rank = { blocked: 5, error: 4, working: 3, done: 2, idle: 1, stopped: 0 };
 const overall = (list) => list.map(look).sort((a, b) => rank[b] - rank[a])[0] || 'stopped';
 const mark = (s, label, agent = '') => { const el = s === 'working' ? h('span', { className: 'tusk ' + agent, 'aria-hidden': 'true' }, [0, 1, 2, 3].map((i) => h('i', { style: `--i:${i}` }))) : icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
@@ -202,6 +203,7 @@ const clock = (iso) => new Date(iso).toLocaleTimeString(lang === 'zh' ? 'zh-CN' 
 
 function stateText(x) {
   const s = look(x);
+  if (x.judge === 'lead') return t('等负责人批准', 'Waits for the lead to approve');
   if (s === 'blocked') {
     return { permission: t('等你批准', 'Needs approval'), question: t('有问题问你', 'Has a question'), auth: t('需要登录', 'Needs sign-in'), plan: t('等你确认分工', 'Has a plan for you'), setup: t('需要登录或确认', 'Needs sign-in or a confirmation') }[x.status.kind] || t('需要你', 'Needs you');
   }
@@ -236,7 +238,7 @@ function announce(before) {
   const old = new Map(before.terminals.map((x) => [x.id, x]));
   for (const x of unread) {
     const was = old.get(x.id);
-    if ((was?.unread && was.status.state === x.status.state) || isVisible(x.id)) continue;
+    if ((was?.unread && look(was) === look(x)) || x.judge === 'lead' || isVisible(x.id)) continue;
     const w = wsOf(x.workspaceId);
     const n = new Notification(`${stateText(x)} · ${w?.name || ''}`, { body: x.status.msg || x.answer || agentName(x.agent), tag: x.id });
     n.onclick = () => { window.focus(); openTask(taskIdOf(w)); };
@@ -581,6 +583,7 @@ const offset = (at, from) => { const s = Math.floor((ms(at) - ms(from)) / 1000);
 function atWork(x) {
   const s = look(x), step = talks.get(x.parent ? x.id : x.workspaceId)?.turns?.at(-1)?.steps?.at(-1);
   if (s === 'blocked') { const about = x.menu && readMenu(x.menu, x.status.msg)?.about; return { s, text: stateText(x) + (about ? (lang === 'zh' ? '：' : ': ') + about : ''), about }; }
+  if (x.judge === 'lead') return { s: 'asking', text: [stateText(x), x.menu && readMenu(x.menu, x.status.msg)?.about].filter(Boolean).join(lang === 'zh' ? '：' : ': ') };
   if (x.question) return { s: 'asking', text: t('等负责人回答', 'Waits for the lead'), about: x.question };
   if (s !== 'working') return { s, text: s === 'error' ? x.status.msg || stateText(x) : s === 'done' ? x.answer || stateText(x) : stateText(x) };
   const out = helpersOf(x).filter((y) => ['working', 'blocked'].includes(look(y))).length;
@@ -689,7 +692,7 @@ class Round {
     if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
     const first = this.live === undefined;
     this.live = o.live;
-    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '');
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
     const rows = story(steps, o.events);
     if (o.pending) rows.push({ id: 'pending', kind: 'you', mine: true, text: o.pending, at: '' });
@@ -733,7 +736,8 @@ function eventRow(r, y, x, live) {
   const line = (cls, ...kids) => h('div', { className: 'evr ' + cls }, gut, h('span', { className: 'evb' }, kids));
   const text = (cls = '') => (r.text ? h('span', { className: 'el evt ' + cls, title: r.text }, r.text) : '');
   if (r.kind === 'heard') return bubble(r.text, '', x.parent ? t('已送达', 'Delivered') : '');
-  if (['allow', 'always', 'deny', 'answer'].includes(r.kind)) return line('rc1', icon(r.kind === 'deny' ? 'x' : 'kept'), h('span', { className: 'dim' }, { allow: t('你允许了', 'You allowed'), always: t('你以后都允许', 'You always allow'), deny: t('你拒绝了', 'You denied'), answer: t('你回答了', 'You answered') }[r.kind]), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
+  const ruled = { allow: t('你允许了', 'You allowed'), always: t('你以后都允许', 'You always allow'), deny: t('你拒绝了', 'You denied'), answer: t('你回答了', 'You answered'), auto: t('自动允许了', 'Allowed by itself'), 'lead-allow': t('负责人允许了', 'The lead allowed'), 'lead-deny': t('负责人拒绝了', 'The lead denied') }[r.kind];
+  if (ruled) return line('rc1', icon(/deny$/.test(r.kind) ? 'x' : 'kept'), h('span', { className: 'dim' }, ruled), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
   if (r.mine) {
     const lead = state.terminals.find((z) => z.id === x.parent) || { agent: 'claude' };
     if (r.kind === 'you') return bubble(r.text, '', !live ? t('它没有读到这句', 'It did not read this') : x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'It reads this when its current work is done') : t('它做完这一步就会看到', 'It reads this after its current step'));
@@ -750,6 +754,7 @@ function eventRow(r, y, x, live) {
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
     case 'failed': return line('bad1', chips, t('没有完成', 'did not finish'), text());
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
+    case 'decide-allow': case 'decide-deny': return line('', r.kind === 'decide-deny' ? t('没有批准', 'Denied') : t('批准', 'Allowed'), chips, h('code', { className: 'el', title: r.text }, r.text));
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
     case 'you-more': return line('', t('你让', 'You gave'), chips, t('接着做', 'more to do') + colon, text());
     default: return line('', r.kind === 'more' ? t('追加给', 'Told') : t('回复', 'Answered'), chips, colon, text());
@@ -882,7 +887,7 @@ class Talk {
   // is set for the members of a team.
   update(m, { alone, face, crew }) {
     const w = wsOf(this.ws), x = this.x = m.x;
-    const s = x ? look(x) : 'stopped', planning = x?.status.kind === 'plan', many = !!face;
+    const s = !x ? 'stopped' : x.judge === 'lead' ? 'blocked' : look(x), planning = x?.status.kind === 'plan', many = !!face;
     this.track(x);
     if (x?.unread && document.hasFocus()) markSeen(x.id);
     const readable = x && READABLE.includes(x.agent);
@@ -978,7 +983,7 @@ class Talk {
     if (!this.drawn && this.turns != null) { this.drawn = true; this.follow.jump(); }
 
     // The box below. A question that waits takes its place.
-    const card = menu ? this.card = this.card?.key === x.id + menu.id + menu.cut + lang ? this.card : { key: x.id + menu.id + menu.cut + lang, el: askCard(x) } : this.card = null;
+    const card = menu ? this.card = this.card?.key === x.id + menu.id + menu.cut + x.judge + lang ? this.card : { key: x.id + menu.id + menu.cut + x.judge + lang, el: askCard(x) } : this.card = null;
     const typed = this.box.el.contains(document.activeElement);
     keep(this.asks, card ? [[card.key + (card.n ||= ++drawnCards), '', () => card.el]] : []);
     this.foot.hidden = !!w.parent && !this.child;
@@ -1236,6 +1241,7 @@ function askCard(y) {
   let ready = null;
   const cli = button('term', t('在命令行里看', 'See the command line'), () => { if (y.parent) openHelper(y.id, 'cli'); else if (sideBySide()) { view.face = 'cli'; render(); } else setPanel('cli'); });
   const top = (what, more) => h('header', {}, agentIcon(y.agent), h('span', { className: 'el' }, name, ' ', what), h('span', { className: 'g1' }), more || '', cli);
+  const judge = y.judge && h('p', { className: 'why note3' }, y.judge === 'lead' ? t('负责人正在判断。你也可以直接决定。', 'The lead is deciding. You can do so yourself.') : y.judge === 'risk' ? t('这一步可能有风险，只能由你决定。', 'This may do harm, so only you can decide.') : y.judge === 'late' ? t('负责人一直没有决定，请你来定。', 'The lead has not decided. Please do.') : y.judge === 'unsure' ? t('负责人拿不准，请你来定。', 'The lead is not sure. Please decide.') : t('负责人请你决定：', 'The lead asks you: ') + y.judge);
   const cut = m.cut ? h('p', { className: 'amb warn1' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.')) : '';
 
   if (!question) {
@@ -1247,7 +1253,7 @@ function askCard(y) {
     el.setAttribute('aria-label', `${roleName(y)} ${what}`);
     el.append(top(what), read.why ? h('p', { className: 'why' + (read.kind === 'file' ? ' mono' : '') }, read.why) : '', cut,
       read.body ? read.kind === 'run' ? h('pre', { className: 'cmd' }, h('span', { className: 'dim' }, '$ '), read.body) : h('div', { className: 'cmd dif' }, read.body.split('\n').map((l) => { const sign = l.match(/^\s*\d+\s*([+-])/)?.[1]; return h('div', { className: sign === '+' ? 'add' : sign === '-' ? 'del' : '' }, l || ' '); })) : '',
-      ...read.extra.map((x) => h('p', { className: 'why note3' }, x)),
+      ...read.extra.map((x) => h('p', { className: 'why note3' }, x)), judge || '',
       h('footer', {}, main ? h('label', { className: 'check', title: main[0] }, tick, h('span', {}, optionLabel(main[0]))) : '',
         others.length ? button('pick', t('更多选择', 'More choices'), (e) => menuOf(e.currentTarget, others.map(([o, i]) => ['', h('span', { title: o }, optionLabel(o)), () => answer({ option: i }, optionKind(o) === 'always' ? 'always' : 'allow', about)]))) : '',
         h('span', { className: 'yesno' }, h('button', { type: 'button', className: 'btn q', onclick: () => answer({ option: read.no }, 'deny', about) }, t('拒绝', 'Deny')), yes)));
@@ -1272,7 +1278,7 @@ function askCard(y) {
   });
   el.setAttribute('aria-label', about || roleName(y));
   el.append(top(asked ? t('问你', 'asks you') : stateText(y), q?.step ? h('span', { className: 'dim' }, t(`第 ${q.step[0]} 题，共 ${q.step[1]} 题`, `${q.step[0]} of ${q.step[1]}`)) : ''),
-    ...(q ? [q.rest ? h('pre', { className: 'why' }, q.rest) : '', h('p', { className: 'q0' }, q.ask)] : m.text ? [h('pre', { className: 'cmd' }, m.text.trim())] : []), cut,
+    ...(q ? [q.rest ? h('pre', { className: 'why' }, q.rest) : '', h('p', { className: 'q0' }, q.ask)] : m.text ? [h('pre', { className: 'cmd' }, m.text.trim())] : []), judge || '', cut,
     h('div', { className: 'opts1' }, rows, line && !m.multi ? h('div', { className: 'opt1 own1' }, h('span', { className: 'n1' }, String(++n)), line, go) : ''),
     m.multi ? h('footer', {}, line || h('span', { className: 'g1' }), go) : '');
   ready?.();
@@ -1512,7 +1518,7 @@ const start = {
     this.now = {
       repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
       each: (old.each || []).filter(known), lead: known(old.lead) ? old.lead : first, team: (old.team || []).filter(known),
-      plan: old.plan !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
+      plan: old.plan !== false, decides: old.decides !== false, nested: old.nested !== false, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
     };
     const other = can.filter((a) => a.canLead).sort((a, b) => b.installed - a.installed).map((a) => ({ agent: a.id, model: '' }));
     if (!this.now.each.length) this.now.each = other.slice(0, 2);
@@ -1545,7 +1551,7 @@ const start = {
     const plans = n.way !== 'team' && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent));
     const tick = (key, label) => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), label);
     paint(this.extra, n.way === 'each' ? [h('h2', {}, t('谁来做', 'Who does it')), rows(n.each, 8, t('再加一个', 'Add one'))] : n.way === 'team' ? [h('h2', {}, t('可以找的帮手', 'Helpers it may start')), rows(n.team, 4, t('再加一个', 'Add one'))] : '',
-      h('div', { className: 'ticks' }, n.way === 'team' ? [tick('plan', t('先给我看分工，同意后再开始', 'Show me the plan before anyone starts')), tick('nested', t('帮手可以再找帮手，最多 4 层', 'Helpers may have helpers, up to 4 levels'))] : [plans ? tick('planning', t('先出计划，我同意后再动手', 'Plan first, start when I approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents')), tick('delegate', t('允许委托给其他模型', 'Allow handing parts to other models'))]),
+      h('div', { className: 'ticks' }, n.way === 'team' ? [tick('plan', t('先给我看分工，同意后再开始', 'Show me the plan before anyone starts')), tick('decides', t('帮手要批准时，先由负责人判断，有风险的才问我', 'The lead decides on permissions of helpers, risky ones come to me')), tick('nested', t('帮手可以再找帮手，最多 4 层', 'Helpers may have helpers, up to 4 levels'))] : [plans ? tick('planning', t('先出计划，我同意后再动手', 'Plan first, start when I approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents')), tick('delegate', t('允许委托给其他模型', 'Allow handing parts to other models'))]),
       h('p', { className: 'dim' }, repo ? t(`在 ${repo.name} 的副本里工作，你点“采用”之前，原来的文件不会变。`, `Works on a copy of ${repo.name}. Your files stay as they are until you apply a result.`) : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.')));
   },
   async run() {
@@ -1554,7 +1560,7 @@ const start = {
     this.busy = true;
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
     const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: this.box.value,
-      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
+      ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
     if (!made) return;
     this.box.value = '';
@@ -1926,6 +1932,7 @@ function taskMenu(e, x) {
   menuAt(e, [
     ...(archived ? [] : [['edit', t('重命名', 'Rename'), () => { renaming = x.id; render(); side.querySelector('.rename')?.select(); }], ['pin', w.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin'), () => act(null, () => editTask(x, { pinned: !w.pinned }))]]),
     ['copy', t('复制标题', 'Copy the title'), () => act(null, () => navigator.clipboard.writeText(x.name), t('已复制', 'Copied'))],
+    ...(leadOf(w.id)?.team?.length ? [[leadOf(w.id).decides ? 'kept' : 'idle', t('批准先由负责人判断', 'The lead decides on permissions'), () => act(null, () => editTask(x, { decides: !leadOf(w.id).decides }))]] : []),
     null,
     ...(busy ? [['stop', t('停止', 'Stop'), () => act(null, () => Promise.all(taskTerms(x).filter((y) => y.agent !== 'shell' && look(y) === 'working').map((y) => api('POST', `/terminals/${y.id}/interrupt`))))]] : []),
     archived ? ['box', t('取消归档', 'Put back'), () => act(null, () => editTask(x, { archived: false }))] : ['box', t('归档', 'Archive'), () => archive(x), busy ? t('还在工作，先停止', 'At work, stop it first') : ''],

@@ -261,6 +261,9 @@ func (h *Hub) Answer(id, menu string, c term.Choice, verdict, about string) erro
 	if slices.Contains([]string{"allow", "always", "deny", "answer"}, verdict) {
 		h.note(id, "", verdict, about)
 	}
+	if verdict == "deny" {
+		go h.afterDenial(id, "[Narwhal] The user does not allow that. Go on without it, or say in your answer what is missing.")
+	}
 	return nil
 }
 

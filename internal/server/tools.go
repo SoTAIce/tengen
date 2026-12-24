@@ -29,6 +29,8 @@ type ToolArgs struct {
 	Message  string `json:"message,omitempty"`
 	Plan     string `json:"plan,omitempty"`
 	Question string `json:"question,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type param struct {
@@ -91,7 +93,10 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 				param{name: "model", about: "Another model of that agent, only if the user or the task asks for one." + models, optional: true}),
 			tool("wait", "Wait until a helper has finished, failed or asks a question, and return that news. Can take many minutes."),
 			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", helperParam, param{name: "message", about: "What to tell it"}),
-			tool("merge", "Take over the files a finished helper has changed into your folder.", helperParam))
+			tool("merge", "Take over the files a finished helper has changed into your folder.", helperParam),
+			tool("decide", "Answer when a helper asks for permission to do something. Applies to this one time only.", helperParam,
+				param{name: "decision", about: "allow, deny, or user to leave it to the user", oneOf: []string{"allow", "deny", "user"}},
+				param{name: "reason", about: "Why, in a few words. The helper reads it when you deny, the user when you leave it to them", optional: true}))
 	}
 	list := h.Delegates(t)
 	if len(list) == 0 {
@@ -124,7 +129,7 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent = h.agents.ByName(a.Agent)
@@ -139,6 +144,8 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 		return h.messageHelper(t, a.Helper, a.Message)
 	case "merge":
 		return h.mergeHelper(t, a.Helper)
+	case "decide":
+		return h.decide(t, a.Helper, a.Decision, a.Reason)
 	case "ask_lead":
 		return h.askLead(ctx, t, a.Question)
 	}
