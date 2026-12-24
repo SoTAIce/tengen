@@ -75,16 +75,7 @@ func (h *Hub) setBrief(lead store.Terminal, text, doneWhen string) (string, erro
 
 // outdated is true for a brief from before the latest request of the user.
 func (h *Hub) outdated(lead store.Terminal) bool {
-	turns, err := h.Result(lead.ID)
-	if err != nil || lead.BriefAt == nil {
-		return false
-	}
-	for _, t := range slices.Backward(turns) {
-		if !strings.HasPrefix(t.Ask, "[Tengen]") { // or we have told it something
-			return lead.BriefAt.Before(t.Start)
-		}
-	}
-	return false
+	return lead.BriefAt != nil && lead.BriefAt.Before(h.askedAt(lead.ID))
 }
 
 var listed = regexp.MustCompile(`^\s*([-*+]|\d+[.)、])\s*`)
@@ -259,17 +250,51 @@ func (h *Hub) checkEnd(id string) {
 	if news {
 		return
 	}
-	if missing := h.missing(x.Terminal); len(missing) > 0 {
+	asked := h.askedAt(id)
+	if h.checked(x.Terminal) {
+		fails := h.checkFails(x.Terminal, asked)
+		if now, ok := h.view(id); !ok || !now.Running || now.Halted || now.Status.State != status.Done && now.Status.State != status.Idle {
+			return // the user has said something in the meantime
+		}
+		if fails != "" {
+			h.note(id, "", "check", strings.TrimSpace(h.checkOf(x.WorkspaceID)))
+			if h.Send(id, notYet+" "+fails) == nil {
+				return
+			}
+		}
+	}
+	if missing := h.missing(x.Terminal); isLead(x.Terminal) && len(missing) > 0 {
 		h.note(id, "", "gate", strings.Join(missing, " "))
 		if h.Send(id, notYet+" "+strings.Join(missing, " ")+" Then end with the full report for the user again. If there is a reason to leave it as it is, say so in the report.") == nil {
 			return
 		}
 	}
-	h.saw(id, h.looksLike(x.Terminal))
+	if isLead(x.Terminal) {
+		h.saw(id, h.looksLike(x.Terminal))
+	}
 	h.mu.Lock()
 	h.unread[id] = true
 	h.mu.Unlock()
 	h.changed()
+}
+
+// askedAt is when the user has made the latest request.
+func (h *Hub) askedAt(id string) time.Time {
+	turns, err := h.Result(id)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, t := range slices.Backward(turns) {
+		if !strings.HasPrefix(t.Ask, "[Tengen]") { // or we have told it something
+			return t.Start
+		}
+	}
+	return time.Time{}
+}
+
+func (h *Hub) checkOf(workspaceID string) string {
+	_, repo, _ := h.workspace(workspaceID)
+	return repo.Check
 }
 
 func (h *Hub) missing(lead store.Terminal) (out []string) {

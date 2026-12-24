@@ -307,6 +307,8 @@ func (h *Hub) setNews(lead string, news []string) {
 	h.editTerminal(lead, func(t *store.Terminal) { t.News = slices.Clone(news) })
 }
 
+const stoppedByUser = "The user has stopped it"
+
 const interrupted = "Tengen was closed while it worked"
 
 // recallNews takes up what was left when Tengen ended the last time.
@@ -559,7 +561,11 @@ func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 		return // it did not fail, see recallNews
 	}
 	text := ""
-	if err != nil {
+	if v, ok := h.view(t.ID); err != nil && ok && v.Halted {
+		text = fmt.Sprintf("The user has stopped helper %s. Its files are as it left them. Do not go on with this part unless the user wants it.", label(t))
+		h.note(lead, t.ID, "failed", stoppedByUser)
+		h.stopCrew(t.ID)
+	} else if err != nil {
 		text = fmt.Sprintf("Helper %s failed: %v", label(t), err)
 		h.note(lead, t.ID, "failed", err.Error())
 		h.stopCrew(t.ID)
@@ -622,7 +628,8 @@ func (h *Hub) wake(lead string) {
 		c.mu.Lock()
 		idle := c.reading[lead] == 0
 		stopped := ok && !x.Running
-		if !ok || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
+		quiet := ok && x.Halted && !c.starts[lead] // the user has stopped it
+		if !ok || quiet || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
 			if !ok || tries == 3 { // it does not want to know
 				h.setNews(lead, nil)
 			}
@@ -641,6 +648,17 @@ func (h *Hub) wake(lead string) {
 			tries++
 			time.Sleep(wakeAfter) // until it shows as working
 		}
+	}
+}
+
+// tellAgain wakes a lead for what it has not read, after the user has spoken to
+// it again.
+func (h *Hub) tellAgain(id string) {
+	h.crew.mu.Lock()
+	news := len(h.crew.news[id]) > 0
+	h.crew.mu.Unlock()
+	if news {
+		h.tell(id, "")
 	}
 }
 

@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -71,7 +73,7 @@ func Known(id string) string {
 }
 
 // Every note begins with one of these, by which WithoutNote finds it.
-var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, pastHeadEN, pastHeadZH, renamed}
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH}
 
 const (
 	newBriefEN = "[Tengen] The brief of your team has changed since your last task. This one holds now:"
@@ -95,6 +97,56 @@ func NewBrief(brief, doneWhen string) string {
 		return "\n\n" + newBriefZH + "\n\n" + brief + "\n\n**怎样算完成**\n\n" + doneWhen
 	}
 	return "\n\n" + newBriefEN + "\n\n" + brief + "\n\n**Done when**\n\n" + doneWhen
+}
+
+const (
+	projectEN = "[Tengen] What the user has set for this project."
+	projectZH = "[Tengen] 用户给这个项目定的规则。"
+)
+
+// projectNote tells what holds for all work in a project.
+func projectNote(o Start) string {
+	check, ask := strings.TrimSpace(o.Check), strings.Join(strings.FieldsFunc(o.AskFirst, func(r rune) bool { return r == '\n' || r == '\r' }), "; ")
+	if check == "" && ask == "" {
+		return ""
+	}
+	s := projectEN
+	if isChinese(o.Prompt) {
+		s = projectZH
+		if check != "" {
+			s += "检查命令是 `" + check + "`：交出结果前自己先运行一遍；你停下后 Tengen 还会再运行一次，把结果告诉用户。不要为了通过而改动检查本身。"
+		}
+		if ask != "" {
+			s += "下面这些命令只有用户能同意，任务没有明确要求就不要运行，也不要换个写法绕过：" + ask + "。"
+		}
+	} else {
+		if check != "" {
+			s += " The check is `" + check + "`: run it yourself before you hand over a result. Tengen runs it once more when you stop and tells the user what came out. Do not change the check itself to make it pass."
+		}
+		if ask != "" {
+			s += " Only the user may agree to these commands. Do not run them unless the task clearly asks for it, and do not get around this by writing them in another way: " + ask + "."
+		}
+	}
+	return "\n\n" + s
+}
+
+// AskFirst makes an agent ask before certain commands, whatever else it is
+// allowed. Only Claude Code can be told so; the others ask by their own rules.
+func (r *Registry) AskFirst(id, list string) []string {
+	if id != "claude" || slices.Contains(r.defs[id].Args, "--settings") {
+		return nil
+	}
+	var rules []string
+	for _, l := range strings.Split(list, "\n") {
+		if l = strings.Join(strings.Fields(l), " "); l != "" && !strings.ContainsAny(l, "()*") {
+			rules = append(rules, "Bash(*"+l+"*)", "PowerShell(*"+l+"*)")
+		}
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(map[string]any{"permissions": map[string]any{"ask": rules}})
+	return []string{"--settings", string(raw)}
 }
 
 // pastNote tells a new conversation about earlier ones. It is only background,

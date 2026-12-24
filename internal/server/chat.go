@@ -159,6 +159,7 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	}
 	h.setHalted(t.ID, false)
 	h.unarchive(workspaceID)
+	defer h.tellAgain(t.ID)
 	switch {
 	case same:
 		return h.Send(t.ID, m.Text)
@@ -304,6 +305,42 @@ func (h *Hub) Interrupt(id string) error {
 	}
 	h.setHalted(id, true)
 	return s.Interrupt()
+}
+
+// StopTask stops all agents of a task. A lead that only waits for its helpers
+// is not woken up for them either, until the user says something.
+func (h *Hub) StopTask(id string) error {
+	in := map[string]bool{}
+	h.store.View(func(d *store.Data) {
+		for _, w := range d.Workspaces {
+			in[w.ID] = id != "" && (w.TaskID == id || w.ID == id)
+		}
+	})
+	found := false
+	var stop []string
+	all := h.Snapshot().Terminals
+	for _, t := range all {
+		if !in[t.WorkspaceID] || t.Agent == agent.Shell {
+			continue
+		}
+		found = true
+		if t.Parent == "" || t.Running && t.Status.State == status.Working {
+			h.setHalted(t.ID, true) // all of them first, or one would start another
+		}
+		if t.Running && t.Status.State == status.Working {
+			stop = append(stop, t.ID)
+		}
+	}
+	if !found {
+		return errNotFound
+	}
+	var errs []error
+	for _, id := range stop {
+		if s, err := h.session(id); err == nil {
+			errs = append(errs, s.Interrupt())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h *Hub) setHalted(id string, on bool) {

@@ -71,3 +71,12 @@ func Free(dir string) (uint64, error) {
 // Bind ends a program together with this one, where the system does not do so
 // when their connection breaks.
 func Bind(*os.Process) {}
+
+// Group lets EndGroup end a program together with all that it has started.
+func Group(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+
+func EndGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}

@@ -341,6 +341,9 @@ func (h *Hub) consider(lead, t store.Terminal, x TerminalView, decides bool) {
 			level = unclear
 		}
 	}
+	if repo, err2 := h.repo(w.RepoID); err2 == nil && (asksFirst(repo.Ask, r.what) || asksFirst(repo.Ask, r.whole)) {
+		level = serious
+	}
 	now.user = level == serious
 	if now.user && decides && err == nil {
 		now.why = "risk"

@@ -114,6 +114,25 @@ async function api(method, path, body) {
   return out;
 }
 
+// explain says in the language of the user what stands in the way of applying or
+// undoing a result, and what helps.
+function explain(s) {
+  const known = [
+    [/^the main checkout has uncommitted changes/, () => t('原来的文件夹里有还没提交的改动，先提交或暂存它们再试。', 'The original folder has changes that are not committed. Commit or stash them first.')],
+    [/^the main checkout is on "(.*?)", switch it to "(.*?)" first/, (m) => t(`原来的文件夹现在在 ${m[1]} 分支，先切换到 ${m[2]} 再试。`, `The original folder is on ${m[1]}. Switch it to ${m[2]} first.`)],
+    [/^the same places were changed since then: (.*)/, (m) => t(`采用之后，这些文件的同一处又被改过，不能自动撤销：${m[1]}。可以让 AI 来撤销。`, `These files were changed in the same places since then, so this cannot be undone by itself: ${m[1]}. An agent can do it.`)],
+    [/^none of it is there any more/, () => t('这些改动已经不在项目里了。', 'None of it is in the project any more.')],
+    [/^the history has changed since then/, () => t('采用之后，Git 历史被改写过，不能自动撤销。', 'The history was rewritten since then, so this cannot be undone by itself.')],
+    [/^(the original files have|the folder has) changed in the same places/, () => t('任务开始后，项目里的同一处也被改过，所以没有采用。可以对 AI 说：“把最新的内容合进来，解决冲突，再检查一遍”。', 'The project was changed in the same places since this task began, so nothing was applied. Tell the agent: “Bring in the latest state, resolve the conflicts and check again.”')],
+    [/^merge aborted, nothing changed/, () => t('任务开始后，项目里的同一处也被改过，所以没有采用。可以对 AI 说：“把最新的内容合进来，解决冲突，再检查一遍”。', 'The project was changed in the same places since this task began, so nothing was applied. Tell the agent: “Bring in the latest state, resolve the conflicts and check again.”')],
+    [/^an agent is still at work in this conversation/, () => t('还有 AI 在工作，先停止它。', 'An agent is still at work. Stop it first.')],
+  ];
+  for (const [re, say] of known) { const m = s.match(re); if (m) return say(m); }
+  return s;
+}
+// asksFirst tells whether the user has kept a command for themselves.
+const asksFirst = (repo, text) => { const bare = (s) => s.toLowerCase().replace(/['"‘’“”]/g, '').split(/\s+/).filter(Boolean).join(' '), all = bare(text || ''); return (repo?.ask || '').split('\n').map(bare).some((l) => l && all.includes(l)); };
+
 // act runs a request behind a button: no double clicks, errors become toasts.
 async function act(button, work, doneText) {
   if (button) button.disabled = true;
@@ -122,7 +141,7 @@ async function act(button, work, doneText) {
     if (doneText) toast(doneText);
     return out ?? true;
   } catch (e) {
-    toast(e.message, true);
+    toast(explain(e.message), true);
     return null;
   } finally {
     if (button) button.disabled = false;
@@ -1001,6 +1020,7 @@ function eventRow(r, y, x, live) {
   }
   if (r.kind === 'look') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('看了成品', 'Looked at')), h('code', { className: 'el', title: r.text }, r.text));
   if (r.kind === 'record') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('写好了项目记录', 'Wrote the project record')), h('span', { className: 'el dim', title: r.text }, r.text));
+  if (r.kind === 'check') return line('bad1', h('span', {}, t('检查没有通过，已退回去改', 'The check failed, sent back to put it right')), h('code', { className: 'el', title: r.text }, r.text));
   if (r.kind === 'gate') return line('', h('span', { className: 'dim' }, t('还没做完，已退回继续', 'Not finished, sent back to go on')));
   const took = () => { const z = who[0] && talks.get(who[0].id)?.turns?.findLast((q) => ms(q.start) <= ms(r.at)); return z && ms(z.end) > ms(z.start) ? h('span', { className: 'took' }, span(ms(z.end) - ms(z.start))) : ''; };
   // chosen reads a model and why it was chosen: "claude-haiku-5-5 only looks things up".
@@ -1011,13 +1031,38 @@ function eventRow(r, y, x, live) {
     case 'model': { const [name, why] = chosen(r.text); return line('', chips, t('换成 ', 'goes on with ') + name, h('span', { className: 'el dim' }, why)); }
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
-    case 'failed': return r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
+    case 'failed': return r.text === 'The user has stopped it' ? line('', t('你停止了', 'You stopped'), chips) : r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
     case 'decide-allow': case 'decide-deny': return line('', r.kind === 'decide-deny' ? t('没有批准', 'Denied') : t('批准', 'Allowed'), chips, h('code', { className: 'el', title: r.text }, r.text));
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
     case 'you-more': return line('', t('你让', 'You gave'), chips, t('接着做', 'more to do') + colon, text());
     default: return line('', r.kind === 'more' ? t('追加给', 'Told') : t('回复', 'Answered'), chips, colon, text());
   }
+}
+
+// accept applies a result. If the project has a check that fails, the user is asked.
+async function accept(w, b, talk, anyway = false) {
+  const out = await act(b, () => api('POST', `/workspaces/${w.id}/accept`, { anyway }));
+  if (!out) return false;
+  if (!out.accepted) { checkDialog(w, out.check, talk); return false; }
+  toast(t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`) + (repoOf(w)?.noRecord ? '' : t('，并记进项目记录', ' and noted in the project record')));
+  return true;
+}
+function checkDialog(w, c, talk) {
+  const applied = w.accepted && !talk.files.length, busy = look(talk.x) === 'working';
+  const fix = h('button', { type: 'button', className: 'btn p', onclick: async (e) => { if (await act(e.currentTarget, () => talk.say(t('项目的检查没有通过，请找出原因并改好，不要为了通过而改动检查本身。', 'The check of the project failed. Find out why and put it right, without changing the check itself to make it pass.') + '\n\n`' + c.command + '`\n\n' + (c.output || '').slice(-1500)))) d.close(); } }, t('让 AI 改好', 'Let the agent fix it'));
+  const go1 = h('button', { type: 'button', className: 'btn', onclick: async (e) => { if (await accept(w, e.currentTarget, talk, true)) d.close(); } }, t('仍然采用', 'Apply anyway'));
+  const d = dialog(c.ok ? t('检查通过', 'The check passed') : t('检查没有通过', 'The check failed'), [
+    h('p', { className: 'dim' }, c.ok ? t('Tengen 在这个对话的副本里运行了项目的检查命令。', 'Tengen has run the check of the project in the copy of this conversation.') : c.code === 127 || c.code === 126 ? t('没有找到检查命令要用的程序，所以没法检查。请先在电脑上装好它，或在文件夹的设置里改检查命令。', 'The program that the check needs was not found. Install it, or change the check in the settings of the folder.') : c.code < 0 ? t('检查没能正常结束。', 'The check did not end by itself.') : applied ? t('这个结果已经采用了，可以撤销，或让 AI 改好再采用。', 'This result is applied already. Undo it, or let the agent fix it and apply that.') : t('这次没有采用，原来的文件没有变。', 'Nothing was applied, and your files are as they were.')),
+    h('p', {}, h('code', {}, c.command), h('span', { className: 'dim' }, ' ', span(c.seconds * 1000))),
+    c.output ? h('pre', { className: 'chko' }, c.output) : '',
+    c.ok ? '' : h('div', { className: 'ops end' }, applied ? '' : go1, busy || c.code === 127 || c.code === 126 ? '' : fix)], '', null, 'wide');
+  const pre = d.querySelector('.chko'); if (pre) pre.scrollTop = pre.scrollHeight;
+}
+function undoDialog(w) {
+  const last = w.applied.at(-1);
+  dialog(t('撤销这次采用？', 'Undo what was applied?'), [h('p', { style: 'margin:0' }, t(`会把 ${clock(last.at)} 采用的改动从${goal(w)}里拿出来，之后的其他改动会保留。这个对话里的文件还在，改好后可以再采用。`, `Takes what was applied at ${clock(last.at)} out of ${goal(w)}. Other changes since then stay. The files of this conversation are there still and can be applied again.`))],
+    t('撤销采用', 'Undo'), (b) => act(b, () => api('POST', `/workspaces/${w.id}/undo`), t('已撤销', 'Taken back')));
 }
 
 // Talk is one conversation on the page: with the agent the user started, or
@@ -1056,7 +1101,8 @@ class Talk {
   }
 
   async load() {
-    if (this.loading || removing.has(this.ws) || removing.has(wsOf(this.ws)?.parent) || !wsOf(this.ws) || this.child && !state.terminals.some((x) => x.id === this.child)) return;
+    if (this.loading) { this.again = true; return; } // or what has come since it began would be missed
+    if (removing.has(this.ws) || removing.has(wsOf(this.ws)?.parent) || !wsOf(this.ws) || this.child && !state.terminals.some((x) => x.id === this.child)) return;
     this.loading = true;
     const who = this.child && state.terminals.find((x) => x.id === this.child);
     const [turns, diff] = await Promise.all([
@@ -1064,6 +1110,7 @@ class Talk {
       api('GET', `/workspaces/${this.ws}/diff`).catch(() => null),
     ]);
     this.loading = false;
+    if (this.again) { this.again = false; setTimeout(() => this.load()); }
     this.turns = turns;
     if (this.sent && turns && (turns.length > this.sent.after || turns.at(-1)?.steps?.some((p) => p.kind === 'you' && sameText(p.text, this.sent.text)))) this.sent = null;
     if (diff) {
@@ -1166,8 +1213,17 @@ class Talk {
     const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
     return [
       s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
-      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`) + (repoOf(w)?.noRecord ? '' : t('，并记进项目记录', ' and noted in the project record'))) }, t('采用', 'Apply')) : '',
+      files || applied && w.check ? this.checkState(w, s) : '',
+      applied ? [h('span', { className: 'dim' }, t('已采用', 'Applied')), w.applied?.length ? h('button', { type: 'button', className: 'undo1', title: t('把这次采用的改动从项目里拿出来，这个对话里的文件还在', 'Takes the applied changes out of the project. The files of this conversation stay'), onclick: () => undoDialog(w) }, t('撤销', 'Undo')) : '']
+        : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => accept(w, e.currentTarget, this) }, t('采用', 'Apply')) : '',
       !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
+  }
+  // checkState tells what came out when Tengen itself has checked the result.
+  checkState(w, s) {
+    if (state.checking?.includes(w.id)) return h('span', { className: 'chk dim' }, mark('working'), t('正在检查', 'Checking'));
+    const c = w.check, last = this.turns?.at(-1)?.start;
+    if (!c || s === 'working' || ms(c.at) < ms(last)) return '';
+    return h('button', { type: 'button', className: 'chk ' + (c.ok ? 'ok' : 'bad'), title: c.command, onclick: () => checkDialog(w, c, this) }, icon(c.ok ? 'done' : 'error'), c.ok ? t('检查通过', 'Check passed') : t('检查没通过', 'Check failed'));
   }
   // since is when the present or the latest work began.
   get begun() { const x = this.x, last = this.turns?.at(-1)?.start; return ms(began(x)) > ms(last) ? began(x) : last; }
@@ -1535,7 +1591,7 @@ function readScript(body) {
   return { parts, writes, runs, alerts, count: lines.length };
 }
 // What Claude Code says about commands that it cannot look through.
-const remark = (text) => (/can't be (checked|verified|analyzed)|cannot be (checked|verified|analyzed)/i.test(text) ? t('这条命令有一部分，Claude Code 没法在运行前检查。', 'Claude Code cannot check a part of this command before it runs.') : text);
+const remark = (text) => (/^Rule .*\bsays to ask/i.test(text) ? t('按你设的规则，这条命令要先问你。', 'By your own rule, this command is for you to decide.') : /^\/permissions to update rules/.test(text) ? '' : /can't be (checked|verified|analyzed)|cannot be (checked|verified|analyzed)/i.test(text) ? t('这条命令有一部分，Claude Code 没法在运行前检查。', 'Claude Code cannot check a part of this command before it runs.') : text);
 // commandView shows a command so that one can judge it: what is in it first, and
 // a long one with the texts it writes folded away.
 function commandView(body) {
@@ -1587,7 +1643,8 @@ function askCard(y) {
   let ready = null;
   const cli = button('term', t('在命令行里看', 'See the command line'), () => { if (y.parent) openHelper(y.id, 'cli'); else if (sideBySide()) { view.face = 'cli'; render(); } else setPanel('cli'); });
   const top = (what, more) => h('header', {}, agentIcon(y.agent), h('span', { className: 'el' }, name, ' ', what), h('span', { className: 'g1' }), more || '', cli);
-  const judge = y.judge && h('p', { className: 'why note3' }, y.judge === 'lead' ? t('负责人正在判断。你也可以直接决定。', 'The lead is deciding. You can do so yourself.') : y.judge === 'risk' ? t('这一步可能有风险，只能由你决定。', 'This may do harm, so only you can decide.') : y.judge === 'late' ? t('负责人一直没有决定，请你来定。', 'The lead has not decided. Please do.') : y.judge === 'unsure' ? t('负责人拿不准，请你来定。', 'The lead is not sure. Please decide.') : t('负责人请你决定：', 'The lead asks you: ') + y.judge);
+  const mine = asksFirst(repoOf(wsOf(y.workspaceId) || {}), m.text + '\n' + (y.status.msg || ''));
+  const judge = (y.judge || mine) && h('p', { className: 'why note3' }, mine && y.judge !== 'lead' ? t('你设过：这类命令一律先问你。', 'You have set that such commands are for you to decide.') : y.judge === 'lead' ? t('负责人正在判断。你也可以直接决定。', 'The lead is deciding. You can do so yourself.') : y.judge === 'risk' ? t('这一步可能有风险，只能由你决定。', 'This may do harm, so only you can decide.') : y.judge === 'late' ? t('负责人一直没有决定，请你来定。', 'The lead has not decided. Please do.') : y.judge === 'unsure' ? t('负责人拿不准，请你来定。', 'The lead is not sure. Please decide.') : t('负责人请你决定：', 'The lead asks you: ') + y.judge);
   const cut = m.cut ? h('p', { className: 'amb warn1' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.')) : '';
 
   if (!question) {
@@ -1600,7 +1657,7 @@ function askCard(y) {
     el.setAttribute('aria-label', `${roleName(y)} ${what}`);
     el.append(top(what), why ? h('p', { className: 'why' + (read.kind === 'file' ? ' mono' : ' say1') }, why) : '', cmd?.facts && why !== cmd.facts ? h('p', { className: 'why' }, cmd.facts) : '', cut, ...(cmd?.alerts || []),
       ...(cmd ? cmd.view : []), read.body && !cmd ? h('div', { className: 'cmd dif' }, read.body.split('\n').map((l) => { const sign = l.match(/^\s*\d+\s*([+-])/)?.[1]; return h('div', { className: sign === '+' ? 'add' : sign === '-' ? 'del' : '' }, l || ' '); })) : '',
-      ...read.extra.map((x) => h('p', { className: 'why note3', title: x }, remark(x))), judge || '',
+      ...read.extra.filter((x) => remark(x) && !(mine && /^Rule /.test(x))).map((x) => h('p', { className: 'why note3', title: x }, remark(x))), judge || '',
       h('footer', {}, main ? h('label', { className: 'check', title: main[0] }, tick, h('span', {}, optionLabel(main[0]))) : '',
         others.length ? button('pick', t('更多选择', 'More choices'), (e) => menuOf(e.currentTarget, others.map(([o, i]) => ['', h('span', { title: o }, optionLabel(o)), () => answer({ option: i }, optionKind(o) === 'always' ? 'always' : 'allow', about)]))) : '',
         h('span', { className: 'yesno' }, h('button', { type: 'button', className: 'btn q', onclick: () => answer({ option: read.no }, 'deny', about) }, t('拒绝', 'Deny')), yes)));
@@ -2148,7 +2205,7 @@ class Diff {
       h('div', { className: 'btns' },
         h('button', { className: 'btn', onclick: run('push', null, t('已推送', 'Pushed')) }, t('推送', 'Push')),
         w.main ? '' : h('button', { className: 'btn', disabled: d.dirty || !d.commits, onclick: () => prDialog(w) }, t('创建 PR', 'Create PR')),
-        w.main ? '' : h('button', { className: 'btn', disabled: d.dirty || !d.commits, onclick: run('merge', null, t(`已合并到 ${w.base}`, `Merged into ${w.base}`)) }, t(`合并到 ${w.base}`, `Merge into ${w.base}`))));
+        w.main ? '' : h('button', { className: 'btn', onclick: async (e) => { const talk = talks.get(w.id); if (talk && await accept(w, e.currentTarget, talk)) this.load(); } }, t(`合并到 ${w.base}`, `Merge into ${w.base}`))));
   }
 }
 
@@ -2205,10 +2262,15 @@ function repoDialog() {
 function repoSettings(r) {
   const base = h('input', { value: r.baseBranch, className: 'mono', required: true });
   const setup = h('textarea', { rows: 4, value: r.setup, className: 'mono', placeholder: 'cp "$TENGEN_REPO_PATH/.env" .\nnpm install' });
+  const check = h('input', { value: r.check || '', className: 'mono', spellcheck: false, placeholder: 'node --test' }), guess = h('span');
+  api('GET', `/repos/${r.id}/check`).then((x) => { if (x.guess && !check.value) guess.replaceChildren(h('button', { type: 'button', className: 'link1', onclick: () => { check.value = x.guess; guess.replaceChildren(); } }, t(`填入 ${x.guess}`, `Use ${x.guess}`))); }, () => {});
+  const ask = h('textarea', { rows: 3, value: r.ask || '', className: 'mono', spellcheck: false, placeholder: 'agent.mjs setup\nagent.mjs autostart' });
   const remove = h('button', { type: 'button', className: 'btn red', onclick: async (e) => { if (await act(e.currentTarget, () => api('DELETE', `/repos/${r.id}`))) { d.close(); go('home'); } } }, t('从列表移除', 'Remove from list'));
   const d = dialog(r.name, [
     r.folder ? '' : field(t('基准分支', 'Base branch'), base, t('新任务从这个分支开出，也合并回这里。', 'New tasks branch off here and merge back here.')),
     field(t('初始化脚本', 'Setup script'), setup, t('在每个新副本里先运行它，再启动 agent。$TENGEN_REPO_PATH 是原来的路径。', 'Runs in every new copy before the agent starts. $TENGEN_REPO_PATH is the original path.')),
+    h('div', { className: 'gs1' }, guess, field(t('检查命令', 'Check'), check, t('AI 做完时，和你点“采用”之前，由 Tengen 自己在副本里运行，把结果显示在“采用”旁边。没通过会退回给 AI 改一次。不填就不检查。', 'Tengen runs it itself in the copy when an agent is done and before a result is applied, and shows what came out. If it fails, the agent gets one more try. Leave it empty for no check.'))),
+    field(t('一律先问我的命令', 'Always ask me first'), ask, t('每行一条，命令里含有这些字就只能由你批准，负责人不能代批。适合会改电脑设置、发布或花钱的命令。Claude Code 和 Antigravity 会先停下来问；Codex 在自己的沙箱里运行时不一定会问，只会事先告诉它不要运行。', 'One per line. Whatever contains one of these can only be approved by you, not by the lead. For commands that change your computer, publish or cost money. Claude Code and Antigravity stop and ask; Codex may not ask for what stays inside its sandbox, and is only told beforehand.')),
     h('div', {}, h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, async () => {
       const w = state.workspaces.find((y) => y.repoId === r.id && y.main);
       if (!termsOf(w.id).length) await api('POST', `/workspaces/${w.id}/terminals`, { agent: 'shell' });
@@ -2217,7 +2279,7 @@ function repoSettings(r) {
       openTask(taskIdOf(w));
     }) }, r.folder ? t('打开原文件夹', 'Open the original folder') : t('打开主仓库', 'Open the main checkout')), h('small', { className: 'dim' }, ' ', t('在里面使用终端', 'To use a terminal in it'))),
     h('div', {}, remove, h('small', { className: 'dim' }, ' ', t('不会删除磁盘上的文件，项目记录会一起删掉', 'Leaves the files on disk, but deletes the project record'))),
-  ], t('保存', 'Save'), (b) => act(b, () => api('PATCH', `/repos/${r.id}`, { baseBranch: base.value.trim(), setup: setup.value })));
+  ], t('保存', 'Save'), (b) => act(b, () => api('PATCH', `/repos/${r.id}`, { baseBranch: base.value.trim(), setup: setup.value, check: check.value, ask: ask.value })), 'wide');
 }
 
 // recordView shows what was done in a project. The lead writes it; the user only
@@ -2256,7 +2318,7 @@ function prDialog(w) {
 }
 function removeTask(task) {
   const remove = async (list, force) => {
-    const dirty = [];
+    const dirty = [], lost = [];
     for (const w of list) {
       try {
         removing.add(w.id);
@@ -2264,13 +2326,15 @@ function removeTask(task) {
         if (out.keptBranch) toast(t(`分支 ${w.branch} 有未合并的提交，已保留。`, `Branch ${w.branch} has unmerged commits and was kept.`));
       } catch (e) {
         const changes = force ? null : await api('GET', `/workspaces/${w.id}/diff`).catch(() => null);
-        if (!changes?.dirty && !(changes?.commits && repoOf(w)?.folder)) throw e;
+        const left = e.message.match(/^helpers have results that were not taken over: (.*)$/)?.[1];
+        if (!left && !changes?.dirty && !(changes?.commits && repoOf(w)?.folder)) throw e;
+        if (left) lost.push(...left.split('; '));
         dirty.push(w);
       }
     }
     state = await api('GET', '/state').catch(() => state);
     if (!dirty.length) go('home');
-    else setTimeout(() => dialog(t('还有没采用的文件', 'Some files were not applied'), [h('p', { style: 'margin:0' }, t('继续会永久丢弃它们，无法恢复。', 'Going on discards them for good.'))],
+    else setTimeout(() => dialog(t('还有没采用的文件', 'Some files were not applied'), [h('p', { style: 'margin:0' }, t('继续会永久丢弃它们，无法恢复。', 'Going on discards them for good.')), lost.length ? h('div', {}, h('p', { className: 'dim', style: 'margin:0 0 4px' }, t('这些帮手做的内容，负责人没有合并：', 'The lead has not taken over what these helpers made:')), h('ul', { className: 'left1' }, lost.map((x) => h('li', {}, x)))) : ''],
       t('丢弃并移除', 'Discard and remove'), (b) => act(b, () => remove(dirty, true))));
     return true;
   };
@@ -2420,7 +2484,7 @@ function taskMenu(e, x) {
     ['copy', t('复制标题', 'Copy the title'), () => act(null, () => navigator.clipboard.writeText(x.name), t('已复制', 'Copied'))],
     ...(leadOf(w.id)?.team?.length ? [[leadOf(w.id).decides ? 'kept' : 'idle', t('批准先由负责人判断', 'The lead decides on permissions'), () => act(null, () => editTask(x, { decides: !leadOf(w.id).decides }))], [leadOf(w.id).autoModel ? 'kept' : 'idle', t('按难度选型号', 'Models by difficulty'), () => act(null, () => editTask(x, { autoModel: !leadOf(w.id).autoModel }))]] : []),
     null,
-    ...(busy ? [['stop', t('停止', 'Stop'), () => act(null, () => Promise.all(taskTerms(x).filter((y) => y.agent !== 'shell' && look(y) === 'working').map((y) => api('POST', `/terminals/${y.id}/interrupt`))))]] : []),
+    ...(busy ? [['stop', t('停止', 'Stop'), () => act(null, () => api('POST', `/tasks/${x.id}/stop`))]] : []),
     archived ? ['box', t('取消归档', 'Put back'), () => act(null, () => editTask(x, { archived: false }))] : ['box', t('归档', 'Archive'), () => archive(x), busy ? t('还在工作，先停止', 'At work, stop it first') : ''],
     ['trash', t('删除…', 'Delete…'), () => removeTask(x), '', 'red'],
   ]);

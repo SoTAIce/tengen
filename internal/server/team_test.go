@@ -177,7 +177,7 @@ func testTeam(t *testing.T, folder bool) {
 	e.ok("one.txt", "merge", ToolArgs{Helper: one})
 	e.ok("changed on both sides: a.txt", "merge", ToolArgs{Helper: two})
 	e.refused("conflict markers in a.txt", "start", ToolArgs{Agent: "codex", Task: "true"})
-	if err := e.hub.Accept(e.ws.ID); err == nil {
+	if _, err := e.hub.Accept(e.ws.ID, false); err == nil {
 		t.Error("applied conflict markers")
 	}
 	os.WriteFile(filepath.Join(e.ws.Path, "a.txt"), []byte("one and two\n2\n3\n4\nfive\n"), 0o644)

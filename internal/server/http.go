@@ -44,13 +44,17 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("GET /api/folders", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return h.Folders(r.URL.Query().Get("path"))
 	}))
-	api.HandleFunc("PATCH /api/repos/{id}", handle(func(r *http.Request, in struct{ BaseBranch, Setup string }) (any, error) {
-		return nil, h.EditRepo(r.PathValue("id"), in.BaseBranch, in.Setup)
+	api.HandleFunc("PATCH /api/repos/{id}", handle(func(r *http.Request, in RepoEdit) (any, error) {
+		return nil, h.EditRepo(r.PathValue("id"), in)
 	}))
 	api.HandleFunc("DELETE /api/repos/{id}", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.RemoveRepo(r.PathValue("id"))
 	}))
 
+	api.HandleFunc("GET /api/repos/{id}/check", handle(func(r *http.Request, _ struct{}) (any, error) {
+		repo, err := h.repo(r.PathValue("id"))
+		return map[string]string{"guess": guessCheck(repo.Path)}, err
+	}))
 	api.HandleFunc("GET /api/repos/{id}/record", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return h.Record(r.PathValue("id"))
 	}))
@@ -82,8 +86,14 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		url, err := h.Site(r.PathValue("id"))
 		return map[string]string{"url": url}, err
 	}))
-	api.HandleFunc("POST /api/workspaces/{id}/accept", handle(func(r *http.Request, _ struct{}) (any, error) {
-		return nil, h.Accept(r.PathValue("id"))
+	api.HandleFunc("POST /api/workspaces/{id}/accept", handle(func(r *http.Request, in struct{ Anyway bool }) (any, error) {
+		return h.Accept(r.PathValue("id"), in.Anyway)
+	}))
+	api.HandleFunc("POST /api/workspaces/{id}/undo", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return nil, h.Undo(r.PathValue("id"))
+	}))
+	api.HandleFunc("POST /api/tasks/{id}/stop", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return nil, h.StopTask(r.PathValue("id"))
 	}))
 	api.HandleFunc("POST /api/workspaces/{id}/terminals", handle(func(r *http.Request, in struct{ Agent, Prompt string }) (any, error) {
 		return h.OpenTerminal(store.Terminal{WorkspaceID: r.PathValue("id"), Agent: in.Agent, Prompt: in.Prompt}, "")
@@ -106,11 +116,7 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return nil, gitx.Commit(h.gitAt(ws, repo), in.Message)
 	}))
 	api.HandleFunc("POST /api/workspaces/{id}/push", handle(func(r *http.Request, _ struct{}) (any, error) {
-		ws, _, err := h.workspace(r.PathValue("id"))
-		if err != nil {
-			return nil, err
-		}
-		return nil, gitx.Push(ws.Path)
+		return nil, h.Push(r.PathValue("id"))
 	}))
 	api.HandleFunc("POST /api/workspaces/{id}/pr", handle(func(r *http.Request, in struct{ Title, Body string }) (any, error) {
 		ws, _, err := h.workspace(r.PathValue("id"))
@@ -120,11 +126,11 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		if ws.Main {
 			return nil, errors.New("open a pull request from a workspace, not from the main checkout")
 		}
+		if err := h.tidy(ws); err != nil {
+			return nil, err
+		}
 		url, err := gitx.CreatePR(ws.Path, ws.Base, in.Title, in.Body)
 		return map[string]string{"url": url}, err
-	}))
-	api.HandleFunc("POST /api/workspaces/{id}/merge", handle(func(r *http.Request, _ struct{}) (any, error) {
-		return nil, h.Merge(r.PathValue("id"))
 	}))
 
 	api.HandleFunc("DELETE /api/terminals/{id}", handle(func(r *http.Request, _ struct{}) (any, error) {

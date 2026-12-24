@@ -23,6 +23,27 @@ type Repo struct {
 	Scratch    bool   `json:"scratch,omitempty"`  // for conversations without a folder
 	Setup      string `json:"setup"`              // shell script run in every new worktree
 	NoRecord   bool   `json:"noRecord,omitempty"` // of what was done in it, for later conversations
+	Check      string `json:"check,omitempty"`    // a command that tells whether a result works
+	Ask        string `json:"ask,omitempty"`      // commands, one per line, about which only the user decides
+}
+
+// Check is the outcome of the command with which a project is checked.
+type Check struct {
+	Command string    `json:"command"`
+	OK      bool      `json:"ok"`
+	Code    int       `json:"code"`             // -1 if it took too long or could not start
+	Output  string    `json:"output,omitempty"` // the end of it
+	Tree    string    `json:"tree"`             // the state of the files it was about
+	At      time.Time `json:"at"`
+	Seconds float64   `json:"seconds"`
+}
+
+// Applied is a result that was put into the project, to take it back.
+type Applied struct {
+	At     time.Time `json:"at"`
+	Before string    `json:"before"` // commits of the base branch
+	After  string    `json:"after"`
+	Entry  string    `json:"entry,omitempty"` // in the record of the project
 }
 
 // Member is an agent of a team, and the model it should use if not its default.
@@ -68,7 +89,9 @@ type Workspace struct {
 	Merged     string     `json:"merged,omitempty"`     // last commit of a helper that its lead has taken
 	Accepted   bool       `json:"accepted"`             // its changes were merged at least once
 	AcceptedAt *time.Time `json:"acceptedAt,omitempty"` // the last time
-	Archived   bool       `json:"archived,omitempty"`   // put away by the user, with everything in it
+	Applied    []Applied  `json:"applied,omitempty"`    // what was accepted and not taken back
+	Check      *Check     `json:"check,omitempty"`
+	Archived   bool       `json:"archived,omitempty"` // put away by the user, with everything in it
 	Pinned     bool       `json:"pinned,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 }

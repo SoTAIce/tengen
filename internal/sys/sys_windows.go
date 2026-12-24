@@ -181,3 +181,16 @@ func Bind(p *os.Process) {
 		windows.CloseHandle(h)
 	}
 }
+
+// Group lets EndGroup end a program together with all that it has started.
+func Group(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+}
+
+func EndGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		kill := exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprint(cmd.Process.Pid))
+		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		kill.Run()
+	}
+}

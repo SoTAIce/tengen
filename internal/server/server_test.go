@@ -208,7 +208,7 @@ func TestFanOutReviewAndRemove(t *testing.T) {
 		t.Fatal("removed a repository that still has workspaces")
 	}
 	e.must("POST", "/api/workspaces/"+id+"/commit", map[string]string{"message": "work"}, nil)
-	e.must("POST", "/api/workspaces/"+id+"/merge", struct{}{}, nil)
+	e.must("POST", "/api/workspaces/"+id+"/accept", struct{}{}, nil)
 	if read(t, e.repo, "task.txt") == "" {
 		t.Fatal("not merged")
 	}
@@ -231,7 +231,7 @@ func TestSetupFailureStopsTheAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.hub.EditRepo(repo.ID, "main", "false\necho unreachable"); err != nil {
+	if err := e.hub.EditRepo(repo.ID, RepoEdit{BaseBranch: "main", Setup: "false\necho unreachable"}); err != nil {
 		t.Fatal(err)
 	}
 	made, err := e.hub.CreateTask(NewTask{RepoID: repo.ID, Prompt: "x", Agents: []AgentCount{{Agent: "fake", Count: 1}}})
@@ -593,7 +593,7 @@ func TestPlainFolder(t *testing.T) {
 	if len(d.Files) != 3 {
 		t.Errorf("%+v", d)
 	}
-	if err := e.hub.Accept(w.ID); err == nil || !strings.Contains(err.Error(), "same places") {
+	if _, err := e.hub.Accept(w.ID, false); err == nil || !strings.Contains(err.Error(), "same places") {
 		t.Fatalf("overlapping edits: %v", err)
 	}
 	if got := read(t, dir, "笔记", "计划 one.md"); got != "A\nb\nc\n1\n2\n3\n" {

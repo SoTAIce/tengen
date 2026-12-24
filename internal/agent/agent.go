@@ -264,7 +264,7 @@ const (
 
 func withNotes(o Start) string {
 	if o.Role != "" {
-		return o.Prompt + roleNote(o) + pastNote(o)
+		return o.Prompt + roleNote(o) + projectNote(o) + pastNote(o)
 	}
 	han := strings.IndexFunc(o.Prompt, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0
 	prompt := o.Prompt
@@ -282,7 +282,7 @@ func withNotes(o Start) string {
 		add(o.Delegate, othersEN, othersZH)
 	}
 	add(o.Planning, planEN, planZH)
-	return prompt + pastNote(o)
+	return prompt + projectNote(o) + pastNote(o)
 }
 
 // WithoutNote returns the task as the user wrote it.
@@ -309,6 +309,7 @@ type Start struct {
 	Role                   string // Lead or Helper in a team
 	Team                   []store.Member
 	Context                string // what a helper is told about the task as a whole
+	Check, AskFirst        string // of the project, see store.Repo
 	Past                   string // what was done in the project before
 	Usage                  string // of the plans of the team, see TeamUsage
 	PlanFirst              bool

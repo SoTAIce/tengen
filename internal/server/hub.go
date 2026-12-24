@@ -3,12 +3,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +43,10 @@ type Hub struct {
 	scratchMu sync.Mutex
 	recordMu  sync.Mutex // the records of projects
 	tokens    *tokens
+	checkMu   sync.Mutex
+	checking  map[string]chan struct{} // by workspace, while its check runs
+	checks    context.Context          // ends with the daemon
+	endChecks context.CancelFunc
 	pages     pages
 	prep      *prep // Git, when it has to be fetched first
 	quit      chan struct{}
@@ -81,6 +87,8 @@ func NewHub(home string) (*Hub, error) {
 	if err := h.recallNews(); err != nil {
 		return nil, err
 	}
+	h.checking = map[string]chan struct{}{}
+	h.checks, h.endChecks = context.WithCancel(context.Background())
 	h.findGit()
 	h.refreshModels()
 	go h.watchUsage()
@@ -163,6 +171,7 @@ type State struct {
 	Terminals  []TerminalView    `json:"terminals"`
 	Notes      []store.Note      `json:"notes"`
 	Accounts   []AgentAccounts   `json:"accounts"`
+	Checking   []string          `json:"checking,omitempty"` // workspaces whose check runs now
 }
 
 func (h *Hub) Snapshot() State {
@@ -184,6 +193,12 @@ func (h *Hub) Snapshot() State {
 	})
 	st.Preparing, st.PrepError = h.prep.state()
 	st.Accounts = h.accounts()
+	h.checkMu.Lock()
+	for id := range h.checking {
+		st.Checking = append(st.Checking, id)
+	}
+	h.checkMu.Unlock()
+	slices.Sort(st.Checking)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range st.Terminals {
@@ -337,12 +352,18 @@ func (h *Hub) keepRepo(repo store.Repo) (store.Repo, error) {
 	return repo, err
 }
 
-func (h *Hub) EditRepo(id, base, setup string) error {
+// RepoEdit is what the user sets for a project. What is nil stays as it is.
+type RepoEdit struct {
+	BaseBranch, Setup string
+	Check, Ask        *string
+}
+
+func (h *Hub) EditRepo(id string, e RepoEdit) error {
 	repo, err := h.repo(id)
 	if err != nil {
 		return err
 	}
-	if err := gitx.CheckBranch(h.gitDir(repo), base); err != nil {
+	if err := gitx.CheckBranch(h.gitDir(repo), e.BaseBranch); err != nil {
 		return err
 	}
 	defer h.changed()
@@ -351,7 +372,13 @@ func (h *Hub) EditRepo(id, base, setup string) error {
 		if r == nil {
 			return errNotFound
 		}
-		r.BaseBranch, r.Setup = base, setup
+		r.BaseBranch, r.Setup = e.BaseBranch, e.Setup
+		if e.Check != nil {
+			r.Check = strings.TrimSpace(*e.Check)
+		}
+		if e.Ask != nil {
+			r.Ask = strings.TrimSpace(*e.Ask)
+		}
 		return nil
 	})
 }
@@ -589,6 +616,17 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 			}
 		}
 	}
+	if !force && !w.Accepted { // what the lead has left out of an applied result is its decision
+		var left []string
+		for _, t := range h.crewIn(id) {
+			if files := h.unmerged(t); len(files) > 0 {
+				left = append(left, t.Name+" ("+strings.Join(files, ", ")+")")
+			}
+		}
+		if len(left) > 0 {
+			return false, errors.New("helpers have results that were not taken over: " + strings.Join(left, "; "))
+		}
+	}
 	h.stopWorkspace(id)
 	h.store.View(func(d *store.Data) {
 		for _, t := range d.Terminals {
@@ -672,6 +710,7 @@ func (h *Hub) stopSessions(ids []string) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closing = true
+	h.endChecks()
 	var ids []string
 	for id := range h.sessions {
 		ids = append(ids, id)
@@ -748,9 +787,11 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	}
 	if !resume {
 		start.Past, _ = h.past(t, w, repo)
+		start.Check, start.AskFirst = repo.Check, repo.Ask
 	}
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
+	start.Extra = append(start.Extra, h.agents.AskFirst(t.Agent, repo.Ask)...)
 	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
 	if start.Delegate && t.Prompt != "" && !t.Briefed {
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
@@ -783,7 +824,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		// Lets agents call the tengen CLI to start and watch other agents. The
 		// downloaded Node.js comes last, so it never replaces the user's own.
 		sep := string(os.PathListSeparator)
-		env = append(env, "PATH="+os.Getenv("PATH")+sep+filepath.Dir(exe)+sep+tools.NodeBin(h.home)+sep+filepath.Dir(gitx.Program()))
+		env = append(env, "PATH="+os.Getenv("PATH")+sep+filepath.Dir(exe)+sep+h.programs())
 	}
 	if env, err = h.agents.WithAccount(env, t.Agent, t.Account); err != nil {
 		return err
@@ -820,6 +861,15 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	return nil
 }
 
+// programs are the folders with what Tengen has downloaded.
+func (h *Hub) programs() string {
+	return tools.NodeBin(h.home) + string(os.PathListSeparator) + filepath.Dir(gitx.Program())
+}
+
+func (h *Hub) withPrograms(env []string) []string {
+	return append(env, "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+h.programs())
+}
+
 // cleanEnv drops markers of an agent that the daemon itself was started from;
 // they would make a child agent believe it is nested.
 func cleanEnv(env []string) []string {
@@ -849,7 +899,7 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 		if st.State != h.lastSeen[id] {
 			h.lastSeen[id] = st.State
 			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
-			if t, err := h.terminal(id); err == nil && isLead(t) && t.Parent == "" && st.State == status.Done && !info.Exited {
+			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited {
 				h.unread[id] = false // until it is sure
 				go h.checkEnd(id)
 			}
@@ -1052,7 +1102,11 @@ func (h *Hub) relaunch(t store.Terminal, resume bool) error {
 	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Account = t.Account }); err != nil {
 		return err
 	}
-	if err := h.launch(t, w, repo, "", resume); err != nil {
+	setup := ""
+	if !resume && !w.Main { // it begins anew, and may not have got through before
+		setup = repo.Setup
+	}
+	if err := h.launch(t, w, repo, setup, resume); err != nil {
 		return err
 	}
 	h.crew.mu.Lock()
@@ -1182,91 +1236,112 @@ func formatNotes(notes []store.Note) string {
 	return b.String()
 }
 
-func (h *Hub) Merge(id string) error {
-	w, repo, err := h.workspace(id)
-	if err != nil {
-		return err
-	}
+func (h *Hub) merge(w store.Workspace, repo store.Repo) (before string, err error) {
 	if w.Main {
-		return errors.New("this is the main checkout")
+		return "", errors.New("this is the main checkout")
 	}
 	dirty, err := gitx.Dirty(w.Path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if dirty {
-		return errors.New("commit the changes in this workspace first")
+		return "", errors.New("commit the changes in this workspace first")
 	}
 	h.repoMu.Lock()
 	defer h.repoMu.Unlock()
 	if repo.Folder {
 		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
-			return err
+			return "", err
 		}
 		if err := gitx.Update(w.Path, w.Base); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return gitx.Merge(h.gitDir(repo), w.Branch, w.Base)
+	if before, err = gitx.Head(h.gitDir(repo)); err != nil {
+		return "", err
+	}
+	return before, gitx.Merge(h.gitDir(repo), w.Branch, w.Base)
 }
 
 // deliver applies the work of a team as one commit, without the many small
 // ones that lead and helpers passed around.
-func (h *Hub) deliver(w store.Workspace, repo store.Repo) error {
+func (h *Hub) deliver(w store.Workspace, repo store.Repo) (before string, err error) {
 	h.teamMu.Lock() // always before repoMu
 	defer h.teamMu.Unlock()
 	h.repoMu.Lock()
 	defer h.repoMu.Unlock()
 	if repo.Folder {
 		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return gitx.Deliver(h.gitDir(repo), w.Path, w.Base, w.Name)
+	if before, err = gitx.Head(h.gitDir(repo)); err != nil {
+		return "", err
+	}
+	return before, gitx.Deliver(h.gitDir(repo), w.Path, w.Base, w.Name)
 }
 
-func (h *Hub) commitAndMerge(w store.Workspace) error {
+func (h *Hub) commitAndMerge(w store.Workspace, repo store.Repo) (before string, err error) {
 	dirty, err := gitx.Dirty(w.Path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if dirty {
 		if err := gitx.Commit(w.Path, w.Name); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return h.Merge(w.ID)
+	return h.merge(w, repo)
 }
 
 // Accept commits whatever a workspace has and merges it into its base branch.
-func (h *Hub) Accept(id string) error {
+// If the project has a check it has to pass, unless the user wants it anyway.
+func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
 	w, repo, err := h.workspace(id)
 	if err != nil {
-		return err
+		return out, err
 	}
 	if w.Main {
-		return errors.New("this is the main checkout")
+		return out, errors.New("this is the main checkout")
 	}
 	if repo.Scratch {
-		return errors.New("this conversation has no folder, download its files instead")
+		return out, errors.New("this conversation has no folder, download its files instead")
+	}
+	if anyway {
+		if w.Check != nil && w.Check.Command == strings.TrimSpace(repo.Check) {
+			out.Check = w.Check
+		}
+	} else if out.Check, err = h.passes(w, repo); err != nil || out.Check != nil && !out.Check.OK {
+		return out, err
 	}
 	made := h.outcome(w)
+	made.check = out.Check
+	before := ""
 	if len(h.copies(id)) > 0 {
-		err = h.deliver(w, repo)
+		before, err = h.deliver(w, repo)
 	} else {
-		err = h.commitAndMerge(w)
+		before, err = h.commitAndMerge(w, repo)
 	}
 	if err != nil {
-		return err
+		return out, err
 	}
 	now := time.Now()
-	if err := h.keepRecord(w, repo, made, now); err != nil { // the files are where they belong, and that is what counts
+	entry, err := h.keepRecord(w, repo, made, now)
+	if err != nil { // the files are where they belong, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the record of the project was not written:", err)
 	}
+	after, err := gitx.Head(h.gitDir(repo))
+	if err != nil {
+		return out, err
+	}
+	out.Accepted = true
 	defer h.changed()
-	return h.store.Update(func(d *store.Data) error {
+	return out, h.store.Update(func(d *store.Data) error {
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
 			w.Accepted, w.AcceptedAt = true, &now
+			if before != after {
+				w.Applied = append(w.Applied, store.Applied{At: now, Before: before, After: after, Entry: entry})
+			}
 		}
 		return nil
 	})

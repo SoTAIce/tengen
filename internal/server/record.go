@@ -196,6 +196,7 @@ type outcome struct {
 	until string // when it is done
 	said  string // the report
 	note  string // what the lead has written for the record
+	check *store.Check
 }
 
 // outcome collects what the record will say about a workspace, since its files
@@ -238,9 +239,9 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 }
 
 // keepRecord adds an entry for a result that was applied.
-func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.Time) error {
+func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.Time) (entry string, err error) {
 	if now, err := h.repo(repo.ID); err != nil || now.NoRecord || len(r.files) == 0 {
-		return err
+		return "", err
 	}
 	zh := isHan(w.Name + strings.Join(r.asked, ""))
 	pick := func(en, chinese string) string {
@@ -253,8 +254,9 @@ func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.
 	defer h.recordMu.Unlock()
 	record, err := h.readRecord(repo.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
+	defer func() { entry = strings.TrimSpace(entry) }()
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s %s\n", at.Format("2006-01-02"), strings.Join(strings.Fields(w.Name), " "))
 	line := func(name, text string) {
@@ -288,15 +290,20 @@ func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.
 		name := fmt.Sprintf("reports/%s-%s.md", at.Format("20060102-150405"), w.ID)
 		file := filepath.Join(h.recordDir(repo.ID), filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			return err
+			return "", err
 		}
 		if err := store.WriteFile(file, []byte("# "+w.Name+"\n\n"+strings.TrimSpace(r.said)+"\n")); err != nil {
-			return err
+			return "", err
 		}
 		line(pick("Full report", "完整报告"), name)
 	}
+	if c := r.check; c != nil && c.OK {
+		line(pick("Check", "检查"), "`"+c.Command+"` "+pick("passed", "通过"))
+	} else if c != nil {
+		line(pick("Check", "检查"), "`"+c.Command+"` "+pick("failed, applied anyway", "没有通过，用户仍然采用了"))
+	}
 	if r.note != "" {
-		return h.writeRecord(repo.ID, strings.TrimSpace(record+"\n\n"+b.String()))
+		return b.String(), h.writeRecord(repo.ID, strings.TrimSpace(record+"\n\n"+b.String()))
 	}
 	part := func(name, text string) {
 		if text = strings.TrimSpace(text); text != "" {
@@ -306,7 +313,31 @@ func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.
 	part(pick("What was decided", "定下的事"), ends(plainHeads(r.brief), 600, 0))
 	part(pick("Done when", "怎样算完成"), ends(plainHeads(r.until), 300, 0))
 	part(pick("From the report", "报告摘要"), ends(plainHeads(r.said), 700, 300))
-	return h.writeRecord(repo.ID, strings.TrimSpace(record+"\n\n"+b.String()))
+	return b.String(), h.writeRecord(repo.ID, strings.TrimSpace(record+"\n\n"+b.String()))
+}
+
+// strikeRecord says in the record that a result was taken back.
+func (h *Hub) strikeRecord(repo store.Repo, w store.Workspace, a store.Applied, at time.Time) error {
+	if now, err := h.repo(repo.ID); err != nil || now.NoRecord || a.Entry == "" {
+		return err
+	}
+	h.recordMu.Lock()
+	defer h.recordMu.Unlock()
+	record, err := h.readRecord(repo.ID)
+	if err != nil {
+		return err
+	}
+	note := "**Taken back on " + at.Format("2006-01-02") + ".** What stands here is not in the project."
+	if isHan(w.Name + a.Entry) {
+		note = "**" + at.Format("2006-01-02") + " 已撤销。** 这里写的改动现在不在项目里。"
+	}
+	if head, rest, ok := strings.Cut(a.Entry, "\n"); ok && strings.Contains(record, a.Entry) {
+		record = strings.Replace(record, a.Entry, head+"\n\n"+note+"\n"+rest, 1)
+	} else { // the user has changed it
+		head, _, _ := strings.Cut(a.Entry, "\n")
+		record += "\n\n## " + at.Format("2006-01-02") + " " + strings.TrimPrefix(head, "## ") + "\n\n" + note
+	}
+	return h.writeRecord(repo.ID, strings.TrimSpace(record))
 }
 
 var anyHead = regexp.MustCompile(`(?m)^#{1,6}[ \t]+(.+?)[ \t#]*$`)
