@@ -108,7 +108,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['down', t('采用', 'Apply'), t('满意后写回你的文件夹。在那之前原文件不变。', 'Writes the result into your folder. Nothing changes there before.')]]],
       [t('整理和设置', 'Order and settings'), [
         ['box', t('右键菜单', 'Right click'), t('重命名、置顶、归档、删除对话。', 'Rename, pin, archive or delete a conversation.')],
-        ['bell', t('待处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里。', 'The bell on the left: conversations that need you or have new results.')],
+        ['bell', t('待处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里，通知也在里面设置。', 'The bell on the left: conversations that need you or have new results, and the settings for notifications.')],
         ['gauge', t('额度与账号', 'Usage and accounts'), t('在左侧图标栏。可以添加多个账号随时切换。', 'In the bar on the left. Add accounts and switch between them.')],
         ['sun', t('外观菜单', 'Appearance'), t('深浅色、语言，以及把数据移到其他磁盘。', 'Light and dark, language, and moving the data to another disk.')]]],
       [t('快捷键', 'Keys'), [

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ const (
 	closedFor  = 4 // seconds without a page until the window counts as closed
 
 	browserFlag = "--browser" // show the page with Edge or Chrome
+	openFlag    = "--open"    // show the conversation of this terminal
 )
 
 var chinese = func() bool {
@@ -110,12 +112,19 @@ func run() error {
 
 	name, _ := windows.UTF16PtrFromString("Narwhal desktop")
 	mutex, mutexErr := windows.CreateMutex(nil, false, name)
-	inBrowser := len(os.Args) > 1 && os.Args[1] == browserFlag
+	inBrowser, wanted := false, ""
+	for i, a := range os.Args[1:] {
+		if a == browserFlag {
+			inBrowser = true
+		} else if a == openFlag && i+2 < len(os.Args) {
+			wanted = os.Args[i+2]
+		}
+	}
 	first := inBrowser || !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
 	if !first {
 		// The other one shows its window only when the engine is up.
 		for end := time.Now().Add(startLimit); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
-			if raise() {
+			if raise() || wake() {
 				return nil
 			}
 		}
@@ -135,6 +144,9 @@ func run() error {
 		}
 	}
 	link := d.URL + "/#token=" + d.Token
+	if wanted != "" {
+		link += "&open=" + url.QueryEscape(wanted)
+	}
 	own, next := errNoWebView, errand{}
 	if !inBrowser {
 		next, own = ownWindow(home, link, place, func(err error) { note(home, err); again() })
@@ -170,10 +182,24 @@ func run() error {
 	if err != nil {
 		return nil
 	}
-	if p.Busy > 0 && say(fmt.Sprintf(t("还有 %d 个 agent 在工作或等你回答。\n\n要让它们在后台继续吗？选“否”会停止它们，之后可以接着原来的对话。",
-		"%d agent(s) are at work or wait for you.\n\nShould they go on in the background? “No” stops them; their conversations can be continued later."), p.Busy),
+	readWishes(home)
+	if p.Busy > 0 && say(fmt.Sprintf(t("还有 %d 个 agent 在工作或等你回答。\n\n要让它们在后台继续吗？Narwhal 会留在右下角的托盘里，有消息就通知你。选“否”会停止它们，之后可以接着原来的对话。",
+		"%d agent(s) are at work or wait for you.\n\nShould they go on in the background? Narwhal stays next to the clock and tells you when there is news. “No” stops them; their conversations can be continued later."), p.Busy),
 		windows.MB_YESNO|windows.MB_ICONQUESTION) == 6 { // IDYES
-		return nil
+		id, open := background(home, d)
+		if !open {
+			return nil
+		}
+		args := []string{}
+		if inBrowser {
+			args = append(args, browserFlag)
+		}
+		if id != "" {
+			args = append(args, openFlag, id)
+		}
+		windows.CloseHandle(mutex) // the next one takes over
+		allowSetForeground.Call(^uintptr(0))
+		return exec.Command(self, args...).Start()
 	}
 	d.quit()
 	return nil

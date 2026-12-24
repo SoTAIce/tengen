@@ -161,7 +161,14 @@ func TestFanOutReviewAndRemove(t *testing.T) {
 		}
 	}
 	term := st.Terminals[0]
+	news := e.hub.News()
+	if len(news) != 2 || news[0].ID != term.ID || news[0].State != "done" || news[0].Name != made[0].Name {
+		t.Errorf("%+v", news)
+	}
 	e.must("POST", "/api/terminals/"+term.ID+"/seen", struct{}{}, nil)
+	if news := e.hub.News(); len(news) != 1 {
+		t.Errorf("%+v", news)
+	}
 	if e.hub.Snapshot().Terminals[0].Unread {
 		t.Error("still unread")
 	}

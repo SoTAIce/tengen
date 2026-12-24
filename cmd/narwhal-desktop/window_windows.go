@@ -125,6 +125,8 @@ type window struct {
 	place  string // the WSL distribution it runs in
 	list   atomic.Pointer[[]string]
 	next   errand
+	tray   *tray
+	home   string
 }
 
 // edges maps where the page was grabbed to what Windows calls that part.
@@ -142,7 +144,7 @@ func ownWindow(home, link, place string, failed func(error)) (errand, error) {
 	}
 	runtime.LockOSThread()
 	origin, _, _ := strings.Cut(link, "/#")
-	w := &window{file: filepath.Join(home, "window.json"), origin: origin, place: place}
+	w := &window{file: filepath.Join(home, "window.json"), origin: origin, place: place, home: home}
 	if err := w.create(); err != nil {
 		return errand{}, err
 	}
@@ -194,15 +196,25 @@ func ownWindow(home, link, place string, failed func(error)) (errand, error) {
 	})
 	w.ready = true
 	w.show()
-	var m message
-	for {
-		r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if int32(r) <= 0 {
-			return w.next, nil
+	w.withTray()
+	return w.next, nil
+}
+
+// withTray runs until the window is closed, with an icon next to the clock.
+func (w *window) withTray() {
+	y, err := newTray(func(id string) {
+		if raise(); id != "" && w.ready && w.web != nil {
+			raw, _ := json.Marshal(id)
+			w.web.Eval("window.narwhalOpen?.(" + string(raw) + ")")
 		}
-		translateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		dispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
+	}, func() { postMessage.Call(uintptr(w.handle), wmClose, 0, 0) })
+	if err == nil {
+		w.tray = y
+		defer y.close()
+	} else {
+		note(w.home, err)
 	}
+	loop()
 }
 
 func (w *window) create() error {
@@ -300,6 +312,18 @@ func (w *window) heard(text string) {
 		}
 		w.next = errand{what, more}
 		postMessage.Call(uintptr(w.handle), wmClose, 0, 0)
+	case "notify": // what the user has chosen, also for when there is no page
+		var wish wishes
+		if json.Unmarshal([]byte(more), &wish) == nil {
+			raw, _ := json.Marshal(wish)
+			os.WriteFile(wishesFile(w.home), raw, 0o600)
+			chinese = wish.Lang == "zh"
+		}
+	case "note":
+		var a alert
+		if json.Unmarshal([]byte(more), &a) == nil && w.tray != nil {
+			w.tray.tell(a)
+		}
 	case "open": // links belong into the user's browser
 		if strings.HasPrefix(more, "https://") || strings.HasPrefix(more, "http://") {
 			openInBrowser(more)

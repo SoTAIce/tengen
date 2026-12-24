@@ -34,6 +34,7 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, h.Snapshot(), nil) })
 	api.HandleFunc("GET /api/events", h.serveEvents)
+	api.HandleFunc("GET /api/news", handle(func(*http.Request, struct{}) (any, error) { return h.News(), nil }))
 	api.HandleFunc("GET /api/presence", handle(func(*http.Request, struct{}) (any, error) { return h.Presence(), nil }))
 	api.HandleFunc("POST /api/quit", handle(func(*http.Request, struct{}) (any, error) { h.askQuit(); return nil, nil }))
 

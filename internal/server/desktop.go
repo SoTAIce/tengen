@@ -7,7 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"narwhal/internal/agent"
 	"narwhal/internal/gitx"
+	"narwhal/internal/status"
 	"narwhal/internal/tools"
 )
 
@@ -87,6 +89,36 @@ func (h *Hub) Presence() Presence {
 		}
 	}
 	return p
+}
+
+// News is something that the user has not seen yet. The desktop app tells about
+// it when no page is open.
+type News struct {
+	ID    string `json:"id"` // of the terminal
+	Name  string `json:"name"`
+	State string `json:"state"` // done, error or blocked
+	Kind  string `json:"kind"`  // of what it waits for
+	Text  string `json:"text"`
+}
+
+func (h *Hub) News() []News {
+	out := []News{}
+	s := h.Snapshot()
+	names := map[string]string{}
+	for _, w := range s.Workspaces {
+		names[w.ID] = w.Name
+	}
+	for _, t := range s.Terminals {
+		if !t.Unread || t.Judge == "lead" || t.Agent == agent.Shell {
+			continue
+		}
+		text := t.Answer
+		if t.Status.State == status.Blocked || t.Status.State == status.Error {
+			text = askedOnMenu.ReplaceAllString(t.Status.Msg, "")
+		}
+		out = append(out, News{ID: t.ID, Name: names[t.WorkspaceID], State: string(t.Status.State), Kind: t.Status.Kind, Text: text})
+	}
+	return out
 }
 
 // Quit delivers when a client has asked the daemon to end.

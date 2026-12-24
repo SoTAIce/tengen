@@ -94,6 +94,7 @@ function toast(text, bad, action) {
 // ---------- talking to the daemon ----------
 
 const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
+let openFirst = new URLSearchParams(location.hash.slice(1)).get('open'); // a terminal
 if (fromHash) {
   localStorage.token = fromHash;
   history.replaceState(null, '', location.pathname);
@@ -153,6 +154,7 @@ function connect() {
     online = true;
     retry = 500;
     announce(before);
+    if (openFirst) { showTerminal(openFirst); openFirst = null; }
     render();
   };
   ws.onclose = async () => {
@@ -242,15 +244,42 @@ const modelName = (agent, model) => agentName(agent) + ' · ' + (modelLabel(agen
 function announce(before) {
   const unread = state.terminals.filter((x) => x.unread);
   document.title = (unread.length ? `(${unread.length}) ` : '') + 'Narwhal';
-  if (!before || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const mode = notifyMode();
+  if (!before || mode === 'off' || !host && ('Notification' in window ? Notification.permission : '') !== 'granted') return;
   const old = new Map(before.terminals.map((x) => [x.id, x]));
   for (const x of unread) {
     const was = old.get(x.id);
-    if ((was?.unread && look(was) === look(x)) || x.judge === 'lead' || isVisible(x.id)) continue;
+    if ((was?.unread && look(was) === look(x)) || x.judge === 'lead' || isVisible(x.id) || mode === 'wait' && !['blocked', 'error'].includes(look(x))) continue;
     const w = wsOf(x.workspaceId);
-    const n = new Notification(`${stateText(x)} · ${w?.name || ''}`, { body: x.status.msg || x.answer || agentName(x.agent), tag: x.id });
-    n.onclick = () => { window.focus(); openTask(taskIdOf(w)); };
+    notify(x.id, `${stateText(x)} · ${w?.name || ''}`, (look(x) === 'done' ? x.answer : (x.status.msg || '').replace(/^approve [\w-]+: /i, '')) || agentName(x.agent));
   }
+}
+// Notifications: all, only when something waits for the user, or none. The
+// Windows app shows them itself, also when its window is closed.
+const notifyMode = () => localStorage.notify || 'all';
+function notify(id, title, body) {
+  if (host) return host('note:' + JSON.stringify({ id, title, body: String(body).slice(0, 300) }));
+  const n = new Notification(title, { body, tag: id });
+  n.onclick = () => { window.focus(); if (id) showTerminal(id); };
+}
+const tellNotify = () => host?.('notify:' + JSON.stringify({ mode: notifyMode(), lang }));
+// showTerminal opens the conversation of a terminal.
+function showTerminal(id) {
+  const x = state?.terminals.find((y) => y.id === id), w = x && wsOf(x.workspaceId);
+  if (!w) return;
+  openTask(taskIdOf(w));
+  if (x.parent) openHelper(id);
+}
+window.narwhalOpen = showTerminal;
+function notifyDialog() {
+  const blocked = !host && (!('Notification' in window) || Notification.permission === 'denied');
+  const pick = (mode, label, hint) => h('label', { className: 'check nw1' }, h('input', { type: 'radio', name: 'notify', checked: notifyMode() === mode, onchange: () => { localStorage.notify = mode; tellNotify(); ask(); } }), h('span', {}, h('b', {}, label), h('span', { className: 'dim' }, hint)));
+  const ask = () => { if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission(); };
+  dialog(t('通知', 'Notifications'), [
+    h('div', { className: 'nws' }, pick('all', t('全部', 'All'), t('做完、出错、要你处理时都通知', 'When something is done, fails or needs you')), pick('wait', t('只在要我处理时', 'Only when I am needed'), t('等你批准、回答，或出错时', 'When it waits for you, or fails')), pick('off', t('关闭', 'None'), t('只看左侧铃铛上的数字', 'Only the number on the bell'))),
+    h('p', { className: 'dim' }, host ? t('你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Narwhal 会留在右下角的托盘里，有消息照样通知。', 'The conversation you are looking at does not notify. When you close the window and let the agents go on, Narwhal stays next to the clock and still tells you.')
+      : blocked ? t('浏览器不允许这个页面发通知。请点地址栏左边的图标，把通知改为允许。', 'The browser does not allow notifications here. Click the icon left of the address and allow them.') : t('你正在看的对话不会通知。页面要开着才能通知。', 'The conversation you are looking at does not notify. The page has to stay open.')),
+    h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn', disabled: blocked, onclick: async () => { if (!host && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return toast(t('没有得到浏览器的允许', 'The browser did not allow it'), true); notify('', t('通知正常', 'Notifications work'), t('以后有消息会像这样提醒你。', 'This is how you will hear of news.')); } }, t('发一条试试', 'Send one to try')))], '', null);
 }
 const isVisible = (id) => document.hasFocus() && view.page === 'task' && members().some((m) => m.x && shown(m) && (m.x.id === id || talks.get(m.key)?.flow.shows === id));
 
@@ -1760,7 +1789,7 @@ const start = {
     if (!words) return toast(t('还没写要做什么', 'Say what should be done'), true);
     if (this.busy) return;
     this.busy = true;
-    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
     const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: words,
       ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
@@ -2145,6 +2174,7 @@ if (host) {
   // The menu of the web view offers to go back and to reload, which means nothing here.
   addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .xterm, a[href]') && getSelection().isCollapsed) e.preventDefault(); });
   host('ready');
+  tellNotify();
 }
 
 // ---------- what can be done with a conversation ----------
@@ -2223,7 +2253,7 @@ function renderFrame() {
     h('span', { className: 'g1' }),
     button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
     button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['dark', t('深色', 'Dark')], ['light', t('浅色', 'Light')], ['system', t('跟随系统', 'Same as the system')]].map(([id, label]) => [(localStorage.theme || 'dark') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
-      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])));
+      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; tellNotify(); document.documentElement.lang = lang; render(); }], ['', t('通知…', 'Notifications…'), notifyDialog], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])));
   if (side.querySelector('.rename') === document.activeElement && renaming) return; // a name is being written
   const scroll = side.querySelector('.tree')?.scrollTop || 0;
   const busy = state.terminals.filter((x) => x.agent !== 'shell' && look(x) === 'working').length;
@@ -2243,7 +2273,7 @@ function renderFrame() {
   };
   const loose = list.filter((x) => x.repo?.scratch).reverse(), none = (text) => h('p', { className: 'nil' }, text), title = (text) => h('div', { className: 'fd' }, h('span', { className: 'g1' }, text));
   const panels = {
-    waiting: () => [title(t('等你处理', 'Waiting for you')), calls.length ? calls.slice().reverse().map(row) : none(t('现在没有要你处理的事。', 'Nothing waits for you.')), news.length ? [title(t('有新结果', 'New results')), news.slice().reverse().map(row)] : ''],
+    waiting: () => [h('div', { className: 'fd' }, h('span', { className: 'g1' }, t('等你处理', 'Waiting for you')), button('gear', t('通知设置', 'Notifications'), notifyDialog, { className: 'ib keep1' })), calls.length ? calls.slice().reverse().map(row) : none(t('现在没有要你处理的事。', 'Nothing waits for you.')), news.length ? [title(t('有新结果', 'New results')), news.slice().reverse().map(row)] : ''],
     away: () => [title(t('已归档', 'Archived')), away.length ? away.map(row) : none(t('还没有归档的对话。右键点一个对话，可以把它收到这里。', 'Nothing is archived. Right-click a conversation to put it here.'))],
   };
   paint(side, h('div', { className: 'tree' }, panels[panel] ? panels[panel]() : [

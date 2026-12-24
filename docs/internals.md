@@ -26,6 +26,10 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 副本里的网页由另一个只听本机的服务提供，地址是 `http://<随机串>.localhost:<端口>`，和界面不同源。Windows 桌面程序把 `bin/narwhal-linux` 放进 WSL 的 `~/.narwhal/app`，在那里启动，再显示它的页面。
 
+## 通知
+
+窗口开着时由页面决定要不要通知，因为只有它知道用户在看哪个对话；它把内容发给 `Narwhal.exe`，由 `cmd/narwhal-desktop/tray_windows.go` 通过托盘图标显示。窗口关掉后，`Narwhal.exe` 每两秒问一次 `GET /api/news`。
+
 ## 输入预测
 
 Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 从画面上读出来。

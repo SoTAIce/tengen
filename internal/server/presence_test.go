@@ -36,3 +36,12 @@ func TestPresenceAndQuit(t *testing.T) {
 		t.Fatal("nobody was told to quit")
 	}
 }
+
+func TestNews(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var got []News
+	if e.must("GET", "/api/news", nil, &got); got == nil || len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
