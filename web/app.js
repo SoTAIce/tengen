@@ -76,6 +76,7 @@ const button = (name, label, onclick, extra = {}) => h('button', { type: 'button
 const THEMES = { dark: 'dark', light: 'light', system: 'light dark' };
 function applyTheme() {
   document.documentElement.style.colorScheme = THEMES[localStorage.theme] || THEMES.dark;
+  window.narwhalApp?.theme();
   // Colours the title bar of the app window.
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(top_).backgroundColor;
 }
@@ -95,6 +96,7 @@ function toast(text, bad, action) {
 
 const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
 let openFirst = new URLSearchParams(location.hash.slice(1)).get('open'); // a terminal
+const whyBrowser = new URLSearchParams(location.hash.slice(1)).get('why'); // the app could not show its own window
 if (fromHash) {
   localStorage.token = fromHash;
   history.replaceState(null, '', location.pathname);
@@ -131,6 +133,14 @@ function socket(path) {
   ws.binaryType = 'arraybuffer';
   return ws;
 }
+// explainBrowser says why there is the title bar of a browser window.
+function explainBrowser() {
+  const missing = /not installed/.test(whyBrowser), get = 'https://developer.microsoft.com/microsoft-edge/webview2/';
+  dialog(t('这次用 Edge 的窗口显示', 'Shown in a window of Edge this time'), [
+    h('p', {}, missing ? t('电脑上没有 WebView2，所以窗口上方会有系统的标题栏。装好后重新打开 Narwhal，就会换成它自己的窗口。', 'WebView2 is not installed, so the window has the title bar of the system. Install it and open Narwhal again to get its own window.') : t('Narwhal 自己的窗口没能启动，所以上方会有系统的标题栏。功能不受影响。', 'The own window of Narwhal did not start, so there is the title bar of the system. Everything works as usual.')),
+    missing ? '' : h('code', { className: 'why1' }, whyBrowser),
+    h('p', { className: 'dim' }, missing ? h('a', { href: get, target: '_blank', rel: 'noreferrer' }, t('到微软网站下载 WebView2（选“常青版引导程序”）', 'Get WebView2 from Microsoft (the Evergreen Bootstrapper)')) : t('反馈问题时，请把上面这行原因一起发来。', 'Please include the line above when you report this.'))], '', null);
+}
 // ---------- state ----------
 
 let state = null;
@@ -156,6 +166,7 @@ function connect() {
     announce(before);
     if (openFirst) { showTerminal(openFirst); openFirst = null; }
     render();
+    if (!before && whyBrowser) explainBrowser();
   };
   ws.onclose = async () => {
     online = false;
@@ -318,6 +329,18 @@ function markSeen(id) {
   host?.('seen:' + id);
   api('POST', `/terminals/${id}/seen`).catch(() => {});
 }
+
+// refitAll fits the command lines to the window once it has its new size.
+let refitting = 0;
+function refitAll() {
+  clearTimeout(refitting);
+  refitting = setTimeout(() => requestAnimationFrame(() => { for (const pane of panes.values()) pane.refit(); }), 80);
+}
+let wasDrawer = innerWidth <= 1000;
+addEventListener('resize', () => {
+  refitAll();
+  if (wasDrawer !== drawer()) { wasDrawer = drawer(); shell.classList.remove('nav'); render(); }
+});
 
 class Pane {
   constructor(id) {
@@ -628,7 +651,7 @@ function popup(anchor, cls, ...kids) {
   el.showPopover();
   const a = anchor.getBoundingClientRect(), box = el.getBoundingClientRect();
   el.style.left = Math.max(8, Math.min(a.right - box.width, innerWidth - box.width - 8)) + 'px';
-  if (a.top > innerHeight - a.bottom) el.style.bottom = innerHeight - a.top + 6 + 'px'; else el.style.top = a.bottom + 6 + 'px';
+  if (a.top > innerHeight - a.bottom && !(cls === 'optm' && box.height < innerHeight - a.bottom - 14)) el.style.bottom = innerHeight - a.top + 6 + 'px'; else el.style.top = a.bottom + 6 + 'px';
   el.style.maxHeight = Math.max(a.top, innerHeight - a.bottom) - 16 + 'px';
   return el;
 }
@@ -1737,6 +1760,7 @@ const start = {
     const lead = n.way === 'team' ? n.lead : can.some((a) => a.id === n.one.agent) ? n.one : n.lead;
     return { ...n, way: 'team', lead, team: able, who };
   },
+  bar: h('div', { className: 'bar1' }),
   extra: h('div', { className: 'more' }),
   ways: h('div', { className: 'ways', role: 'radiogroup' }),
   load() {
@@ -1758,9 +1782,9 @@ const start = {
     if (n.repo !== SCRATCH && !repos.some((r) => r.id === n.repo)) n.repo = repos[0]?.id || SCRATCH;
     const repo = repos.find((r) => r.id === n.repo);
     const set = (f) => { f(); localStorage.start = JSON.stringify(n); render(); };
-    const ways = { one: [t('一个 AI', 'One AI'), t('直接对话，由它完成', 'Talk to it, it does the work')], many: [t('各做一份', 'Each on its own'), t('几个 AI 做同一件事，我来比较', 'Several do the same, you compare')], team: [t('团队协作', 'A team'), t('一个负责，分工给其他', 'One leads and hands out the work')] };
+    const ways = { one: [t('一个 AI', 'One AI'), t('直接对话，由它完成', 'Talk to it, it does the work')], many: [t('各做一份', 'Each on its own'), t('几个 AI 做同一件事，由你比较', 'Several do the same, you compare')], team: [t('团队协作', 'A team'), t('一个负责，分工给其他几个', 'One leads and hands out the work')] };
     this.ways.setAttribute('aria-label', t('怎么做', 'How'));
-    paint(this.ways, Object.entries(ways).map(([id, [name, hint]]) => { const way = id === 'many' ? 'each' : id; return h('button', { type: 'button', role: 'radio', 'aria-checked': String(eff.way === way), onclick: () => set(() => { n.way = way; }) }, icon(id), h('b', {}, name), h('span', { className: 'dim' }, hint)); }));
+    paint(this.ways, Object.entries(ways).map(([id, [name, hint]]) => { const way = id === 'many' ? 'each' : id; return h('button', { type: 'button', role: 'radio', title: hint, 'aria-checked': String(eff.way === way), onclick: () => set(() => { n.way = way; }) }, icon(id), h('span', {}, name)); }));
     const model = (m, agents, put, label) => pill(modelName(m.agent, m.model), (e) => pickModel(e.currentTarget, m, agents, (agent, name) => set(() => put({ agent, model: name }))), label);
     const crew = usable().filter((a) => a.canLead);
     this.box.ghost.place(t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start'));
@@ -1769,24 +1793,30 @@ const start = {
     this.box.changed = () => { const key = JSON.stringify(this.asked().who); if (key !== this.key) { this.key = key; render(); } };
     this.box.text.setAttribute('aria-label', t('要做什么', 'What should be done'));
     this.box.tools([
-      h('button', { type: 'button', className: 'pill', title: repo?.path || '', onclick: (e) => menuOf(e.currentTarget, [
+      h('button', { type: 'button', className: 'pill', title: repo ? repo.path + '\n' + t('在副本里工作，点“采用”之前，原来的文件不会变。', 'Works on a copy. Your files stay as they are until you apply a result.') : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.'), onclick: (e) => menuOf(e.currentTarget, [
         ['chat', t('不用文件夹，只是聊聊', 'No folder, just talk'), () => set(() => { n.repo = SCRATCH; })],
         ...repos.map((r) => ['fold', r.name, () => set(() => { n.repo = r.id; })]),
         ['plus', t('添加文件夹…', 'Add a folder…'), repoDialog],
       ]) }, icon(repo ? 'fold' : 'chat'), h('span', { className: 'el' }, repo ? repo.name : t('不用文件夹', 'No folder')), icon('pick'))],
-    [eff.way === 'one' ? (named ? h('span', { className: 'pill still' }, modelName(eff.one.agent, eff.one.model)) : model(n.one, usable(), (m) => { n.one = m; }, t('型号', 'Model'))) : eff.way === 'team' ? model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead')) : '',
+    [eff.way === 'one' ? (named ? h('span', { className: 'pill still' }, modelName(eff.one.agent, eff.one.model)) : model(n.one, usable(), (m) => { n.one = m; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
-    const rows = (list, max, add) => h('ul', { className: 'ch' }, list.map((m, i) => h('li', {}, model(m, n.way === 'team' ? crew : usable(), (x) => { list[i] = x; }, t(`第 ${i + 1} 个`, `Number ${i + 1}`)), h('span', { className: 'g1' }), usable().find((a) => a.id === m.agent)?.installed ? roomMark(m.agent) : h('span', { className: 'dim' }, t('首次使用时自动安装', 'Installed on first use')),
-      list.length > 1 ? button('x', t(`去掉第 ${i + 1} 个`, `Remove number ${i + 1}`), () => set(() => list.splice(i, 1))) : '')),
-    list.length < max ? h('li', {}, h('button', { type: 'button', className: 'add', onclick: () => set(() => { const rest = usable().filter((a) => a.canLead && !list.some((m) => m.agent === a.id)); list.push({ agent: (rest[0] || usable()[0]).id, model: '' }); }) }, icon('plus'), add)) : '');
-    const assigned = (list) => h('ul', { className: 'ch' }, list.map((m) => h('li', {}, agentIcon(m.agent), h('span', { className: 'el g1' }, modelName(m.agent, m.model)), usable().find((a) => a.id === m.agent)?.installed ? roomMark(m.agent) : h('span', { className: 'dim' }, t('首次使用时自动安装', 'Installed on first use')))));
+    // Who works on it, each in a word. A click changes one; what it has used of
+    // its plan stands in the hint, and below only when little is left.
+    const short = (m) => (m.model ? modelLabel(m.agent, m.model) : agentName(m.agent));
+    const about = (m) => [modelName(m.agent, m.model), usable().find((a) => a.id === m.agent)?.installed ? roomText(m.agent) : t('首次使用时自动安装', 'Installed on first use')].filter(Boolean).join(' · ');
+    const from = eff.way === 'team' ? crew : usable(), list = eff.way === 'team' ? n.team : n.each, most = eff.way === 'team' ? 4 : 8;
+    const who = named ? (eff.way === 'team' ? eff.team : eff.each).map((m) => h('span', { className: 'mem still', title: about(m) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m))))
+      : [list.map((m, i) => h('span', { className: 'mem' }, h('button', { type: 'button', className: 'el', title: about(m), onclick: (e) => pickModel(e.currentTarget, m, from, (agent, name) => set(() => { list[i] = { agent, model: name }; })) }, agentIcon(m.agent), h('span', { className: 'el' }, short(m))),
+        list.length > 1 ? button('x', t(`去掉 ${short(m)}`, `Remove ${short(m)}`), () => set(() => list.splice(i, 1))) : '')),
+      list.length < most ? button('plus', t('再加一个', 'Add one'), () => set(() => { const rest = from.filter((a) => a.canLead && !list.some((m) => m.agent === a.id)); list.push({ agent: (rest[0] || from[0]).id, model: '' }); }), { className: 'ib add1' }) : ''];
     const spent = (eff.way === 'one' ? [eff.one] : eff.way === 'each' ? eff.each : [eff.lead, ...eff.team]).filter((m, i, l) => roomOf(m.agent)?.used >= 90 && l.findIndex((o) => o.agent === m.agent) === i);
     const plans = eff.way !== 'team' && (eff.way === 'one' ? [eff.one] : eff.each).every((m) => canPlan(m.agent));
-    const tick = (key, label) => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), label);
-    paint(this.extra, spent.length ? h('p', { className: 'amb warn1' }, spent.map((m) => { const u = roomOf(m.agent), when = u.resets ? inTime(u.resets) : ''; return u.used >= 99.5 ? t(`${agentName(m.agent)} 的额度已用完${when ? '，' + when : ''}。`, `The plan of ${agentName(m.agent)} is used up. ${when} `) : t(`${agentName(m.agent)} 的额度已用 ${u.used}%${when ? '，' + when : ''}。`, `${u.used}% of the plan of ${agentName(m.agent)} is used. ${when} `); })) : '',
-      named && eff.way !== 'one' ? [h('h2', {}, eff.way === 'team' ? t('按你 @ 的分工', 'As you said with @') : t('谁来做', 'Who does it')), assigned(eff.way === 'team' ? eff.team : eff.each)] : eff.way === 'each' ? [h('h2', {}, t('谁来做', 'Who does it')), rows(n.each, 8, t('再加一个', 'Add one'))] : eff.way === 'team' ? [h('h2', {}, t('可以找的帮手', 'Helpers it may start')), rows(n.team, 4, t('再加一个', 'Add one')), h('p', { className: 'dim' }, t('负责人派活时会照顾各家的用量。想自己分工，就在上面用 @ 写明谁做什么。', 'The lead takes the usage of each plan into account. To hand out the parts yourself, name them with @ above.'))] : '',
-      h('div', { className: 'ticks' }, eff.way === 'team' ? [tick('plan', t('先给我看分工，同意后再开始', 'Show me the plan before anyone starts')), tick('decides', t('帮手要批准时，先由负责人判断，有风险的才问我', 'The lead decides on permissions of helpers, risky ones come to me')), tick('nested', t('帮手可以再找帮手，最多 4 层', 'Helpers may have helpers, up to 4 levels'))] : [plans ? tick('planning', t('先出计划，我同意后再动手', 'Plan first, start when I approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents')), tick('delegate', t('允许委托给其他模型', 'Allow handing parts to other models'))]),
-      h('p', { className: 'dim' }, repo ? t(`在 ${repo.name} 的副本里工作，你点“采用”之前，原来的文件不会变。`, `Works on a copy of ${repo.name}. Your files stay as they are until you apply a result.`) : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.')));
+    const tick = (key, label, hint) => h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), h('span', {}, label, h('span', { className: 'dim' }, hint)));
+    const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('nested', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
+      : [plans ? tick('planning', t('先出计划', 'Plan first'), t('同意后才动手', 'It starts when you approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents'), t('把大任务拆开并行做', 'To do parts of a large task at once')), tick('delegate', t('允许委托其他模型', 'Allow other models'), t('把合适的部分交给别家', 'To hand suitable parts to them'))]);
+    paint(this.bar, this.ways, h('button', { type: 'button', className: 'pill opts1', onclick: (e) => popup(e.currentTarget, 'optm', h('div', { className: 'optl' }, choices())) }, plans && n.planning ? t('选项 · 先出计划', 'Options · plan first') : t('选项', 'Options'), icon('pick')));
+    paint(this.extra, eff.way === 'one' ? '' : h('div', { className: 'mems' }, h('span', { className: 'dim' }, named ? t('按你 @ 的分工', 'As you said with @') : eff.way === 'team' ? t('帮手', 'Helpers') : t('谁来做', 'Who')), who),
+      spent.length ? h('p', { className: 'low1' }, spent.map((m) => { const u = roomOf(m.agent), when = u.resets ? inTime(u.resets) : ''; return h('span', {}, u.used >= 99.5 ? t(`${agentName(m.agent)} 的额度已用完${when ? '，' + when : ''}`, `The plan of ${agentName(m.agent)} is used up. ${when}`) : t(`${agentName(m.agent)} 的额度快用完了${when ? '，' + when : ''}`, `Little is left of the plan of ${agentName(m.agent)}. ${when}`)); })) : '');
   },
   async run() {
     const n = this.asked(), alone = n.who.length === 1 && n.way !== 'team', words = alone ? this.box.value.replace(new RegExp(`[@＠]${n.who[0].as.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s，,：:]*`), '').trim() : this.box.value;
@@ -2135,11 +2165,12 @@ const offline = h('div', { className: 'offline', hidden: true });
 const top_ = h('header', { id: 'top' });
 const rail = h('nav', { id: 'rail' });
 const side = h('nav', { id: 'side' });
+const drawer = () => innerWidth <= 1000; // the list lies over the page then, see style.css
 let panel = 'list'; // what the side bar shows: list, waiting or away
 let fromAway = ''; // the open conversation, if it is archived
 const head = h('header', { className: 'hd' });
 const board = h('div', { className: 'list' });
-const fresh = h('div', { className: 'new' }, h('h1', {}), start.box.el, start.ways, start.extra);
+const fresh = h('div', { className: 'new' }, h('h1', {}), start.box.el, start.bar, start.extra);
 const panesRow = h('div', { className: 'panes' });
 const work = h('div', { className: 'wk' }, panesRow);
 const notice = h('div', { className: 'nil' });
@@ -2156,7 +2187,10 @@ let maximized = false;
 let places_ = null; // where the program around the page can run Narwhal
 if (host) {
   document.documentElement.classList.add('framed');
-  window.narwhalWindow = (max) => { maximized = max; document.documentElement.classList.toggle('max', max); render(); };
+  // What the buttons at the top do. narwhalWindow is called by the window when it
+  // has been maximised or restored.
+  window.narwhalApp = { minimize: () => host('min'), toggleMaximize: () => host('max'), close: () => host('close'), isMaximized: () => maximized, theme: () => host('theme:' + (matchMedia('(prefers-color-scheme: dark)').matches && localStorage.theme === 'system' || !['light', 'system'].includes(localStorage.theme) ? 'dark' : 'light')) };
+  window.narwhalWindow = (max) => { maximized = max; document.documentElement.classList.toggle('max', max); render(); refitAll(); };
   window.narwhalPlaces = (p) => { places_ = p; render(); };
   const grip = 5;
   const edge = (e) => (maximized ? '' : (e.clientY < grip ? 'top' : e.clientY >= innerHeight - grip ? 'bottom' : '') + (e.clientX < grip ? 'left' : e.clientX >= innerWidth - grip ? 'right' : ''));
@@ -2178,6 +2212,7 @@ if (host) {
   // The menu of the web view offers to go back and to reload, which means nothing here.
   addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .xterm, a[href]') && getSelection().isCollapsed) e.preventDefault(); });
   host('ready');
+  window.narwhalApp.theme();
   tellNotify();
 }
 
@@ -2235,20 +2270,20 @@ function menuAt(e, items) {
 function renderFrame() {
   const every = tasks(), list = every.filter((x) => !x.list[0]?.archived).sort((a, b) => !!a.list[0]?.pinned - !!b.list[0]?.pinned), away = every.filter((x) => x.list[0]?.archived).reverse();
   shell.classList.toggle('noside', localStorage.side === 'off');
-  paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (innerWidth <= 860) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
+  paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (drawer()) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
     h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
     places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
-    host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: () => host(k) }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
+    host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: { min: window.narwhalApp?.minimize, max: window.narwhalApp?.toggleMaximize, close: window.narwhalApp?.close }[k] }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
   // What is taken out of the archive is in the list again.
   const open = view.page === 'task' ? every.find((x) => x.id === view.task) : null, stored = open?.list[0]?.archived ? open.id : '';
   if (panel === 'away' && fromAway && open?.id === fromAway && !stored) panel = 'list';
   fromAway = stored;
   const calls = list.filter((x) => overall(taskTerms(x)) === 'blocked'), news = list.filter((x) => !calls.includes(x) && taskTerms(x).some((y) => y.unread || look(y) === 'error'));
-  const shownSide = () => (innerWidth <= 860 ? shell.classList.contains('nav') : localStorage.side !== 'off');
+  const shownSide = () => (drawer() ? shell.classList.contains('nav') : localStorage.side !== 'off');
   // A click on what is open closes it.
-  const turn = (id) => { const same = panel === id && (view.page !== 'home' || id !== 'list'); panel = id; if (innerWidth > 860) localStorage.side = same && shownSide() ? 'off' : 'on'; render(); };
+  const turn = (id) => { const same = panel === id && (view.page !== 'home' || id !== 'list'); panel = id; if (drawer()) shell.classList.toggle('nav', !(same && shownSide())); else localStorage.side = same && shownSide() ? 'off' : 'on'; render(); };
   const spot = (name, label, onclick, on, extra = '') => h('button', { type: 'button', className: 'rb', title: label, 'aria-label': label, 'aria-pressed': String(!!on), 'data-id': name, onclick }, icon(name), extra);
-  const at = localStorage.side === 'off' && innerWidth > 860 ? '' : panel;
+  const at = shownSide() ? panel : '';
   paint(rail, spot('layers', t('对话', 'Conversations'), () => turn('list'), at === 'list' && view.page !== 'home'),
     spot('bell', calls.length ? t(`待处理：${calls.length} 个在等你`, `Waiting for you: ${calls.length}`) : t('待处理', 'Waiting for you'), () => turn('waiting'), at === 'waiting', calls.length ? h('span', { className: 'bdg' }, calls.length) : news.length ? h('span', { className: 'bdg dot1' }) : ''),
     spot('list', t('总览', 'Overview'), () => go('home'), view.page === 'home'),

@@ -28,6 +28,8 @@ const (
 
 	browserFlag = "--browser" // show the page with Edge or Chrome
 	openFlag    = "--open"    // show the conversation of this terminal
+	againFlag   = "--again"   // the window did not start, try once more
+	whyFlag     = "--why"     // why the window of a browser is used
 )
 
 var chinese = func() bool {
@@ -116,18 +118,22 @@ func run() error {
 
 	name, _ := windows.UTF16PtrFromString("Narwhal desktop")
 	mutex, mutexErr := windows.CreateMutex(nil, false, name)
-	inBrowser, wanted := false, ""
+	inBrowser, again, wanted, why := false, false, "", ""
 	for i, a := range os.Args[1:] {
 		if id, ok := linked(a); ok { // from a notification
 			wanted = id
 			break
 		} else if a == browserFlag {
 			inBrowser = true
+		} else if a == againFlag {
+			again = true
+		} else if a == whyFlag && i+2 < len(os.Args) {
+			why = os.Args[i+2]
 		} else if a == openFlag && i+2 < len(os.Args) {
 			wanted = os.Args[i+2]
 		}
 	}
-	first := inBrowser || !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
+	first := inBrowser || again || !errors.Is(mutexErr, windows.ERROR_ALREADY_EXISTS)
 	if !first {
 		// The other one shows its window only when the engine is up.
 		for end := time.Now().Add(startLimit); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
@@ -157,7 +163,24 @@ func run() error {
 	}
 	own, next := errNoWebView, errand{}
 	if !inBrowser {
-		next, own = ownWindow(home, link, place, func(err error) { note(home, err); again() })
+		next, own = ownWindow(home, link, place, again, func(err error) {
+			note(home, err)
+			args := []string{againFlag}
+			if again { // twice is enough
+				args = []string{browserFlag, whyFlag, err.Error()}
+			}
+			if wanted != "" {
+				args = append(args, openFlag, wanted)
+			}
+			exec.Command(self, args...).Start()
+			os.Exit(0)
+		})
+		if own != nil {
+			why = own.Error()
+		}
+	}
+	if why != "" { // the page tells the user
+		link += "&why=" + url.QueryEscape(why)
 	}
 	if own != nil {
 		if !inBrowser {
@@ -303,8 +326,13 @@ func show(home, link string) error {
 	if path := browser(); path != "" {
 		profile := filepath.Join(home, "window")
 		args := []string{"--app=" + link, "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-mode"}
-		if _, err := os.Stat(profile); err != nil {
-			args = append(args, "--window-size=1280,860")
+		// Edge remembers the size after that.
+		sized := filepath.Join(home, "window-size")
+		if _, err := os.Stat(sized); err != nil {
+			work, dpi := screenAt(nil)
+			r := bestPlace(work, dpi)
+			args = append(args, fmt.Sprintf("--window-size=%d,%d", (r.Right-r.Left)*96/dpi, (r.Bottom-r.Top)*96/dpi), fmt.Sprintf("--window-position=%d,%d", r.Left*96/dpi, r.Top*96/dpi))
+			os.WriteFile(sized, nil, 0o600)
 		}
 		if exec.Command(path, args...).Start() == nil {
 			return nil
