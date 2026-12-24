@@ -18,6 +18,14 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 消息直接输入到帮手的命令行里。引擎记下它，等会话记录里出现这句话才算读到；帮手先答完、还没读到时，会多等它一轮，不会提前结束。负责人在下一次 `wait` 时得到同样的内容；它已经停下时，会用一条新的请求叫醒它，之前的答复保持不变。
 
+## 谁来批准
+
+帮手停在批准菜单上时，`internal/server/approve.go` 从菜单里读出命令，分成三档：只读的直接选“允许这一次”；可能伤到副本以外的留给用户；其余的作为消息交给负责人，由它用 `decide` 工具回答。读不准、显示不全、超时的都归用户。
+
+## 网页和 WSL
+
+副本里的网页由另一个只听本机的服务提供，地址是 `http://<随机串>.localhost:<端口>`，和界面不同源。Windows 桌面程序把 `bin/narwhal-linux` 放进 WSL 的 `~/.narwhal/app`，在那里启动，再显示它的页面。
+
 ## 输入预测
 
 Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 从画面上读出来。
@@ -45,6 +53,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 | `internal/gitx` | worktree、diff、提交与合并 |
 | `internal/agent` | 各 agent 的启动参数 |
 | `internal/tools` | 安装 agent CLI |
+| `internal/move` | 把数据移到别的磁盘 |
 | `internal/result` | 从会话记录读取最终回答 |
 | `internal/store` | JSON 状态文件 |
 | `internal/server` | 后台服务、HTTP 与 WebSocket 接口 |
@@ -59,7 +68,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 go install ./cmd/narwhal
 ```
 
-Windows 桌面版由两个程序组成，`narwhal.exe` 要放在 `Narwhal.exe` 旁边的 `bin` 文件夹里：
+Windows 桌面版由三个程序组成，`narwhal-linux` 给 WSL 用，`narwhal.exe` 要放在 `Narwhal.exe` 旁边的 `bin` 文件夹里：
 
 ```bash
 GOOS=windows go build -ldflags "-s -w -H windowsgui" -o Narwhal/Narwhal.exe ./cmd/narwhal-desktop
@@ -67,6 +76,10 @@ GOOS=windows go build -ldflags "-s -w -H windowsgui" -o Narwhal/Narwhal.exe ./cm
 
 ```bash
 GOOS=windows go build -ldflags "-s -w" -o Narwhal/bin/narwhal.exe ./cmd/narwhal
+```
+
+```bash
+GOOS=linux CGO_ENABLED=0 go build -ldflags "-s -w" -o Narwhal/bin/narwhal-linux ./cmd/narwhal
 ```
 
 测试：

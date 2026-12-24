@@ -434,7 +434,9 @@ func (h *Hub) tell(lead, text string, done ...string) {
 		delete(c.asks, id)
 		delete(c.said, id)
 	}
-	c.news[lead] = append(c.news[lead], text)
+	if text != "" { // or it is there already
+		c.news[lead] = append(c.news[lead], text)
+	}
 	wake := !c.waking[lead]
 	c.waking[lead] = true
 	c.mu.Unlock()
@@ -763,10 +765,12 @@ func (h *Hub) askLead(ctx context.Context, t store.Terminal, text string) (strin
 		c.mu.Unlock()
 		return "", errors.New("the lead is not waiting for you, decide yourself")
 	}
+	// In one step, or the lead could find nobody at work and no news.
 	c.asks[t.ID] = q
+	c.news[t.Parent] = append(c.news[t.Parent], "Helper "+label(t)+" asks: "+text+"\nAnswer with message.")
 	c.mu.Unlock()
 	h.note(t.Parent, t.ID, "ask", text)
-	h.tell(t.Parent, "Helper "+label(t)+" asks: "+text+"\nAnswer with message.")
+	h.tell(t.Parent, "")
 	select {
 	case a := <-q.answer:
 		return a, nil
