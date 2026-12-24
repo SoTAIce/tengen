@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"narwhal/internal/agent"
@@ -31,6 +32,10 @@ type ToolArgs struct {
 	Question string `json:"question,omitempty"`
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	Brief    string `json:"brief,omitempty"`
+	Page     string `json:"page,omitempty"`
+	DoneWhen string `json:"done_when,omitempty"`
+	After    string `json:"after,omitempty"`
 }
 
 type param struct {
@@ -61,9 +66,13 @@ var helperParam = param{name: "helper", about: "The id of the helper"}
 func (h *Hub) Tools(t store.Terminal) []Tool {
 	role := h.role(t)
 	ask := tool("ask_lead", "Ask the agent that leads this task for a decision or missing information. Returns its answer.", param{name: "question", about: "The question, with what the lead needs to know to answer it"})
+	view := tool("look", "See a page as people see it: pictures at the width of a desktop and of a phone, and errors of its scripts. Use it before you hand over or report anything that people look at.",
+		param{name: "page", about: "A file in your folder such as index.html, or an address such as http://localhost:3000"})
+	read := tool("brief", "Read the newest state of what the whole team knows: the user's own words, the brief of the lead, who does what, and what others have handed over.",
+		param{name: "helper", about: "The id of another helper, to read all of what it has handed over instead", optional: true})
 	switch {
 	case role == agent.Helper && !isLead(t):
-		return []Tool{ask}
+		return []Tool{ask, read, view}
 	case isLead(t):
 		var ids []string
 		models := ""
@@ -82,17 +91,25 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 		}
 		out := []Tool{}
 		if role == agent.Helper {
-			out = append(out, ask)
+			out = append(out, ask, read)
 		}
 		if t.PlanFirst {
 			out = append(out, tool("plan", "Submit the plan to the user: who does what, in short Markdown. Returns when the user has approved it or asks for changes. Needed before the first helper starts.",
 				param{name: "plan", about: "The plan in Markdown, in the language of the user"}))
 		}
-		return append(out,
+		write := "brief"
+		if role == agent.Helper { // brief is there to read
+			write = "brief_helpers"
+		}
+		return append(out, view,
+			tool(write, "Tell your whole team what everybody has to know. Write it before you start helpers, and again whenever something is decided: it replaces the earlier one. Helpers get it together with the user's own words, the user's answers and what other helpers have handed over, so do not repeat those.",
+				param{name: "brief", about: "In short Markdown: the goal and who it is for; what makes the result good, and what matters most; what has been decided and why; names, formats and files that several parts share; what not to do"},
+				param{name: "done_when", about: "The conditions for being done, one per line, each of which can be checked: the state that has to be reached, and how that is shown (a command and its result, a number, something seen on the page)"}),
 			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation. Always use this instead of running claude, codex or agy in a shell, where the user cannot follow them.",
 				param{name: "agent", about: "Which agent: " + known(ids), oneOf: ids},
 				param{name: "task", about: "The complete task, with all context, file names and what to report back"},
 				param{name: "name", about: "A few words that tell the user what this helper does", optional: true},
+				param{name: "after", about: "Ids of finished helpers on whose work this part builds, separated by commas. It gets all they have handed over. Their files have to be merged before", optional: true},
 				param{name: "model", about: "Another model of that agent, only if the user or the task asks for one." + models, optional: true}),
 			tool("wait", "Wait until a helper has finished, failed or asks a question, and return that news. Can take many minutes."),
 			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", helperParam, param{name: "message", about: "What to tell it"}),
@@ -118,7 +135,22 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 }
 
 // CallTool runs a tool for the agent in terminal id. Ending ctx gives up.
-func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string, error) {
+func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (Reply, error) {
+	if name == "look" {
+		t, err := h.terminal(id)
+		if err != nil {
+			return Reply{}, err
+		}
+		if !slices.ContainsFunc(h.Tools(t), func(x Tool) bool { return x.Name == name }) {
+			return Reply{}, errors.New("the tool \"look\" is not available here")
+		}
+		return h.lookAt(ctx, t, strings.TrimSpace(a.Page))
+	}
+	text, err := h.callTool(ctx, id, name, a)
+	return Reply{Text: text}, err
+}
+
+func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string, error) {
 	t, err := h.terminal(id)
 	if err != nil {
 		return "", err
@@ -133,13 +165,21 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)
 	switch name {
 	case "plan":
 		return h.proposePlan(ctx, t, a.Plan)
+	case "brief", "brief_helpers":
+		if h.role(t) == agent.Helper && name == "brief" {
+			return h.readBrief(t, a.Helper)
+		}
+		if a.Brief == "" {
+			return "", errors.New("the brief is empty")
+		}
+		return h.setBrief(t, a.Brief, a.DoneWhen)
 	case "start":
 		return h.startHelper(t, a)
 	case "wait":

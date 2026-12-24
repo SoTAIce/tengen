@@ -45,7 +45,7 @@ func (r *Registry) antigravitySettings(repo, folder string, tools, planning bool
 	if tools {
 		// It takes MCP servers only from files of the user or of the project. It
 		// gets the same thing as a command, which needs no approval.
-		add("allow", "command("+self+" "+DelegateCommand+")", "command("+self+" "+TeamCommand+")")
+		add("allow", "command("+self+" "+DelegateCommand+")", "command("+self+" "+TeamCommand+")", "read_file("+filepath.ToSlash(filepath.Join(r.home, "looks"))+")")
 	}
 	// It asks to trust every new folder. Each conversation has a new copy, so it
 	// is asked once for each of the user's folders, like the others do.

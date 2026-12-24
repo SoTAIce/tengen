@@ -225,6 +225,7 @@ const clock = (iso) => new Date(iso).toLocaleTimeString(lang === 'zh' ? 'zh-CN' 
 function stateText(x) {
   const s = look(x);
   if (x.judge === 'lead') return t('等负责人批准', 'Waits for the lead to approve');
+  if (s === 'done' && !x.parent && x.team?.length && crewOf(x).some(({ y }) => ['working', 'blocked'].includes(look(y)))) return t('等帮手做完', 'Waits for its helpers');
   if (s === 'blocked') {
     return { permission: t('等你批准', 'Needs approval'), question: t('有问题问你', 'Has a question'), auth: t('需要登录', 'Needs sign-in'), plan: t('等你确认分工', 'Has a plan for you'), setup: t('需要登录或确认', 'Needs sign-in or a confirmation') }[x.status.kind] || t('需要你', 'Needs you');
   }
@@ -904,7 +905,8 @@ class Round {
     if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
     const first = this.live === undefined;
     this.live = o.live;
-    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '');
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
+      o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
     const rows = story(steps, o.events);
     if (o.pending) rows.push({ id: 'pending', kind: 'you', mine: true, text: o.pending, at: '' });
@@ -961,6 +963,8 @@ function eventRow(r, y, x, live) {
     if (r.kind === 'ask') return line(live && x.question ? 'wait1' : '', h('span', {}, t('问负责人', 'Asks the lead') + colon), h('b', { className: 'el', title: r.text }, r.text));
     return line('', h('span', {}, t('负责人取回了文件', 'The lead took the files')), text('dim'));
   }
+  if (r.kind === 'look') return line('rc1', icon('kept'), h('span', { className: 'dim' }, t('看了成品', 'Looked at')), h('code', { className: 'el', title: r.text }, r.text));
+  if (r.kind === 'gate') return line('', h('span', { className: 'dim' }, t('还没做完，已退回继续', 'Not finished, sent back to go on')));
   const took = () => { const z = who[0] && talks.get(who[0].id)?.turns?.findLast((q) => ms(q.start) <= ms(r.at)); return z && ms(z.end) > ms(z.start) ? h('span', { className: 'took' }, span(ms(z.end) - ms(z.start))) : ''; };
   const chips = who.length ? who.map(chip) : h('b', {}, t('帮手', 'Helper'));
   switch (r.kind) {
@@ -1206,10 +1210,11 @@ class Talk {
     const events = turns.map(() => []), all = this.events(x, turns);
     for (const e of all) events[turnAt(turns, e.at)]?.push(e);
     const n = turns.length - 1, planAt = x.plan && x.planState === 'approved' ? turnAt(turns, x.planAt || x.log?.[0]?.at || turns[0]?.start) : -1;
+    const briefAt = x.brief ? turnAt(turns, x.briefAt) : -1;
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
     const entries = turns.map((y, i) => {
       const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
-      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
+      const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], pending: live && this.sent?.mid && this.sent.text, byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
     });
     const place = there ? t('右边', 'on the right') : t('下面', 'below');

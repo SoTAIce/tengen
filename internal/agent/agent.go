@@ -307,6 +307,7 @@ type Start struct {
 	Model                  string
 	Role                   string // Lead or Helper in a team
 	Team                   []store.Member
+	Context                string // what a helper is told about the task as a whole
 	Usage                  string // of the plans of the team, see TeamUsage
 	PlanFirst              bool
 	Planning               bool // only make a plan

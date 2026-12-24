@@ -89,6 +89,16 @@ func roleNote(o Start) string {
 		return en
 	}
 	shell := o.Agent == "antigravity" // see Connect
+	pick2 := func(tool, command string) string {
+		if shell {
+			return command
+		}
+		return tool
+	}
+	background := ""
+	if o.Context != "" {
+		background = "\n\n" + o.Context
+	}
 	lead := len(o.Team) > 0
 	var b strings.Builder
 	if o.Role == Helper {
@@ -96,14 +106,18 @@ func roleNote(o Start) string {
 		if shell {
 			how = pick("ask the lead with the shell command: narwhal team ask 'your question'", "用命令 narwhal team ask '问题' 问负责人")
 		}
-		b.WriteString("\n\n" + pick(helperHeadEN+" You work in your own copy of the files. When you need a decision, "+how+". It waits for the answer. End with a final answer that says what you did and found.",
-			helperHeadZH+"你在自己的副本里工作。需要别人决定时，"+how+"，它会等到答复。最后请说明你做了什么、发现了什么。"))
+		b.WriteString("\n\n" + pick(helperHeadEN+" You work in your own copy of the files. When you need a decision, "+how+". It waits for the answer. Below stands what the whole team knows; read its newest state with "+pick2("the tool brief", "the command: narwhal team brief")+" before you finish. If you make something people look at, see it with "+pick2("the tool look", "the command: narwhal team look <page>")+" and put right what is wrong before you hand it over. End with a handover for people who have not seen your work: what you made, and in which files; what you decided or assumed that others have to know, such as names and formats; what you checked, and how it came out; what is still open.",
+			helperHeadZH+"你在自己的副本里工作。需要别人决定时，"+how+"，它会等到答复。下面附有整个团队都知道的信息，结束前用"+pick2(" brief 工具", "命令 narwhal team brief ")+"再看一次最新的。如果做的是给人看的东西，交出去之前用"+pick2(" look 工具", "命令 narwhal team look <页面> ")+"亲眼看一遍，把不好的地方改掉。最后写一份交接，让没看过你工作的人也能接手：做了什么、在哪些文件里；定下或假设了哪些别人必须知道的事（例如名称、格式）；检查了什么、结果如何；还差什么。"))
 		if !lead {
-			return b.String()
+			return b.String() + background
 		}
 		b.WriteString("\n\n" + pick("Do your part yourself if you can. Only if it is large and splits into independent pieces, you may start helpers of your own: ", "能自己做就自己做。只有当你这部分很大、又能拆成互不相关的几块时，才可以启动你自己的帮手："))
 	} else {
 		b.WriteString("\n\n" + pick(leadHeadEN+" Helpers you can start: ", leadHeadZH+"你可以启动的帮手："))
+	}
+	name := "brief"
+	if o.Role == Helper {
+		name = "brief_helpers"
 	}
 	var team []string
 	for _, m := range o.Team {
@@ -133,8 +147,8 @@ func roleNote(o Start) string {
 			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
 	}
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task' (with --model <model> before the agent if a certain model is asked for), narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
-			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>）、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))
+		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team brief --done-when 'conditions' 'text', narwhal team look <page>, narwhal team start <agent> 'task' (before the agent, --model <model> if a certain model is asked for, --after <helper> if it builds on another part), narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
+			"你的工具是这些命令：narwhal team plan '分工'、narwhal team brief --done-when '完成条件' '简报'、narwhal team look <页面>、narwhal team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>；要接着别人的结果做时，加 --after <帮手>）、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))
 	} else {
 		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
@@ -142,7 +156,9 @@ func roleNote(o Start) string {
 	if o.PlanFirst {
 		b.WriteString(pick("First submit a short plan of who does what (plan) and wait until the user approves it. ", "先提交一份简短的分工（plan），等用户同意后再开始。"))
 	}
-	b.WriteString(pick("Each helper works in its own copy of your files and sees nothing of this conversation, so describe its task completely. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself, and end with a final report. The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; what you checked, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
-		"每个帮手都在你的文件的副本里工作，看不到这段对话，所以要把任务写完整。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后亲自核对，并以一份任务报告结束。用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；你核对了什么、发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))
-	return b.String()
+	b.WriteString(pick("Then, before you start helpers, write the team brief ("+name+"): the goal and who it is for, what makes the result good and what matters most, what has been decided, and names, formats and files that several parts share. State the conditions for being done (done_when) so that each can be checked. Update it whenever something is decided. ", "接着，在启动帮手之前先写团队简报（"+name+"）：目标是什么、给谁用；怎样才算好、什么最重要；已经定下的事；几个部分共用的名称、格式和文件；再写明怎样算完成（done_when），每一条都要能检查。之后每定下一件事就更新它。"))
+	b.WriteString(pick("In a task, say what has to come out and which limits hold, and leave the way to the helper. For something people look at, say who uses it and what they have to see first, and do not prescribe each column or block. ", "任务里写清楚要得到什么结果、有哪些限制，具体怎么做留给帮手。做给人看的东西，要说明谁在用、第一眼该看到什么，不要规定每一列、每一块放什么。"))
+	b.WriteString(pick("Each helper works in its own copy of your files. It sees nothing of this conversation but gets the user's own words, the brief and what others have handed over, so its task only has to say what is special to its part. Start parts that do not need each other at the same time; one that builds on others starts when they are merged, with their ids in after. After starting helpers, wait for them (wait). Answer their questions or ask for more (message), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself against each condition, with a helper that did not make it for what matters most, and if people will look at it, see it with look as its user would, and send back what is not good yet, at the latest before your report. Then end with a final report. The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; for each condition whether it is met and what shows that, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
+		"每个帮手都在你的文件的副本里工作。它看不到这段对话，但会得到用户的原话、简报和其他人的交接，所以任务里只需写清它那一部分特有的内容。互不依赖的部分同时开始；要接着别人的结果做的，等前面的合并之后再启动，并在 after 里写上它们的 ID。启动后等它们的消息（wait）；用 message 回答问题或继续追问；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后对照完成条件逐条核对，最要紧的部分请没参与制作的帮手来查；如果是给人看的东西，报告前一定要用 look 像使用者那样看一遍，不够好就退回去改。然后以一份任务报告结束。用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；每条完成条件是否满足、依据是什么，发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))
+	return b.String() + background
 }

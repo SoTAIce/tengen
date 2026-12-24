@@ -322,6 +322,10 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if a.Task == "" {
 		return "", errors.New("describe the task")
 	}
+	after, err := h.buildsOn(lead, a.After)
+	if err != nil {
+		return "", err
+	}
 	go h.refreshUsage(usageEvery)
 	if room, ok := h.agents.Room(member.Agent, member.Model); ok && room.Full() {
 		text := fmt.Sprintf("%s cannot work now, its plan is used up (%s). Give this part to another helper with more left, or do it yourself", member.Agent, room)
@@ -347,7 +351,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if err := h.claim(lead, id); err != nil {
 		return "", err
 	}
-	t, err := h.openHelper(lead, id, member, a)
+	t, err := h.openHelper(lead, id, member, after, a)
 	if err != nil {
 		h.release(id)
 		return "", err
@@ -358,10 +362,14 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if usage != "" {
 		usage = " Usage of plans now: " + usage + "."
 	}
-	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + usage, nil
+	missing := ""
+	if now, err := h.terminal(lead.ID); err == nil && now.Brief == "" {
+		missing = " Your team has no brief yet. Write it now with brief: helpers read it before they finish."
+	}
+	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
 }
 
-func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolArgs) (store.Terminal, error) {
+func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs) (store.Terminal, error) {
 	w, repo, err := h.workspace(lead.WorkspaceID)
 	if err != nil {
 		return store.Terminal{}, err
@@ -377,7 +385,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolA
 	if err := h.markStart(copied); err != nil {
 		return store.Terminal{}, err
 	}
-	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID}
+	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after}
 	if lead.Levels > 1 {
 		x.Team, x.Levels, x.Decides = slices.Clone(lead.Team), lead.Levels-1, lead.Decides
 		for i := range x.Team {
@@ -782,7 +790,11 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 		return "This helper has no changes that you do not have already.", nil
 	}
 	h.note(lead.ID, id, "merge", strings.Join(files, ", "))
-	return "Now in your folder: " + strings.Join(files, ", "), nil
+	text := "Now in your folder: " + strings.Join(files, ", ")
+	if slices.ContainsFunc(files, seenByPeople.MatchString) {
+		text += "\nPeople will look at this. Once its parts are together, see it with look before you report."
+	}
+	return text, nil
 }
 
 func (h *Hub) askLead(ctx context.Context, t store.Terminal, text string) (string, error) {

@@ -137,8 +137,7 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return h.Tools(t), err
 	}))
 	api.HandleFunc("POST /api/terminals/{id}/tools/{name}", handle(func(r *http.Request, in ToolArgs) (any, error) {
-		text, err := h.CallTool(r.Context(), r.PathValue("id"), r.PathValue("name"), in)
-		return map[string]string{"text": text}, err
+		return h.CallTool(r.Context(), r.PathValue("id"), r.PathValue("name"), in)
 	}))
 	api.HandleFunc("POST /api/terminals/{id}/plan", handle(func(r *http.Request, in struct {
 		Approve bool

@@ -92,7 +92,11 @@ type Terminal struct {
 	PlanAt      *time.Time `json:"planAt,omitempty"`    // when it was submitted
 	PlanState   string     `json:"planState,omitempty"` // "pending", "approved" or "changes"
 	PlanNote    string     `json:"planNote,omitempty"`  // what the user said about it
-	Log         []Event    `json:"log,omitempty"`       // what happened between it and its helpers
+	Brief       string     `json:"brief,omitempty"`     // what a lead tells its whole team
+	BriefAt     *time.Time `json:"briefAt,omitempty"`
+	DoneWhen    string     `json:"doneWhen,omitempty"` // what has to be true at the end
+	After       []string   `json:"after,omitempty"`    // helpers on whose work this one builds
+	Log         []Event    `json:"log,omitempty"`      // what happened between it and its helpers
 	Queued      *Message   `json:"queued,omitempty"`
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`

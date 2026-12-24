@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -40,7 +41,10 @@ func cmdDelegate(c *client, args []string) error {
 
 const teamUsage = `usage, for agents that work in a team:
   narwhal team plan "who does what"                       submit a plan to the user
-  narwhal team start [--name N] [--model M] <agent> "task"
+  narwhal team brief --done-when "conditions" "what everybody has to know"
+  narwhal team brief [--helper H]                         as a helper: read it, or all that H handed over
+  narwhal team look <page>                                see index.html or http://localhost:3000 in pictures
+  narwhal team start [--name N] [--model M] [--after H,H] <agent> "task"
   narwhal team wait                                       for news from helpers
   narwhal team message <helper> "text"                    answer it or ask for more
   narwhal team merge <helper>                             take over its files
@@ -61,11 +65,22 @@ func cmdTeam(c *client, args []string) error {
 		fl := flag.NewFlagSet("start", flag.ContinueOnError)
 		fl.StringVar(&a.Name, "name", "", "")
 		fl.StringVar(&a.Model, "model", "", "")
+		fl.StringVar(&a.After, "after", "", "")
 		if err := fl.Parse(rest); err != nil || fl.NArg() < 2 {
 			return usage
 		}
 		a.Agent, a.Task = fl.Arg(0), strings.Join(fl.Args()[1:], " ")
 	case name == "wait" && len(rest) == 0:
+	case name == "brief" || name == "brief_helpers":
+		fl := flag.NewFlagSet("brief", flag.ContinueOnError)
+		fl.StringVar(&a.DoneWhen, "done-when", "", "")
+		fl.StringVar(&a.Helper, "helper", "", "")
+		if err := fl.Parse(rest); err != nil {
+			return usage
+		}
+		a.Brief = strings.Join(fl.Args(), " ")
+	case name == "look" && len(rest) == 1:
+		a.Page = rest[0]
 	case name == "message" && len(rest) > 1:
 		a.Helper, a.Message = rest[0], strings.Join(rest[1:], " ")
 	case name == "merge" && len(rest) == 1:
@@ -91,11 +106,14 @@ func (c *client) tool(name string, a server.ToolArgs) error {
 			fmt.Fprintln(os.Stderr, "still waiting…")
 		}
 	}()
-	var out struct{ Text string }
+	var out server.Reply
 	if err := c.callFor(ctx, "POST", toolsPath()+"/"+name, a, &out); err != nil {
 		return err
 	}
 	fmt.Println(out.Text)
+	if len(out.Files) > 0 {
+		fmt.Println("\nThe pictures. Open each of them with the tool that shows you files:\n" + strings.Join(out.Files, "\n"))
+	}
 	return nil
 }
 
@@ -235,10 +253,16 @@ func callTool(ctx context.Context, params json.RawMessage, write func(map[string
 			}
 		}()
 	}
-	var out struct{ Text string }
+	var out server.Reply
 	err = c.callFor(ctx, "POST", toolsPath()+"/"+url.PathEscape(p.Name), p.Arguments, &out)
 	if err != nil {
 		return text(err.Error(), true)
 	}
-	return text(out.Text, false)
+	content := []any{map[string]string{"type": "text", "text": out.Text}}
+	for _, f := range out.Files {
+		if data, err := os.ReadFile(f); err == nil {
+			content = append(content, map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": "image/jpeg"})
+		}
+	}
+	return map[string]any{"content": content, "isError": false}
 }

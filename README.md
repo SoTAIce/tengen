@@ -73,6 +73,8 @@ narwhal
 - **额度与账号**：看各家用了多少、什么时候重置。Claude 和 Codex 可以添加多个账号并切换。
 - **用 @ 分工**：直接写“`@Codex` 写后端，`@Antigravity` 查资料”，负责人照办。也可以让 AI 自己安排，它会照顾各家剩余的额度。
 - **有事会叫你**：做完或要你处理时弹出 Windows 通知，关掉窗口、让它们在后台继续时也一样。
+- **不丢信息**：每个帮手都拿到你的原话、统一的简报和别人的交接，知道的是同一件事。
+- **看过才算完成**：开工前写明怎样算完成，网页要在电脑和手机宽度下看过，才会写任务报告。
 - **省掉大部分批准**：团队里先由负责人判断，有风险的才问你。
 - **内置浏览器**：直接运行它做的网页，或打开 `localhost` 上的网站。
 - **检查结果**：预览产出的文件，在改动的任意一行写批注，一次发回去。
@@ -109,7 +111,7 @@ narwhal
 
 ## 致谢
 
-思路来自 [stablyai/orca](https://github.com/stablyai/orca)，代码独立编写。Narwhal 是个人项目，与 Anthropic、OpenAI 和 Google 没有关系。
+思路来自 [stablyai/orca](https://github.com/stablyai/orca)，完成条件、任务先后和交接的做法参考了 [shareAI-lab/learn-claude-code](https://github.com/shareAI-lab/learn-claude-code)，代码独立编写。Narwhal 是个人项目，与 Anthropic、OpenAI 和 Google 没有关系。
 
 ## 许可证
 

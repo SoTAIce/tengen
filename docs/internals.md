@@ -16,6 +16,10 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 卡片上的说明来自对菜单文字的解析（`web/app.js` 的 `readMenu`）。认不出格式时显示原文，认出时也不会丢掉任何一行。
 
+## 团队的共同信息
+
+`internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，完整的交接可以按帮手的 ID 取回。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`NARWHAL_BROWSER` 可以指定浏览器。
+
 ## 你对帮手说的话
 
 消息直接输入到帮手的命令行里。引擎记下它，等会话记录里出现这句话才算读到；帮手先答完、还没读到时，会多等它一轮，不会提前结束。负责人在下一次 `wait` 时得到同样的内容；它已经停下时，会用一条新的请求叫醒它，之前的答复保持不变。
@@ -58,6 +62,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 | `internal/term` | PTY 会话、回放、多屏共享，读取和回答画面上的菜单（用 [charmbracelet/x/vt](https://github.com/charmbracelet/x)，MIT） |
 | `internal/gitx` | worktree、diff、提交与合并 |
 | `internal/agent` | 各 agent 的启动参数 |
+| `internal/look` | 在后台打开网页并截图 |
 | `internal/tools` | 安装 agent CLI |
 | `internal/move` | 把数据移到别的磁盘 |
 | `internal/result` | 从会话记录读取最终回答 |

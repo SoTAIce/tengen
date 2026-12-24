@@ -581,6 +581,13 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 		}
 	}
 	h.stopWorkspace(id)
+	h.store.View(func(d *store.Data) {
+		for _, t := range d.Terminals {
+			if t.WorkspaceID == id {
+				os.RemoveAll(h.looksOf(t.ID))
+			}
+		}
+	})
 	for _, c := range h.copies(id) { // the lead has taken from them what it wanted
 		if _, err := h.RemoveWorkspace(c, true); err != nil {
 			return false, err
@@ -712,6 +719,12 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	if !resume {
 		start.Role, start.Team, start.PlanFirst = h.role(t), t.Team, t.PlanFirst
 		start.Usage = h.agents.TeamUsage(t.Team)
+		if start.Role == agent.Helper {
+			start.Context = h.teamContext(t)
+			if left := max(maxPrompt-len([]rune(t.Prompt)), 1000); len([]rune(start.Context)) > left {
+				start.Context = cutAt(start.Context, left) + "\n\n[Narwhal] Cut off here. Read all of it with brief."
+			}
+		}
 	}
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"NARWHAL_HOME": h.home, "NARWHAL_TERMINAL_ID": t.ID, "NARWHAL_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
@@ -804,6 +817,10 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 		if st.State != h.lastSeen[id] {
 			h.lastSeen[id] = st.State
 			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
+			if t, err := h.terminal(id); err == nil && isLead(t) && t.Parent == "" && st.State == status.Done && !info.Exited {
+				h.unread[id] = false // until it is sure
+				go h.checkEnd(id)
+			}
 			if st.State == status.Done || st.State == status.Idle || st.State == status.Error {
 				go h.sendQueued(id)
 			}
@@ -904,7 +921,7 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 // withoutNotes hides what Narwhal itself said to the agent.
 func withoutNotes(turns []result.Turn) (out []result.Turn) {
 	for _, t := range turns {
-		if n := len(out); n > 0 && t.Ask == wakeText {
+		if n := len(out); n > 0 && (t.Ask == wakeText || strings.HasPrefix(t.Ask, notYet)) {
 			if t.Answer != "" {
 				out[n-1].Answer = t.Answer
 			}

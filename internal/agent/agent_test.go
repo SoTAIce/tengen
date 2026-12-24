@@ -140,7 +140,7 @@ func TestAntigravitySettings(t *testing.T) {
 	}
 	// The user's own rules stay in force, and only our two commands are added.
 	got := get(`{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"]},"trustedWorkspaces":["/elsewhere"]}`, true)
-	if !strings.Contains(got, `"allow":["command(ls)","command(narwhal delegate)","command(narwhal team)"],"deny":["command(rm)"]`) || strings.Contains(got, "trusted") {
+	if !strings.Contains(got, `"allow":["command(ls)","command(narwhal delegate)","command(narwhal team)","read_file(`+filepath.ToSlash(home)+`/looks)"],"deny":["command(rm)"]`) || strings.Contains(got, "trusted") {
 		t.Error(got)
 	}
 	// While it plans, a rule that comes before the user's own keeps it from writing.
