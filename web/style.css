@@ -284,3 +284,14 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 .toast button { pointer-events: auto; margin-inline-start: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 .stores { display: grid; gap: 10px; } .store1 { display: flex; gap: 14px; align-items: baseline; } .store1 > span:first-child { flex: 1; min-width: 0; } .store1 code { display: block; overflow-wrap: anywhere; } .pill.place { max-width: 190px; }
+
+/* Whom a message is for */
+.box { position: relative; } .at1 { position: fixed; inset: auto; margin: 0; width: 380px; color: inherit; padding: 5px; border: 1px solid var(--rim); border-radius: 11px; background: var(--float); box-shadow: 0 12px 36px #0005; }
+.at1 button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 0 9px; border-radius: 7px; } .at1 button[aria-selected=true], .at1 button:hover { background: var(--up); } .at1 b { font-weight: 500; flex: none; max-width: 60%; } .at1 .dim { font-size: 12.5px; }
+.to1:empty { display: none; } .to1 .mchip { padding-inline-end: 2px; } .to1 .ib { width: 20px; height: 20px; } .to1 .ib .icon { width: 12px; height: 12px; } .slim .to1 { align-self: center; }
+
+/* The guide */
+.guide { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: none; overflow: hidden; pointer-events: none; color: inherit; }
+.gring { position: absolute; border-radius: 12px; border: 2px solid var(--ink); transition: left .2s var(--quick), top .2s var(--quick), width .2s var(--quick), height .2s var(--quick); } .gring.dim1 { box-shadow: 0 0 0 200vmax #0007; } .guide:has(.gring.dim1[hidden]) { background: #0007; }
+.gbox { position: absolute; width: min(330px, calc(100vw - 16px)); padding: 15px 16px 12px; border: 1px solid var(--rim); border-radius: 13px; background: var(--float); box-shadow: 0 14px 44px #0006; pointer-events: auto; animation: rise .2s var(--quick); } .gbox h3 { font-size: 15px; font-weight: 600; margin-bottom: 4px; } .gbox p { color: var(--mute); line-height: 1.6; } .gfoot { display: flex; align-items: center; gap: 7px; margin-top: 13px; font-size: 12.5px; }
+.gall { display: grid; gap: 18px; max-height: 62vh; overflow: auto; padding-inline-end: 6px; scrollbar-width: thin; } .gall h3 { font-weight: 600; color: var(--dim); font-size: 12.5px; margin-bottom: 6px; } .gone { display: flex; gap: 11px; padding: 5px 0; align-items: baseline; } .gone .icon { flex: none; translate: 0 3px; color: var(--mute); } .gone b { margin-inline-end: 9px; } .gone kbd { min-width: 76px; text-align: center; }

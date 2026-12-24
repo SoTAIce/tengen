@@ -1,6 +1,7 @@
 import { Terminal } from './vendor/xterm.mjs';
 import { FitAddon } from './vendor/addon-fit.mjs';
 import markdown from './markdown.js';
+import makeGuide from './guide.js';
 import { h, paint, keep, calm, fold, setFold, swapper, swap, Follow, Ghost } from './dom.js';
 
 // ---------- small helpers ----------
@@ -25,6 +26,9 @@ const DRAWINGS = {
   small: '<path d="M13 6.5H9.5V3M3 9.5h3.5V13M9.5 6.5 13 3M6.5 9.5 3 13"/>',
   x: '<path d="m4 4 8 8M12 4l-8 8"/>',
   chev: '<path d="m6 4 4 4-4 4"/>',
+  help: '<circle cx="8" cy="8" r="5.800"/><path d="M6.300 6.400a1.750 1.750 0 1 1 2.600 1.500c-.6.35-.9.7-.9 1.300M8 11.200v.01"/>',
+  play: '<path d="m5.500 3.500 7 4.500-7 4.500z"/>',
+  at: '<circle cx="8" cy="8" r="2.300"/><path d="M10.300 5.700v3.200a1.600 1.600 0 0 0 3.200 0V8a5.500 5.500 0 1 0-2.200 4.400"/>',
   web: '<circle cx="8" cy="8" r="5.500"/><path d="M2.500 8h11M8 2.500c2 1.600 2.600 3.500 2.600 5.500S10 12 8 13.500C6 12 5.400 10 5.400 8S6 4.100 8 2.500z"/>',
   out: '<path d="M7 3.500H3.500v9h9V9M9.500 3h3.500v3.500M13 3 7.500 8.500"/>',
   pick: '<path d="m4.500 6.500 3.500 3.500 3.500-3.500"/>',
@@ -607,16 +611,80 @@ class Box {
       // While an input method is composing, Enter picks a word.
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); this.el.requestSubmit(); } } });
     this.ghost = new Ghost(this.text, () => this.words?.() || []);
+    this.at = new Mention(this);
+    this.addressee = h('span', { className: 'to1' });
     this.left = h('div', { className: 'tools g1' });
     this.right = h('div', { className: 'tools' });
-    this.el = h('form', { className: 'box', onclick: (e) => { if (e.target === this.el) this.focus(); }, onsubmit: (e) => { e.preventDefault(); if (this.value) this.submit(); } }, h('div', { className: 'field1' }, this.text, this.ghost.el), h('div', { className: 'toolrow' }, this.left, this.right));
+    this.el = h('form', { className: 'box', onclick: (e) => { if (e.target === this.el) this.focus(); }, onsubmit: (e) => { e.preventDefault(); if (this.value) this.submit(); } }, this.at.el, h('div', { className: 'field1' }, this.text, this.ghost.el), h('div', { className: 'toolrow' }, this.addressee, this.left, this.right));
   }
   get value() { return this.text.value.trim(); }
   set value(v) { this.text.value = v; this.grow(); this.ghost.look(); }
   grow() { this.text.style.height = 'auto'; if (this.text.value) this.text.style.height = Math.min(this.text.scrollHeight, 260) + 'px'; }
   focus() { this.text.focus({ preventScroll: true }); }
   tools(left, right) { paint(this.left, left); paint(this.right, right); }
+  // address names who the next message is for, or nobody else than usual.
+  address(who) {
+    this.to = who;
+    paint(this.addressee, who ? h('span', { className: 'mchip' }, agentIcon(who.agent), h('span', { className: 'el' }, who.label), button('x', t('不指定', 'Nobody in particular'), () => { this.address(null); this.focus(); })) : '');
+  }
+  // letter is what is to be sent, and to whom. A name that was typed in full
+  // counts as well.
+  get letter() {
+    if (this.to) return { to: this.to, text: this.value };
+    const m = this.value.match(/^[@＠](\S+?)[\s，,：:]+([\s\S]+)$/), who = m && (this.people?.(m[1]) || []).find((p) => p.label.toLowerCase().replace(/\s/g, '') === m[1].toLowerCase());
+    return who ? { to: who, text: m[2].trim() } : { to: null, text: this.value };
+  }
 }
+
+// Mention offers names when the user types an @.
+class Mention {
+  constructor(box) {
+    this.box = box;
+    this.el = h('div', { className: 'at1', role: 'listbox', popover: 'manual' }); // above everything, or folds would cut it off
+    const { text } = box;
+    text.addEventListener('input', () => this.look());
+    text.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== text) this.close(); }, 150));
+    text.addEventListener('keydown', (e) => {
+      if (!this.open || e.isComposing || e.keyCode === 229) return;
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (step) { this.now = (this.now + step + this.list.length) % this.list.length; this.draw(); } else if (e.key === 'Enter' && !e.shiftKey || e.key === 'Tab') this.pick(this.list[this.now]); else if (e.key === 'Escape') this.close(); else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+  }
+  look() {
+    const { text } = this.box, m = this.box.people && text.value.slice(0, text.selectionStart).match(/(^|\s)[@＠]([^\s@＠]{0,24})$/);
+    const word = (m?.[2] || '').toLowerCase(), all = m ? this.box.people(word) : [];
+    // The beginning of a word counts more than its middle.
+    const rank = (p) => { const l = `${p.label} ${p.agent}`.toLowerCase(); return !word || l.startsWith(word) || l.split(/[\s·-]+/).some((w) => w.startsWith(word)) ? 0 : l.includes(word) ? 1 : 2; };
+    this.list = all.filter((p) => rank(p) < 2).sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+    this.word = m && m[0].trimStart();
+    if (!this.list.length) return this.close();
+    this.now = 0;
+    this.draw();
+  }
+  draw() {
+    if (!this.open) this.el.showPopover();
+    this.open = true;
+    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el' }, p.hint || ''))));
+    const box = this.box.el.getBoundingClientRect(), up = box.top > 330;
+    Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : box.top + 44 + 'px', bottom: up ? innerHeight - box.top + 6 + 'px' : 'auto' });
+  }
+  close() { if (this.open && this.el.isConnected) this.el.hidePopover(); this.open = false; }
+  pick(p) {
+    const { text } = this.box, end = text.selectionStart, from = end - this.word.length;
+    text.value = text.value.slice(0, from) + text.value.slice(end).trimStart();
+    text.setSelectionRange(from, from);
+    this.close();
+    this.box.grow();
+    if (p.pick) p.pick(); else this.box.address(p);
+    text.dispatchEvent(new Event('input'));
+    this.box.focus();
+  }
+}
+
+// byModel lists the agents, and their models once something was typed.
+const byModel = (agents, word, hint) => agents.flatMap((a) => [{ agent: a.id, model: '', label: a.name, hint }, ...(word ? (a.models || []).map((m) => ({ agent: a.id, model: m.id, label: m.name || m.id, hint: a.name })) : [])]);
 
 // ---------- conversations ----------
 
@@ -831,6 +899,7 @@ class Talk {
     this.asks = h('div', { className: 'asks' });
     this.box = new Box(() => this.send(), 1);
     this.box.words = () => this.words();
+    this.box.people = (word) => this.people(word);
     this.context = h('div', { className: 'ctx' });
     this.write = fold(true, this.box.el, this.context);
     this.foot = h('div', { className: 'cp' + (this.child ? ' slim' : '') }, this.calls, this.queue, this.asks, this.write);
@@ -882,10 +951,32 @@ class Talk {
   }
 
   async send() {
-    const all = this.toAll && this.others().length ? [this, ...this.others()] : [this];
-    const text = this.box.value;
-    const ok = await act(null, () => Promise.all(all.map((talk) => talk.say(text))));
-    if (ok) { this.box.value = ''; this.follow.back(); render(); }
+    const { to, text } = this.box.letter;
+    const all = this.toAll && this.others().length && !to ? [this, ...this.others()] : [this];
+    const ok = await act(null, () => (to ? this.pass(to, text) : Promise.all(all.map((talk) => talk.say(text)))));
+    if (ok) { this.box.value = ''; this.box.address(null); this.follow.back(); render(); }
+  }
+  // people are those whom a message can go to from here: the members of the
+  // team, and other agents.
+  people(word) {
+    const x = this.x, lead = topOf(x), team = [{ y: lead }, ...crewOf(lead)].map(({ y }) => y).filter((y) => y !== x);
+    const members = crewed(task_()) ? team.map((y) => ({ member: y.id, agent: y.agent, label: roleName(y), hint: atWork(y).text })) : [];
+    if (this.child) return members;
+    const others = usable().filter((a) => READABLE.includes(a.id) && (x.team?.length ? x.team.some((m) => m.agent === a.id) : true));
+    return [...members, ...byModel(others, word, x.team?.length ? t('让负责人交给它', 'The lead hands it on') : t('由它回答', 'It answers')).filter((p) => x.team?.length || p.agent !== x.agent || p.model !== (x.model || ''))];
+  }
+  async pass(to, text) {
+    if (to.member) {
+      const y = state.terminals.find((z) => z.id === to.member);
+      if (!y) throw new Error(t('它已经不在了。', 'It is gone.'));
+      const talk = y.parent ? talkOf(helperOf(y)) : talks.get(y.workspaceId);
+      await talk.say(text);
+      if (y.parent) openHelper(y.id);
+      return true;
+    }
+    if (this.x.team?.length) return this.say(t(`请把这件事交给 ${to.label}：`, `Hand this to ${to.label}: `) + text);
+    this.picked = { agent: to.agent, model: to.model, plan: false };
+    return this.say(text);
   }
   // changes tells whether c differs from how the agent works now.
   changes(c) { const x = this.x; return c.agent !== x.agent || c.model !== (x.model || '') || !!c.plan !== !!x.planning; }
@@ -929,7 +1020,7 @@ class Talk {
     const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
     return [
       s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
-      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)) }, t('采用', 'Apply')) : '',
+      applied ? h('span', { className: 'dim' }, t('已采用', 'Applied')) : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/accept`), t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)) }, t('采用', 'Apply')) : '',
       !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
   }
   // since is when the present or the latest work began.
@@ -1562,6 +1653,8 @@ function talkOf(m) {
 const SCRATCH = 'scratch';
 const start = {
   box: new Box(() => start.run(), 3),
+  // An @ chooses who does it.
+  people: (word) => byModel(usable(), word, '').map((p) => ({ ...p, hint: p.hint || { one: t('由它来做', 'It does the work'), each: t('也做一份', 'Does it as well'), team: t('加入团队', 'Joins the team') }[start.now.way], pick: () => { const m = { agent: p.agent, model: p.model }, n = start.now; if (n.way === 'one') n.one = m; else { const list = n.way === 'each' ? n.each : n.team; if (list.length < (n.way === 'each' ? 8 : 4) && !list.some((x) => x.agent === m.agent && x.model === m.model)) list.push(m); } localStorage.start = JSON.stringify(n); render(); } })),
   extra: h('div', { className: 'more' }),
   ways: h('div', { className: 'ways', role: 'radiogroup' }),
   load() {
@@ -1589,6 +1682,7 @@ const start = {
     const model = (m, agents, put, label) => pill(modelName(m.agent, m.model), (e) => pickModel(e.currentTarget, m, agents, (agent, name) => set(() => put({ agent, model: name }))), label);
     const crew = usable().filter((a) => a.canLead);
     this.box.ghost.place(t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start'));
+    this.box.people = this.people;
     this.box.text.setAttribute('aria-label', t('要做什么', 'What should be done'));
     this.box.tools([
       h('button', { type: 'button', className: 'pill', title: repo?.path || '', onclick: (e) => menuOf(e.currentTarget, [
@@ -2045,6 +2139,7 @@ function renderFrame() {
   shell.classList.toggle('noside', localStorage.side === 'off');
   paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (innerWidth <= 860) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
     h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
+    button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
     button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['system', t('跟随系统', 'Same as the system')], ['light', t('浅色', 'Light')], ['dark', t('深色', 'Dark')]].map(([id, label]) => [(localStorage.theme || 'system') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
       ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])),
     places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
@@ -2110,9 +2205,12 @@ function render() {
   if (view.page === 'task') renderTask(task_());
   if (accountsBox) drawAccounts();
   syncPanes();
+  // Who has never seen the page gets shown around, unless somebody is at work.
+  if (!guide.first) guide.hint(); else if (!state.terminals.length) guide.tour(); else guide.later();
 }
 
 setInterval(() => { if (view.page === 'task' && state && !document.hidden) for (const m of members()) if (m.x && shown(m)) for (const [x, key] of [[m.x, m.key], ...crewOf(m.x).map(({ y }) => [y, y.id])]) if (look(x) === 'working') talks.get(key)?.load(); }, 1500);
+const guide = makeGuide({ h, t, icon, state: () => state, go, dialog, toast, isMac });
 let breadth = '';
 new ResizeObserver(() => { const now = panesRow.clientWidth < 760 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
 addEventListener('focus', render);
