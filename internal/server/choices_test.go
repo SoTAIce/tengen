@@ -38,7 +38,7 @@ func TestLeadChoosesModels(t *testing.T) {
 		}
 	}
 	set(true, store.Member{Agent: "codex"})
-	contains(t, "what it may choose from", about("start", "model"), "big (the default): Our most capable model; small: Fast model", "In doubt take the default")
+	contains(t, "what it may choose from", about("start", "model"), "big (the default): Our most capable model; small: Fast model", "not how important it is", "the stronger of these two")
 	e.refused("say with why", "start", ToolArgs{Agent: "codex", Task: "true", Model: "small"})
 	a := strings.Fields(e.ok("Started helper", "start", ToolArgs{Agent: "codex", Task: "echo light", Model: "Small", Why: "only looks it up", Name: "a"}))[2]
 	e.ok("did it: light", "wait", ToolArgs{})

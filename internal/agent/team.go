@@ -199,8 +199,8 @@ func roleNote(o Start) string {
 		if shell {
 			where, wo = " "+o.Models, o.Models
 		}
-		b.WriteString(pick("The user leaves it to you which model does a part, where none is named. Judge how hard each part is before you start it, choose a model that is good enough for it, and say why in a few words (why); the user sees that."+where+" If a lighter model does not reach the conditions, do not try again with it: send the part back with message and a stronger model. ",
-			"没有指定型号的，由你按难度来选：启动每个帮手前先判断这部分有多难，选一个足以做好的型号，并用几个字写明原因（why），用户会看到。"+wo+"轻量的型号没达到完成条件时，不要用它再试一次，用 message 退回去，同时换成更强的型号。"))
+		b.WriteString(pick("The user leaves it to you which model does a part, where none is named. Judge how hard each part is before you start it, choose a model that is good enough for it (how hard it is counts, not how important), and say why in a few words (why); the user sees that."+where+" If a lighter model does not reach the conditions, do not try again with it: send the part back with message and a stronger model. ",
+			"没有指定型号的，由你按难度来选：启动每个帮手前先判断这部分有多难，选一个足以做好的型号（看难度，不看重要程度），并用几个字写明原因（why），用户会看到。"+wo+"轻量的型号没达到完成条件时，不要用它再试一次，用 message 退回去，同时换成更强的型号。"))
 	}
 	if shell {
 		b.WriteString(pick("Your tools are shell commands: tengen team plan 'text', tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], tengen team start <agent> 'task' (before the agent, --model <model> with --why 'reason' for a certain model, --after <helper> if it builds on another part), tengen team wait, tengen team message <helper> 'text' (before the helper, --model <model> --why 'reason' for a stronger model), tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",

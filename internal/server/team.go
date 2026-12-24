@@ -483,7 +483,7 @@ func (h *Hub) modelChoices(lead store.Terminal) string {
 	if len(out) == 0 {
 		return ""
 	}
-	return "A light one for looking things up, sorting, small edits and running tests; one in between for ordinary features and their tests; the default for core logic, for what people look at, and for the last check. In doubt take the default: a good result matters more than what it costs. " + strings.Join(out, " ") + " Others only if the user names them."
+	return "A light one for looking things up, sorting, small edits and running tests; one in between for ordinary features and their tests, and for a check that goes through a list, such as trying each function of a page; the default for core logic, for the design of what people look at, and for a check that has to find its own proof. How hard the part is counts, not how important it is or how late it comes: whoever checks a list needs a complete list more than a strong model. In doubt between two take the stronger of these two, not the default at once. " + strings.Join(out, " ") + " Others only if the user names them."
 }
 
 func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs) (store.Terminal, error) {
