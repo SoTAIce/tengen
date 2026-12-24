@@ -1105,6 +1105,7 @@ class Talk {
       const c = this.choice, queued = busy && this.changes(c);
       await api('POST', `/workspaces/${this.ws}/chat`, { text, ...c });
       this.picked = null;
+      if (!narrow()) view.sel = null; // something new begins, so the page follows it
       if (!queued) this.sent = { text, after, mid: busy };
     }
     this.follow.back();
@@ -1168,8 +1169,10 @@ class Talk {
     const now = atWork(x), turn = this.turns?.at(-1), key = this.child ? 'inner' : 'part';
     const tab = (id, ...label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(face === id), onclick: () => { view[key] = id; render(); } }, label);
     const word = { working: t('工作中', 'Working'), waiting: t('在等帮手', 'Waits for helpers'), asking: t('等负责人回答', 'Waits for the lead') }[now.s] || stateText(x);
+    const kept = this.child && view.sel === x.id && !narrow() && button('pin', t('一直显示这个帮手。点一下，恢复自动切换到正在工作的', 'Stays on this helper. Press to follow whoever works again'), () => { Object.assign(view, { sel: null, inner: 'chat' }); render(); });
+    if (kept) { kept.classList.add('auto1'); kept.append(t('回到自动', 'Follow')); }
     paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1' }, agentName(x.agent) + (x.model ? ' · ' + modelLabel(x.agent, x.model) : '')),
-      h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }),
+      h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }), kept || '',
       h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
   }
 
@@ -1645,6 +1648,37 @@ class Flow {
     this.open = new Set(); // earlier rounds
     this.shows = null; // the helper whose conversation is on the page
     this.halts = new Map(); // since when a helper waits for the user
+    this.auto = null; // whom the page shows by itself, until the user chooses
+    this.over = 0; // since when somebody else should be shown
+    this.touched = 0;
+    for (const kind of ['keydown', 'pointerdown', 'wheel']) this.low.addEventListener(kind, () => { this.touched = Date.now(); }, { passive: true, capture: true });
+  }
+
+  // follow finds the helper to show if the user has chosen none: whoever works,
+  // and of several the one that started first. It stays until that one is done,
+  // and a moment longer. Whoever waits for permission is asked about beside the
+  // lead, so only one that needs its command line comes to the front.
+  follow(rows) {
+    clearTimeout(this.timer);
+    const from = ({ y, spans }) => spans.at(-1)?.a || ms(began(y)), till = ({ y, spans }) => Math.max(...spans.map((s) => s.b), ms(began(y)));
+    const works = ({ y }) => ['working', 'asking'].includes(atWork(y).s), waits = ({ y }) => look(y) === 'blocked';
+    const stuck = (z) => waits(z) && !z.y.menu && Date.now() - (this.halts.get(z.y.id) || Date.now()) > 2000;
+    const first = (list, by) => list.reduce((a, z) => (a && by(a) <= by(z) ? a : z), null);
+    const now = rows.find((z) => z.y.id === this.auto);
+    const want = now && stuck(now) ? now : rows.find(stuck) || (now && (works(now) || waits(now)) ? now : first(rows.filter(works), from) || (now ? null : rows.find(waits)) || first(rows, (z) => -till(z)));
+    if (rows.some((z) => waits(z) && !z.y.menu && !stuck(z))) this.timer = setTimeout(render, 2100); // to see if it is stuck
+    if (!now || want === now) { this.over = 0; return this.auto = want?.y.id || null; }
+    this.over ||= Date.now();
+    const left = stuck(want) ? 0 : 3000 - (Date.now() - this.over);
+    if (left > 0 || this.held(now.y)) { this.timer = setTimeout(render, Math.max(left, 1000)); return this.auto; }
+    this.over = 0;
+    return this.auto = want.y.id;
+  }
+
+  // held is true while the user does something with the conversation on the page.
+  held(y) {
+    const talk = talkOf(helperOf(y)), picked = getSelection();
+    return !!talk.box.value.trim() || !talk.follow.on || Date.now() - this.touched < 5000 || !picked.isCollapsed && this.low.contains(picked.anchorNode);
   }
 
   // rounds puts the helpers to the request for which they worked.
@@ -1696,12 +1730,9 @@ class Flow {
     const crew = crewOf(x), helpers = crew.map((c) => c.y);
     for (const y of helpers) talkOf(helperOf(y)).track(y);
     const all = this.rounds(x, lead, crew), now = all.findLast((r) => r.team) || all.at(-1);
-    // Who is shown: whom the user chose, or else one of this round, and then
-    // nobody else until the user says so.
-    const mine = now.rows.slice(1).map((z) => z.y);
-    const chosen = helpers.find((y) => y.id === view.sel), old = mine.find((y) => y.id === this.auto);
-    const y = chosen || (slim ? null : old || mine.find((z) => look(z) === 'blocked') || mine[0]);
-    if (!chosen && y) this.auto = y.id;
+    const mine = now.rows.slice(1).map((z) => z.y), chosen = helpers.find((y) => y.id === view.sel);
+    if (chosen) { clearTimeout(this.timer); this.over = 0; } // and stays until the user says so
+    const auto = chosen || slim ? null : this.follow(now.rows.slice(1)), y = chosen || mine.find((z) => z.id === auto);
     this.shows = y?.id || null;
     const { live, total } = this.draw(this.now, now, x);
     paint(this.title, h('span', { className: 'g1 el' }, t('流程', 'Flow')), live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), slim ? '' : button('x', t('收起', 'Close'), () => { localStorage.crew = 'off'; render(); }));

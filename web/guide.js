@@ -101,7 +101,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['chat', t('随时插话', 'Say something'), t('对负责人说，或点开某个帮手直接说。', 'To the lead, or to a helper when you open it.')],
         ['at', t('打 @ 编排', 'Hand out with @'), t('写明谁做哪部分，提到的几个会组成团队。在对话里也能直接 @ 某个帮手。', 'Say who does which part, and those you name become a team. In a conversation it also reaches a helper directly.')],
         ['kept', t('批准', 'Permissions'), t('团队里先由负责人判断，有风险的才问你。在对话的 ⋯ 菜单里可以关掉。', 'In a team the lead decides, and what is risky comes to you. Switch it off in the ⋯ menu.')],
-        ['flow', t('流程', 'Flow'), t('看谁在工作、谁在等谁。下面能翻看以前几轮。', 'Who works and who waits for whom, with earlier rounds below.')]]],
+        ['flow', t('流程', 'Flow'), t('看谁在工作、谁在等谁。下方自动显示正在工作的帮手，点一个就固定在它那里。', 'Who works and who waits for whom. Below it follows whoever works; press one to stay with it.')]]],
       [t('看结果', 'See results'), [
         ['web', t('浏览器', 'Browser'), t('运行它做的网页，或打开 localhost 上的网站。', 'Run the pages it makes, or open a site on localhost.')],
         ['file', t('改动', 'Changes'), t('逐行看改了什么，在任意一行写批注，一次发回去。', 'See each line, write notes on any of them and send them back together.')],
