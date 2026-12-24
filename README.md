@@ -14,7 +14,7 @@
 - **用你自己的账号**：直接运行各家官方的命令行工具，Tengen 没有自己的服务器，额度也是你自己的。
 
 > [!NOTE]
-> 还在早期阶段。测试用的是真实的命令行工具，但模型回答和 Windows 环境是模拟的，用真实账号登录和显示额度还没有完整验证。遇到问题请[提 issue](https://github.com/SoTAIce/narwhal/issues)。
+> 还在早期阶段。测试用的是真实的命令行工具，但模型回答和 Windows 环境是模拟的，用真实账号登录和显示额度还没有完整验证。遇到问题请[提 issue](https://github.com/SoTAIce/tengen/issues)。
 
 ## 安装
 
@@ -22,7 +22,7 @@
 
 需要 Windows 10（1809）或更新版本。
 
-1. 从[发布页](https://github.com/SoTAIce/narwhal/releases)下载 `Tengen-Windows.zip`，解压整个文件夹。
+1. 从[发布页](https://github.com/SoTAIce/tengen/releases)下载 `Tengen-Windows.zip`，解压整个文件夹。
 2. 双击 `Tengen.exe`。程序没有数字签名，出现“Windows 已保护你的电脑”时，点“更多信息”，再点“仍要运行”。
 3. 选一个文件夹，或者不选，直接写下你想做的事。第一次用到某个 AI 时会自动安装，再按提示登录，每家一次。
 
@@ -33,11 +33,11 @@
 目前要自己编译，需要 Go 1.26 或更新版本，以及 git。
 
 ```bash
-git clone https://github.com/SoTAIce/narwhal
+git clone https://github.com/SoTAIce/tengen
 ```
 
 ```bash
-cd narwhal && go install ./cmd/tengen
+cd tengen && go install ./cmd/tengen
 ```
 
 ```bash
