@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // Stands in for Codex as a helper. It does what the task says, line by line in
@@ -20,7 +20,7 @@ const fakeHelper = `#!/bin/bash
 say() { printf '\033]7501;state=%s\033\\' "$1"; }
 echo "$@" >> "$CODEX_HOME/argv"
 while [ $# -gt 0 ]; do case "$1" in -c|--model) shift 2;; *) break;; esac; done
-if [ "$1" = resume ]; then id=$2; shift 2; else id=$NARWHAL_TERMINAL_ID; fi
+if [ "$1" = resume ]; then id=$2; shift 2; else id=$TENGEN_TERMINAL_ID; fi
 [ "$1" = -- ] && shift
 task=${1%%$'\n'*}
 mkdir -p "$CODEX_HOME/sessions"; log="$CODEX_HOME/sessions/rollout-$id.jsonl"
@@ -252,7 +252,7 @@ func TestTeamQuestions(t *testing.T) {
 		}
 	}
 	// The helper asks through the API, like its tool does.
-	ask := fmt.Sprintf(`curl -s -H 'Authorization: Bearer %s' -d '{"question":"red or blue?"}' %s/api/terminals/$NARWHAL_TERMINAL_ID/tools/ask_lead`, token, e.url)
+	ask := fmt.Sprintf(`curl -s -H 'Authorization: Bearer %s' -d '{"question":"red or blue?"}' %s/api/terminals/$TENGEN_TERMINAL_ID/tools/ask_lead`, token, e.url)
 	id := e.begin(ToolArgs{Task: ask})
 	slow := e.begin(ToolArgs{Task: "sleep 1.2; echo slow"})
 	e.ok("asks: red or blue?", "wait", ToolArgs{})
@@ -309,7 +309,7 @@ func TestTellHelper(t *testing.T) {
 	}
 
 	// In place of the lead.
-	ask := e.begin(ToolArgs{Task: fmt.Sprintf(`curl -s -H 'Authorization: Bearer %s' -d '{"question":"red or blue?"}' %s/api/terminals/$NARWHAL_TERMINAL_ID/tools/ask_lead`, token, e.url)})
+	ask := e.begin(ToolArgs{Task: fmt.Sprintf(`curl -s -H 'Authorization: Bearer %s' -d '{"question":"red or blue?"}' %s/api/terminals/$TENGEN_TERMINAL_ID/tools/ask_lead`, token, e.url)})
 	e.ok("asks: red or blue?", "wait", ToolArgs{})
 	if tell(ask, " ") == nil {
 		t.Error("told nothing")
@@ -367,7 +367,7 @@ func TestNestedHelpers(t *testing.T) {
 	if err := e.hub.editTerminal(e.lead, func(t *store.Terminal) { t.Levels = 2 }); err != nil {
 		t.Fatal(err)
 	}
-	call := fmt.Sprintf(`call() { curl -s -H 'Authorization: Bearer %s' -d "$2" %s/api/terminals/$NARWHAL_TERMINAL_ID/tools/$1; }; `, token, e.url)
+	call := fmt.Sprintf(`call() { curl -s -H 'Authorization: Bearer %s' -d "$2" %s/api/terminals/$TENGEN_TERMINAL_ID/tools/$1; }; `, token, e.url)
 	inner := `call start '{\"agent\":\"codex\",\"task\":\"true\"}' | grep -c error; echo deep > deep.txt; echo inner`
 	outer := call + `s=$(call start '{"agent":"codex","name":"deep","task":"` + strings.ReplaceAll(strings.ReplaceAll(call, `"`, `\"`), `'`, `'\''`) + strings.ReplaceAll(inner, `'`, `'\''`) + `"}'); id=$(echo "$s" | grep -oE 'helper [0-9a-f]+' | cut -d' ' -f2); call wait '{}'; call merge "{\"helper\":\"$id\"}"; echo outer`
 	mid := e.begin(ToolArgs{Task: outer})

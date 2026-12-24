@@ -77,7 +77,7 @@ const button = (name, label, onclick, extra = {}) => h('button', { type: 'button
 const THEMES = { dark: 'dark', light: 'light', system: 'light dark' };
 function applyTheme() {
   document.documentElement.style.colorScheme = THEMES[localStorage.theme] || THEMES.dark;
-  window.narwhalApp?.theme();
+  window.tengenApp?.theme();
   // Colours the title bar of the app window.
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(top_).backgroundColor;
 }
@@ -130,7 +130,7 @@ async function act(button, work, doneText) {
 }
 
 function socket(path) {
-  const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api' + path, ['narwhal', 'auth.' + localStorage.token]);
+  const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api' + path, ['tengen', 'auth.' + localStorage.token]);
   ws.binaryType = 'arraybuffer';
   return ws;
 }
@@ -138,7 +138,7 @@ function socket(path) {
 function explainBrowser() {
   const missing = /not installed/.test(whyBrowser), get = 'https://developer.microsoft.com/microsoft-edge/webview2/';
   dialog(t('这次用 Edge 的窗口显示', 'Shown in a window of Edge this time'), [
-    h('p', {}, missing ? t('电脑上没有 WebView2，所以窗口上方会有系统的标题栏。装好后重新打开 Narwhal，就会换成它自己的窗口。', 'WebView2 is not installed, so the window has the title bar of the system. Install it and open Narwhal again to get its own window.') : t('Narwhal 自己的窗口没能启动，所以上方会有系统的标题栏。功能不受影响。', 'The own window of Narwhal did not start, so there is the title bar of the system. Everything works as usual.')),
+    h('p', {}, missing ? t('电脑上没有 WebView2，所以窗口上方会有系统的标题栏。装好后重新打开 Tengen，就会换成它自己的窗口。', 'WebView2 is not installed, so the window has the title bar of the system. Install it and open Tengen again to get its own window.') : t('Tengen 自己的窗口没能启动，所以上方会有系统的标题栏。功能不受影响。', 'The own window of Tengen did not start, so there is the title bar of the system. Everything works as usual.')),
     missing ? '' : h('code', { className: 'why1' }, whyBrowser),
     h('p', { className: 'dim' }, missing ? h('a', { href: get, target: '_blank', rel: 'noreferrer' }, t('到微软网站下载 WebView2（选“常青版引导程序”）', 'Get WebView2 from Microsoft (the Evergreen Bootstrapper)')) : t('反馈问题时，请把上面这行原因一起发来。', 'Please include the line above when you report this.'))], '', null);
 }
@@ -218,7 +218,7 @@ const agentName = (id) => (id === 'shell' ? t('终端', 'Shell') : id === 'gemin
 const look = (x) => (x.judge === 'lead' ? 'working' : x.running || x.exitCode != null ? x.status.state : x.answer ? 'done' : 'stopped');
 const rank = { blocked: 5, error: 4, working: 3, done: 2, idle: 1, stopped: 0 };
 const overall = (list) => list.map(look).sort((a, b) => rank[b] - rank[a])[0] || 'stopped';
-const mark = (s, label, agent = '') => { const el = s === 'working' ? h('span', { className: 'tusk ' + agent, 'aria-hidden': 'true' }, [0, 1, 2, 3].map((i) => h('i', { style: `--i:${i}` }))) : icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
+const mark = (s, label, agent = '') => { const el = s === 'working' ? h('span', { className: 'stones ' + agent, 'aria-hidden': 'true' }, [0, 1, 2, 3].map((i) => h('i', { style: `--i:${i}` }))) : icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
 // Times come with different offsets, so they are compared as numbers only.
 const ms = (iso) => (iso ? new Date(iso).getTime() : 0);
 const clock = (iso) => new Date(iso).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -245,7 +245,7 @@ function span(ms) {
   return m < 60 ? t(`${m} 分 ${s % 60} 秒`, `${m}m ${s % 60}s`) : t(`${Math.floor(m / 60)} 小时 ${m % 60} 分`, `${Math.floor(m / 60)}h ${m % 60}m`);
 }
 // All of them move together, however often they are drawn again.
-addEventListener('animationstart', (e) => { if (e.animationName === 'tusk') for (const a of e.target.getAnimations()) a.startTime = 0; }, true);
+addEventListener('animationstart', (e) => { if (e.animationName === 'stones') for (const a of e.target.getAnimations()) a.startTime = 0; }, true);
 const timer = (iso) => h('time', { 'data-since': iso }, span(Date.now() - new Date(iso)));
 setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = span(Date.now() - new Date(el.dataset.since)); for (const el of document.querySelectorAll('[data-from]')) el.style.setProperty('--now', (Date.now() - el.dataset.from) / 1000 + 1); }, 1000);
 function when(iso) {
@@ -260,7 +260,7 @@ const modelName = (agent, model) => { const usual = usualModel(agent); return ag
 
 function announce(before) {
   const unread = state.terminals.filter((x) => x.unread);
-  document.title = (unread.length ? `(${unread.length}) ` : '') + 'Narwhal';
+  document.title = (unread.length ? `(${unread.length}) ` : '') + 'Tengen';
   const mode = notifyMode();
   // What has been dealt with elsewhere needs no notification any more.
   if (host && before) for (const x of before.terminals) if (x.unread && !state.terminals.some((y) => y.id === x.id && y.unread)) host('seen:' + x.id);
@@ -289,15 +289,15 @@ function showTerminal(id) {
   openTask(taskIdOf(w));
   if (x.parent) openHelper(id);
 }
-window.narwhalOpen = showTerminal;
-window.narwhalMuted = () => toast(t('Windows 里关掉了 Narwhal 的通知。', 'Notifications of Narwhal are switched off in Windows.'), true, [t('去打开', 'Settings'), () => host('settings')]);
+window.tengenOpen = showTerminal;
+window.tengenMuted = () => toast(t('Windows 里关掉了 Tengen 的通知。', 'Notifications of Tengen are switched off in Windows.'), true, [t('去打开', 'Settings'), () => host('settings')]);
 function notifyDialog() {
   const blocked = !host && (!('Notification' in window) || Notification.permission === 'denied');
   const pick = (mode, label, hint) => h('label', { className: 'check nw1' }, h('input', { type: 'radio', name: 'notify', checked: notifyMode() === mode, onchange: () => { localStorage.notify = mode; tellNotify(); ask(); } }), h('span', {}, h('b', {}, label), h('span', { className: 'dim' }, hint)));
   const ask = () => { if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission(); };
   dialog(t('通知', 'Notifications'), [
     h('div', { className: 'nws' }, pick('all', t('全部', 'All'), t('做完、出错、要你处理时都通知', 'When something is done, fails or needs you')), pick('wait', t('只在要我处理时', 'Only when I am needed'), t('等你批准、回答，或出错时', 'When it waits for you, or fails')), pick('off', t('关闭', 'None'), t('只看左侧铃铛上的数字', 'Only the number on the bell'))),
-    h('p', { className: 'dim' }, host ? t('先弹出横幅，再留在 Windows 的通知中心，看过对话后自动清掉。你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Narwhal 会留在右下角的托盘里，有消息照样通知。', 'A banner comes up, and the notification stays in the notification centre of Windows until you have seen the conversation. The one you are looking at does not notify. When you close the window and let the agents go on, Narwhal stays next to the clock and still tells you.')
+    h('p', { className: 'dim' }, host ? t('先弹出横幅，再留在 Windows 的通知中心，看过对话后自动清掉。你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Tengen 会留在右下角的托盘里，有消息照样通知。', 'A banner comes up, and the notification stays in the notification centre of Windows until you have seen the conversation. The one you are looking at does not notify. When you close the window and let the agents go on, Tengen stays next to the clock and still tells you.')
       : blocked ? t('浏览器不允许这个页面发通知。请点地址栏左边的图标，把通知改为允许。', 'The browser does not allow notifications here. Click the icon left of the address and allow them.') : t('你正在看的对话不会通知。页面要开着才能通知。', 'The conversation you are looking at does not notify. The page has to stay open.')),
     h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn', disabled: blocked, onclick: async () => { if (!host && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return toast(t('没有得到浏览器的允许', 'The browser did not allow it'), true); notify('', t('通知正常', 'Notifications work'), t('以后有消息会像这样提醒你。', 'This is how you will hear of news.')); } }, t('发一条试试', 'Send one to try')))], '', null);
 }
@@ -440,7 +440,7 @@ class Pane {
     if (!x.running && !x.login) {
       const canResume = x.sessionId && (x.answer || !READABLE.includes(x.agent)) && state.agents.find((a) => a.id === x.agent)?.canResume;
       const restart = (resume) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/restart`, { resume }));
-      const label = x.parent && x.answer ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null ? t('Narwhal 重启后，这个终端已停止。', 'This terminal stopped when Narwhal restarted.')
+      const label = x.parent && x.answer ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null ? t('Tengen 重启后，这个终端已停止。', 'This terminal stopped when Tengen restarted.')
         : t(`进程已退出（代码 ${x.exitCode}）。`, `The process exited (code ${x.exitCode}).`);
       paint(this.bar, h('span', { className: 'g1' }, label),
         canResume ? h('button', { className: 'btn p', onclick: restart(true) }, t('继续对话', 'Resume conversation')) : '',
@@ -784,10 +784,12 @@ const talks = new Map(); // by member key
 // brief is a short number for a long text, to notice that it has changed.
 const brief = (s = '') => { let n = 0; for (let i = 0; i < s.length; i++) n = n * 31 + s.charCodeAt(i) | 0; return n; };
 const plain = (s) => String(s || '').split(/\s+/).filter(Boolean).join(' ');
+// gist is the first line of Markdown that reads as a sentence, like headline in Go.
+const gist = (md) => String(md || '').replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').split('\n').map((l) => l.replace(/\*\*|`/g, '').trim().replace(/^[#>\-* ]+/, '')).find((l) => l && !l.startsWith('|'))?.slice(0, 160) || '';
 // The record of a team keeps only the beginning of long texts.
 const sameText = (full, kept) => { const a = plain(full), b = plain(kept); return a === b || b.endsWith('…') && a.startsWith(b.slice(0, -1)); };
-// Narwhal wakes a lead that rests while there is news. Nobody said that.
-const isWake = (ask) => /^\[Narwhal\] /.test(ask || '');
+// Tengen wakes a lead that rests while there is news. Nobody said that.
+const isWake = (ask) => /^\[Tengen\] /.test(ask || '');
 const gap = (name) => (/^\w/.test(name) ? ' ' : '') + name + (/\w$/.test(name) ? ' ' : ''); // between Chinese and Latin letters
 const roleName = (y) => (y.parent ? y.name || agentName(y.agent) : y.team?.length || helpersOf(y).length ? t('负责人', 'Lead') : agentName(y.agent));
 const chip = (y) => h('button', { type: 'button', className: 'mchip', 'data-id': y.id, onclick: () => openHelper(y.id) }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)));
@@ -974,7 +976,7 @@ function eventRow(r, y, x, live) {
     case 'start': return line('', t('启动', 'Started'), chips, text('dim'));
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
-    case 'failed': return r.text === 'Narwhal was closed while it worked' ? line('bad1', chips, t('工作时 Narwhal 被关闭了，还没有交接', 'had not finished when Narwhal was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
+    case 'failed': return r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
     case 'decide-allow': case 'decide-deny': return line('', r.kind === 'decide-deny' ? t('没有批准', 'Denied') : t('批准', 'Allowed'), chips, h('code', { className: 'el', title: r.text }, r.text));
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
@@ -1354,7 +1356,7 @@ function drawAccounts() {
   accountsBox.key = key;
   const typed = accountsBox.querySelector('.name input')?.value, inside = accountsBox.querySelector('.signin')?.contains(document.activeElement);
   const login = (agent, account, out) => (e) => act(e.currentTarget, () => api('POST', `/agents/${agent}/login`, { account, out: !!out }));
-  const leave = (x, a) => () => dialog(t('退出登录？', 'Sign out?'), [h('p', {}, a.id ? t(`“${a.name}”之后要重新登录才能用。`, `“${a.name}” has to sign in again before it can be used.`) : t(`你在 Narwhal 之外用的 ${x.name} 也会一起退出。`, `This also signs you out of ${x.name} outside of Narwhal.`))], t('退出登录', 'Sign out'), (b) => act(b, () => api('POST', `/agents/${x.agent}/login`, { account: a.id, out: true })));
+  const leave = (x, a) => () => dialog(t('退出登录？', 'Sign out?'), [h('p', {}, a.id ? t(`“${a.name}”之后要重新登录才能用。`, `“${a.name}” has to sign in again before it can be used.`) : t(`你在 Tengen 之外用的 ${x.name} 也会一起退出。`, `This also signs you out of ${x.name} outside of Tengen.`))], t('退出登录', 'Sign out'), (b) => act(b, () => api('POST', `/agents/${x.agent}/login`, { account: a.id, out: true })));
   const list = state.accounts || [];
   paint(accountsBox, list.length ? '' : h('p', { className: 'dim' }, t('还没有安装任何 AI 的命令行。开始第一个对话时会自动安装。', 'No agent is installed yet. The first conversation installs one.')), list.map((x) => h('section', { 'data-id': x.agent },
     h('header', {}, agentIcon(x.agent), h('b', {}, x.name), h('span', { className: 'g1' }),
@@ -1683,7 +1685,7 @@ class Flow {
       for (const e of (state.terminals.find((z) => z.id === y.parent)?.log || []).filter((e) => e.helper === y.id && ms(e.at) >= r.from - 1000 && ms(e.at) < r.next)) { if (e.kind === 'ask') since = ms(e.at); else if (since) { bars.push(['h', sec(since), sec(ms(e.at))]); since = 0; } }
       if (since && going) bars.push(['h', sec(since), null]);
       if (s === 'blocked') { if (!this.halts.has(y.id)) this.halts.set(y.id, Date.now()); if (live) bars.push(['h need', sec(this.halts.get(y.id)), null]); } else this.halts.delete(y.id);
-      const now = r.last || going ? atWork(y) : { s: 'done', text: plain(spans.at(-1)?.z.answer).slice(0, 200) || t('没有回答', 'No answer') };
+      const now = r.last || going ? atWork(y) : { s: 'done', text: gist(spans.at(-1)?.z.answer) || t('没有回答', 'No answer') };
       const took = going ? timer(new Date(spans.at(-1)?.a || ms(began(y))).toISOString()) : spans.length ? span(spans.reduce((n, z) => n + Math.max(0, z.b - z.a), 0)) : '';
       return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, on: el === this.now && this.shows === y.id })];
     }));
@@ -2131,11 +2133,11 @@ function repoDialog() {
 }
 function repoSettings(r) {
   const base = h('input', { value: r.baseBranch, className: 'mono', required: true });
-  const setup = h('textarea', { rows: 4, value: r.setup, className: 'mono', placeholder: 'cp "$NARWHAL_REPO_PATH/.env" .\nnpm install' });
+  const setup = h('textarea', { rows: 4, value: r.setup, className: 'mono', placeholder: 'cp "$TENGEN_REPO_PATH/.env" .\nnpm install' });
   const remove = h('button', { type: 'button', className: 'btn red', onclick: async (e) => { if (await act(e.currentTarget, () => api('DELETE', `/repos/${r.id}`))) { d.close(); go('home'); } } }, t('从列表移除', 'Remove from list'));
   const d = dialog(r.name, [
     r.folder ? '' : field(t('基准分支', 'Base branch'), base, t('新任务从这个分支开出，也合并回这里。', 'New tasks branch off here and merge back here.')),
-    field(t('初始化脚本', 'Setup script'), setup, t('在每个新副本里先运行它，再启动 agent。$NARWHAL_REPO_PATH 是原来的路径。', 'Runs in every new copy before the agent starts. $NARWHAL_REPO_PATH is the original path.')),
+    field(t('初始化脚本', 'Setup script'), setup, t('在每个新副本里先运行它，再启动 agent。$TENGEN_REPO_PATH 是原来的路径。', 'Runs in every new copy before the agent starts. $TENGEN_REPO_PATH is the original path.')),
     h('div', {}, h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, async () => {
       const w = state.workspaces.find((y) => y.repoId === r.id && y.main);
       if (!termsOf(w.id).length) await api('POST', `/workspaces/${w.id}/terminals`, { agent: 'shell' });
@@ -2237,18 +2239,18 @@ addEventListener('keydown', (e) => {
 
 // storageDialog tells where everything is kept, and moves it to another disk.
 async function storageDialog() {
-  const names = { narwhal: t('Narwhal 的数据：对话列表、文件副本、装好的命令行工具', 'Narwhal: list of conversations, copies of files, installed tools'), 'claude-projects': t('Claude Code 的对话原文', 'Conversations of Claude Code'), 'codex-sessions': t('Codex 的对话原文', 'Conversations of Codex'), 'antigravity-brain': t('Antigravity 的对话原文', 'Conversations of Antigravity'), 'antigravity-conversations': t('Antigravity 的对话索引', 'Index of the conversations of Antigravity') };
+  const names = { tengen: t('Tengen 的数据：对话列表、文件副本、装好的命令行工具', 'Tengen: list of conversations, copies of files, installed tools'), 'claude-projects': t('Claude Code 的对话原文', 'Conversations of Claude Code'), 'codex-sessions': t('Codex 的对话原文', 'Conversations of Codex'), 'antigravity-brain': t('Antigravity 的对话原文', 'Conversations of Antigravity'), 'antigravity-conversations': t('Antigravity 的对话索引', 'Index of the conversations of Antigravity') };
   const list = h('div', { className: 'stores' }, h('p', { className: 'dim' }, t('正在计算大小…', 'Adding up the sizes…')));
-  const to = h('input', { type: 'text', spellcheck: false, placeholder: t('例如 D:\\Narwhal', 'Such as D:\\Narwhal'), 'aria-label': t('新的位置', 'New location') }), all = h('input', { type: 'checkbox' });
+  const to = h('input', { type: 'text', spellcheck: false, placeholder: t('例如 D:\\Tengen', 'Such as D:\\Tengen'), 'aria-label': t('新的位置', 'New location') }), all = h('input', { type: 'checkbox' });
   const can = host && !places_?.now, quote = (s) => (/[^\w:\\/.-]/.test(s) ? `"${s}"` : s), shell = h('code', {});
-  const line = () => { shell.textContent = `narwhal move ${all.checked ? '--transcripts ' : ''}${quote(to.value.trim() || t('<新的文件夹>', '<new folder>'))}`; };
+  const line = () => { shell.textContent = `tengen move ${all.checked ? '--transcripts ' : ''}${quote(to.value.trim() || t('<新的文件夹>', '<new folder>'))}`; };
   to.addEventListener('input', line); all.addEventListener('change', line); line();
   const d = dialog(t('数据存放位置', 'Where the data is'), [list, field(t('移到这个文件夹', 'Move to this folder'), to),
     h('label', { className: 'check' }, all, h('span', {}, t('各家的对话原文也一起移动', 'Also move the conversations of the CLIs'))),
-    h('p', { className: 'dim' }, t('原来的位置会留下一个链接，路径不变，已有的对话都能接着用。先复制并核对，再删除原来的文件。移动各家的对话原文前，请先关掉在 Narwhal 之外运行的 Claude Code、Codex 和 Antigravity。', 'A link stays at the old place, so paths and conversations go on working. Files are copied and checked before the old ones are deleted. Before you move the conversations of the CLIs, close those that run outside of Narwhal.')),
-    can ? '' : h('p', {}, t('先停止 Narwhal，再运行：', 'Stop Narwhal, then run: '), shell)], can ? t('关闭窗口并移动', 'Close the window and move') : '', async () => {
+    h('p', { className: 'dim' }, t('原来的位置会留下一个链接，路径不变，已有的对话都能接着用。先复制并核对，再删除原来的文件。移动各家的对话原文前，请先关掉在 Tengen 之外运行的 Claude Code、Codex 和 Antigravity。', 'A link stays at the old place, so paths and conversations go on working. Files are copied and checked before the old ones are deleted. Before you move the conversations of the CLIs, close those that run outside of Tengen.')),
+    can ? '' : h('p', {}, t('先停止 Tengen，再运行：', 'Stop Tengen, then run: '), shell)], can ? t('关闭窗口并移动', 'Close the window and move') : '', async () => {
     const path = to.value.trim();
-    if (!/^[a-z]:[\\/]./i.test(path)) { toast(t('请写完整的路径，例如 D:\\Narwhal', 'Write the full path, such as D:\\Narwhal'), true); return false; }
+    if (!/^[a-z]:[\\/]./i.test(path)) { toast(t('请写完整的路径，例如 D:\\Tengen', 'Write the full path, such as D:\\Tengen'), true); return false; }
     host((all.checked ? 'move+:' : 'move:') + path);
     return true;
   }, 'wide');
@@ -2261,7 +2263,7 @@ async function storageDialog() {
 function showLogin() {
   const input = h('input', { type: 'text', autofocus: true, required: true, placeholder: 'http://127.0.0.1:7420/#token=…' });
   app.replaceChildren(h('div', { className: 'login' }, h('h1', {}, t('需要访问令牌', 'A token is needed')),
-    h('p', { className: 'dim' }, t('运行 narwhal url，打开它给出的完整链接；也可以把链接贴在这里。', 'Run "narwhal url" and open the full link, or paste it here.')),
+    h('p', { className: 'dim' }, t('运行 tengen url，打开它给出的完整链接；也可以把链接贴在这里。', 'Run "tengen url" and open the full link, or paste it here.')),
     h('form', { onsubmit: (e) => { e.preventDefault(); localStorage.token = input.value.trim().replace(/^.*token=/, ''); location.reload(); } }, input, h('button', { className: 'btn p' }, t('进入', 'Continue')))));
 }
 
@@ -2291,14 +2293,14 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // it when that is dragged or a button is pressed.
 const host = window.chrome?.webview ? (text) => window.chrome.webview.postMessage(text) : null;
 let maximized = false;
-let places_ = null; // where the program around the page can run Narwhal
+let places_ = null; // where the program around the page can run Tengen
 if (host) {
   document.documentElement.classList.add('framed');
-  // What the buttons at the top do. narwhalWindow is called by the window when it
+  // What the buttons at the top do. tengenWindow is called by the window when it
   // has been maximised or restored.
-  window.narwhalApp = { minimize: () => host('min'), toggleMaximize: () => host('max'), close: () => host('close'), isMaximized: () => maximized, theme: () => host('theme:' + (matchMedia('(prefers-color-scheme: dark)').matches && localStorage.theme === 'system' || !['light', 'system'].includes(localStorage.theme) ? 'dark' : 'light')) };
-  window.narwhalWindow = (max) => { maximized = max; document.documentElement.classList.toggle('max', max); render(); refitAll(); };
-  window.narwhalPlaces = (p) => { places_ = p; render(); };
+  window.tengenApp = { minimize: () => host('min'), toggleMaximize: () => host('max'), close: () => host('close'), isMaximized: () => maximized, theme: () => host('theme:' + (matchMedia('(prefers-color-scheme: dark)').matches && localStorage.theme === 'system' || !['light', 'system'].includes(localStorage.theme) ? 'dark' : 'light')) };
+  window.tengenWindow = (max) => { maximized = max; document.documentElement.classList.toggle('max', max); render(); refitAll(); };
+  window.tengenPlaces = (p) => { places_ = p; render(); };
   const grip = 5;
   const edge = (e) => (maximized ? '' : (e.clientY < grip ? 'top' : e.clientY >= innerHeight - grip ? 'bottom' : '') + (e.clientX < grip ? 'left' : e.clientX >= innerWidth - grip ? 'right' : ''));
   const shape = { top: 'ns', bottom: 'ns', left: 'ew', right: 'ew', topleft: 'nwse', bottomright: 'nwse', topright: 'nesw', bottomleft: 'nesw' };
@@ -2319,7 +2321,7 @@ if (host) {
   // The menu of the web view offers to go back and to reload, which means nothing here.
   addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, .xterm, a[href]') && getSelection().isCollapsed) e.preventDefault(); });
   host('ready');
-  window.narwhalApp.theme();
+  window.tengenApp.theme();
   tellNotify();
 }
 
@@ -2378,10 +2380,10 @@ function menuAt(e, items) {
 function renderFrame() {
   const every = tasks(), list = every.filter((x) => !x.list[0]?.archived).sort((a, b) => !!a.list[0]?.pinned - !!b.list[0]?.pinned), away = every.filter((x) => x.list[0]?.archived).reverse();
   shell.classList.toggle('noside', localStorage.side === 'off');
-  paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (drawer()) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
+  paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (drawer()) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'logo.svg', alt: '', width: 20, height: 20 }), h('b', {}, 'Tengen')),
     h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
     places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
-    host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: { min: window.narwhalApp?.minimize, max: window.narwhalApp?.toggleMaximize, close: window.narwhalApp?.close }[k] }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
+    host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: { min: window.tengenApp?.minimize, max: window.tengenApp?.toggleMaximize, close: window.tengenApp?.close }[k] }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
   // What is taken out of the archive is in the list again.
   const open = view.page === 'task' ? every.find((x) => x.id === view.task) : null, stored = open?.list[0]?.archived ? open.id : '';
   if (panel === 'away' && fromAway && open?.id === fromAway && !stored) panel = 'list';
@@ -2446,7 +2448,7 @@ function render() {
   skipped = pressing;
   if (pressing) return;
   offline.hidden = online;
-  offline.textContent = t('和 Narwhal 断开了，正在重连…', 'Lost the connection to Narwhal, reconnecting…');
+  offline.textContent = t('和 Tengen 断开了，正在重连…', 'Lost the connection to Tengen, reconnecting…');
   if (view.page === 'task' && !task_()) Object.assign(view, { page: 'home', task: null });
   places.clear();
   for (const [key, talk] of talks) if (!wsOf(talk.ws) || talk.child && !state.terminals.some((x) => x.id === talk.child)) talks.delete(key);
@@ -2454,7 +2456,7 @@ function render() {
   const waiting = state.preparing || state.prepError;
   notice.hidden = !waiting || view.page === 'task';
   notice.className = 'nil' + (state.prepError ? ' red' : '');
-  notice.textContent = state.prepError ? t('Narwhal 需要 Git，但没能下载。请检查网络后重新打开，或自己安装 Git for Windows。', 'Narwhal needs Git, which could not be downloaded. Check your connection and open it again, or install Git for Windows yourself. ') + state.prepError : t('正在准备：第一次使用要下载 Git，约 60 MB，只需一次。', 'Getting ready: the first start downloads Git, about 60 MB. This happens only once.');
+  notice.textContent = state.prepError ? t('Tengen 需要 Git，但没能下载。请检查网络后重新打开，或自己安装 Git for Windows。', 'Tengen needs Git, which could not be downloaded. Check your connection and open it again, or install Git for Windows yourself. ') + state.prepError : t('正在准备：第一次使用要下载 Git，约 60 MB，只需一次。', 'Getting ready: the first start downloads Git, about 60 MB. This happens only once.');
   board.hidden = view.page !== 'home';
   fresh.hidden = view.page !== 'new';
   work.hidden = view.page !== 'task';

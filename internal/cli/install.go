@@ -14,20 +14,20 @@ import (
 	"os/signal"
 	"syscall"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/sys"
+	"tengen/internal/agent"
+	"tengen/internal/sys"
 )
 
 func cmdInstall(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: narwhal install claude | codex | antigravity")
+		return errors.New("usage: tengen install claude | codex | antigravity")
 	}
 	_, err := install(args[0], true)
 	return err
 }
 
 func install(id string, update bool) ([]string, error) {
-	home, err := homeDir()
+	home, err := sys.Home()
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func installByDaemon(id string) ([]string, error) {
 			return nil, err
 		}
 	}
-	home, err := homeDir()
+	home, err := sys.Home()
 	if err != nil {
 		return nil, err
 	}

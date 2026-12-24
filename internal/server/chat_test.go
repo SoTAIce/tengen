@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // Stands in for Claude Code and Codex, depending on its name. It answers with
@@ -19,7 +19,7 @@ say() { printf '\033]7501;state=%s\033\\' "$1"; }
 me=${0##*/}; model=default; id=; mode=
 while [ $# -gt 0 ]; do case "$1" in
 --model) model=$2; shift 2;; --session-id|--resume|resume) id=$2; shift 2;; -c|--mcp-config|--allowedTools|--allowedTools|--disallowedTools|--ask-for-approval) shift 2;; --permission-mode|--sandbox) mode=$2; shift 2;; --) shift; break;; *) break;; esac; done
-[ -n "$id" ] || id=$NARWHAL_TERMINAL_ID
+[ -n "$id" ] || id=$TENGEN_TERMINAL_ID
 if [ $me = claude ]; then log="$DATA/projects/p/$id.jsonl"; else log="$DATA/sessions/rollout-$id.jsonl"; fi
 mkdir -p "${log%/*}"; now() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
 j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | sed ':a;N;$!ba;s/\n/\\n/g'; }
@@ -29,7 +29,7 @@ turn() {
   if [ $me = claude ]; then printf '{"type":"user","timestamp":"%s","message":{"content":"%s"}}\n' "$(now)" "$(j "$1")" >> "$log"
   else printf '{"type":"event_msg","timestamp":"%s","payload":{"type":"user_message","message":"%s"}}\n' "$(now)" "$(j "$1")" >> "$log"; fi
   case "$1" in slow*) if IFS= read -rsn1 -t 30 k && [ "$k" = $'\e' ]; then say idle; return; fi;; esac
-  a="$me $model: $(j "${1%%$'\n'*}")"; case $mode in plan|read-only) a="$a (plan)";; esac; case "$1" in *narwhal*) a="$a (may ask others)";; esac; case "$1" in *"$me: "*|*"Code: "*|*"Codex: "*) a="$a (knows the past)";; esac
+  a="$me $model: $(j "${1%%$'\n'*}")"; case $mode in plan|read-only) a="$a (plan)";; esac; case "$1" in *tengen*) a="$a (may ask others)";; esac; case "$1" in *"$me: "*|*"Code: "*|*"Codex: "*) a="$a (knows the past)";; esac
   if [ $me = claude ]; then printf '{"type":"assistant","timestamp":"%s","message":{"id":"%s","model":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$(now)" "$RANDOM" "$model" "$a" >> "$log"
   else printf '{"type":"event_msg","timestamp":"%s","payload":{"type":"task_complete","last_agent_message":"%s"}}\n' "$(now)" "$a" >> "$log"; fi
   say done

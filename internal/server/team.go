@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/result"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/result"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 const (
@@ -28,11 +28,11 @@ const (
 // wakeAfter is how long a lead may rest while there is news for it.
 var wakeAfter = 4 * time.Second
 
-const wakeText = "[Narwhal] There is news from your helpers. Call wait to read it, then continue."
+const wakeText = "[Tengen] There is news from your helpers. Call wait to read it, then continue."
 
 // userNewsText begins a request of its own: what the lead answered before stays
 // as it is.
-const userNewsText = "[Narwhal] The user has talked to one of your helpers. Call wait to read what was said and what came of it. Then tell the user briefly in their language what changes, if anything."
+const userNewsText = "[Tengen] The user has talked to one of your helpers. Call wait to read what was said and what came of it. Then tell the user briefly in their language what changes, if anything."
 
 // crew holds what is going on between leads and helpers right now. Keys are
 // terminal ids.
@@ -286,7 +286,7 @@ func (h *Hub) claim(lead store.Terminal, id string) error {
 }
 
 // owes keeps which helpers have not answered yet, so that their lead can be told
-// if Narwhal ends before they do.
+// if Tengen ends before they do.
 func (h *Hub) owes(on bool, ids ...string) {
 	h.store.Update(func(d *store.Data) error {
 		for _, t := range d.Terminals {
@@ -307,9 +307,9 @@ func (h *Hub) setNews(lead string, news []string) {
 	h.editTerminal(lead, func(t *store.Terminal) { t.News = slices.Clone(news) })
 }
 
-const interrupted = "Narwhal was closed while it worked"
+const interrupted = "Tengen was closed while it worked"
 
-// recallNews takes up what was left when Narwhal ended the last time.
+// recallNews takes up what was left when Tengen ended the last time.
 func (h *Hub) recallNews() error {
 	return h.store.Update(func(d *store.Data) error {
 		for _, t := range d.Terminals {

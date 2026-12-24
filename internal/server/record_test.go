@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/store"
+	"tengen/internal/store"
 )
 
 func TestRecordOfProject(t *testing.T) {

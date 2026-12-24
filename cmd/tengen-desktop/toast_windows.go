@@ -22,13 +22,13 @@ import (
 
 // Notifications of Windows itself: they show a banner, stay in the notification
 // centre until the user has seen the conversation, and open it when they are
-// clicked, even when Narwhal does not run any more. Windows starts the program
-// for that with a link, narwhal:open/<terminal>.
+// clicked, even when Tengen does not run any more. Windows starts the program
+// for that with a link, tengen:open/<terminal>.
 
 const (
-	appID  = "Narwhal.Desktop"
-	scheme = "narwhal"
-	group  = "narwhal"
+	appID  = "Tengen.Desktop"
+	scheme = "tengen"
+	group  = "tengen"
 )
 
 //go:embed winres/icon256.png
@@ -44,9 +44,9 @@ func register(home, self string) error {
 		}
 	}
 	for _, v := range [][3]string{
-		{`AppUserModelId\` + appID, "DisplayName", "Narwhal"},
+		{`AppUserModelId\` + appID, "DisplayName", "Tengen"},
 		{`AppUserModelId\` + appID, "IconUri", icon},
-		{scheme, "", "URL:Narwhal"},
+		{scheme, "", "URL:Tengen"},
 		{scheme, "URL Protocol", ""},
 		{scheme + `\shell\open\command`, "", `"` + self + `" "%1"`},
 	} {

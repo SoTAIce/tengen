@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 const timeout = 2 * time.Minute
@@ -292,7 +292,7 @@ func DiffFrom(dir, from string) (*DiffResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpDir, err := os.MkdirTemp("", "narwhal-index-")
+	tmpDir, err := os.MkdirTemp("", "tengen-index-")
 	if err != nil {
 		return nil, err
 	}

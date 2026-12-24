@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"narwhal/internal/result"
+	"tengen/internal/result"
 )
 
 // An agent hands over a part of its task with the tool "delegate" of a small
@@ -20,7 +20,7 @@ const (
 const delegateLimit = 6 * 60 * 60 // seconds
 
 // The server learns from these who is asking.
-var mcpEnv = []string{"NARWHAL_HOME", "NARWHAL_TERMINAL_ID"}
+var mcpEnv = []string{"TENGEN_HOME", "TENGEN_TERMINAL_ID"}
 
 // Delegates lists the agents that id may hand work to: other models that are
 // installed and whose answers can be read.
@@ -37,13 +37,13 @@ func (r *Registry) Delegates(id string) []Info {
 	return out
 }
 
-// Connect returns the arguments that connect a CLI with Narwhal. env holds the
+// Connect returns the arguments that connect a CLI with Tengen. env holds the
 // variables of the terminal it is going to run in, folder is where. With tools
 // it also gets the means to delegate; planning keeps it from changing files, if
 // that takes more than PlanArgs.
 func (r *Registry) Connect(id string, env map[string]string, folder string, tools, planning bool) (args []string) {
 	if id == "antigravity" {
-		return []string{"--settings", r.antigravitySettings(env["NARWHAL_REPO_PATH"], folder, tools, planning)}
+		return []string{"--settings", r.antigravitySettings(env["TENGEN_REPO_PATH"], folder, tools, planning)}
 	}
 	if !tools {
 		return nil
@@ -62,8 +62,8 @@ func (r *Registry) Connect(id string, env map[string]string, folder string, tool
 	switch id {
 	case "claude":
 		s.Timeout = delegateLimit * 1000
-		return []string{"--mcp-config", quote(map[string]any{"mcpServers": map[string]any{"narwhal": s}}),
-			"--allowedTools", "mcp__narwhal"}
+		return []string{"--mcp-config", quote(map[string]any{"mcpServers": map[string]any{"tengen": s}}),
+			"--allowedTools", "mcp__tengen"}
 	case "codex":
 		// JSON strings and lists of strings are valid TOML as well.
 		var pairs []string
@@ -72,7 +72,7 @@ func (r *Registry) Connect(id string, env map[string]string, folder string, tool
 		}
 		for _, kv := range []string{"command=" + quote(s.Command), "args=" + quote(s.Args), "env={" + strings.Join(pairs, ",") + "}",
 			"tool_timeout_sec=" + quote(delegateLimit), `default_tools_approval_mode="approve"`} {
-			args = append(args, "-c", "mcp_servers.narwhal."+kv)
+			args = append(args, "-c", "mcp_servers.tengen."+kv)
 		}
 		return args
 	}

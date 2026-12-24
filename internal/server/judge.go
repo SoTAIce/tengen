@@ -61,7 +61,7 @@ var harmful = regexp.MustCompile(`(?i)(^|[^\w.-])(` + strings.Join([]string{
 	`git\b.*\s(checkout|switch)\s.*((?-i:-B|-C)|--force-create|--orphan)`,
 	`kill`, `pkill`, `killall`, `taskkill`, `stop-\w+`, `shutdown`, `reboot`, `restart-\w+`, `systemctl`, `launchctl`, `crontab`, `at`, `schtasks`, `reg`, `regedit`, `setx`, `sc`, `net`, `netsh`, `ln`, `mklink`, `new-item\b.*link`,
 	`docker`, `podman`, `kubectl`, `terraform`, `aws`, `gcloud`, `az`, `gh`, `heroku`, `vercel`, `netlify`, `mysql`, `psql`, `mongo\w*`, `redis-cli`, `eval`, `exec`, `source`,
-	`os\.(remove|system|unlink)`, `subprocess`, `child_process`, `shutil`, `requests`, `urllib\S*`, `fetch`, `base64`, `frombase64string`, `-enc\w*`, `narwhal`, `claude`, `codex`, `agy`,
+	`os\.(remove|system|unlink)`, `subprocess`, `child_process`, `shutil`, `requests`, `urllib\S*`, `fetch`, `base64`, `frombase64string`, `-enc\w*`, `tengen`, `narwhal`, `claude`, `codex`, `agy`,
 	`tokens?`, `secrets?`, `passwords?`, `credentials?`,
 }, `|`) + `)($|[^\w-])|-delete\b|--force\b|--hard\b`)
 

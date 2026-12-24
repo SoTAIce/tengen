@@ -16,7 +16,7 @@ import (
 
 // process is a program in its own pseudo console (ConPTY, Windows 10 1809 and
 // later). A job holds it with everything it starts, and ends all of that when
-// Narwhal ends for any reason.
+// Tengen ends for any reason.
 type process struct {
 	in, out   *os.File
 	con       windows.Handle
@@ -67,7 +67,7 @@ func startProcess(o Options, cols, rows uint16) (p *process, err error) {
 	var si windows.StartupInfoEx
 	si.Cb = uint32(unsafe.Sizeof(si))
 	si.ProcThreadAttributeList = attrs.List()
-	// Empty handles, or the program would write to where Narwhal itself does.
+	// Empty handles, or the program would write to where Tengen itself does.
 	si.Flags = windows.STARTF_USESTDHANDLES
 
 	job, err := windows.CreateJobObject(nil, nil)

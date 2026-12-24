@@ -41,7 +41,7 @@ type Call struct{ What, Why string }
 
 // Step is one thing an agent did: "run", "edit", "read", "search", "web",
 // "tool", "team"
-// for the means Narwhal gives it, "say" for a remark between two others, or
+// for the means Tengen gives it, "say" for a remark between two others, or
 // "you" for what the user said to it while it was working.
 type Step struct {
 	Kind string    `json:"kind"`
@@ -249,7 +249,7 @@ func describe(name string, raw json.RawMessage) (kind, text string) {
 	switch name {
 	case "Bash", "PowerShell", "run_shell_command", "exec_command", "shell", "run_command":
 		if s := first("command", "cmd", "CommandLine"); s != "" {
-			if strings.HasPrefix(s, "narwhal ") {
+			if strings.HasPrefix(s, "tengen ") || strings.HasPrefix(s, "narwhal ") {
 				kind = "team"
 			} else {
 				kind = "run"
@@ -266,8 +266,10 @@ func describe(name string, raw json.RawMessage) (kind, text string) {
 		return "web", first("query", "url", "prompt")
 	}
 	kind = "tool"
-	if _, tool, ok := strings.Cut(name, "narwhal__"); ok {
-		name, kind = tool, "team"
+	for _, server := range []string{"tengen__", "narwhal__"} { // the second in older conversations
+		if _, tool, ok := strings.Cut(name, server); ok {
+			name, kind = tool, "team"
+		}
 	}
 	detail := first("toolSummary", "Role", "description", "task", "message", "question", "helper", "prompt")
 	return kind, strings.TrimSpace(name + " " + detail)

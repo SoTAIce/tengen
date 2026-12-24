@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/store"
 )
 
-// Tool is something an agent in a terminal can ask Narwhal to do, in the form
+// Tool is something an agent in a terminal can ask Tengen to do, in the form
 // MCP uses.
 type Tool struct {
 	Name        string          `json:"name"`

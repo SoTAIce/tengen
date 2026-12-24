@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 type Repo struct {
@@ -104,6 +104,7 @@ type Terminal struct {
 	News        []string   `json:"news,omitempty"`     // for a lead, not read yet
 	Owes        bool       `json:"owes,omitempty"`     // a helper that has not answered its lead yet
 	Seen        string     `json:"seen,omitempty"`     // the state of its pages that a lead has looked at
+	Command     string     `json:"command,omitempty"`  // what our program was called when it was started, if it is told to run it
 	Recalled    int        `json:"recalled,omitempty"` // how many earlier results of the project it was told
 	Queued      *Message   `json:"queued,omitempty"`
 	SessionID   string     `json:"sessionId"`

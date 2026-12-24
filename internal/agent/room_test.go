@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/store"
+	"tengen/internal/store"
 )
 
 func TestRoom(t *testing.T) {

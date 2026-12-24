@@ -22,7 +22,7 @@ import (
 // short messages when it is dragged or one of its buttons is pressed. The page
 // is shown by WebView2, a part of Windows 11 and of Edge.
 
-const windowClass = "NarwhalWindow"
+const windowClass = "TengenWindow"
 
 const (
 	wmMove           = 0x0003
@@ -259,7 +259,7 @@ func (w *window) withTray() {
 	y, err := newTray(func(id string) {
 		if raise(); id != "" && w.ready {
 			raw, _ := json.Marshal(id)
-			w.eval("window.narwhalOpen?.(" + string(raw) + ")")
+			w.eval("window.tengenOpen?.(" + string(raw) + ")")
 		}
 	}, func() { postMessage.Call(uintptr(w.handle), wmClose, 0, 0) })
 	if err == nil {
@@ -275,7 +275,7 @@ func (w *window) create() error {
 	var instance windows.Handle
 	windows.GetModuleHandleEx(0, nil, &instance)
 	class, _ := windows.UTF16PtrFromString(windowClass)
-	title, _ := windows.UTF16PtrFromString("Narwhal")
+	title, _ := windows.UTF16PtrFromString("Tengen")
 	name, _ := windows.UTF16PtrFromString("APP")
 	icon := func(metric uintptr) windows.Handle {
 		size, _, _ := systemMetrics.Call(metric)
@@ -536,13 +536,13 @@ func (w *window) maximized() bool {
 
 // tell lets the page draw the right button.
 func (w *window) tell() {
-	w.eval(fmt.Sprintf("window.narwhalWindow?.(%t)", w.maximized()))
+	w.eval(fmt.Sprintf("window.tengenWindow?.(%t)", w.maximized()))
 	if w.off.Swap(false) {
-		w.eval("window.narwhalMuted?.()")
+		w.eval("window.tengenMuted?.()")
 	}
 	if list := w.list.Load(); list != nil {
 		raw, _ := json.Marshal(map[string]any{"now": w.place, "list": append([]string{}, *list...)})
-		w.eval("window.narwhalPlaces?.(" + string(raw) + ")")
+		w.eval("window.tengenPlaces?.(" + string(raw) + ")")
 	}
 }
 

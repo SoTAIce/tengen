@@ -1,4 +1,4 @@
-module narwhal
+module tengen
 
 go 1.26.0
 

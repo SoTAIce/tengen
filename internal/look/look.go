@@ -18,7 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 // Shot is one picture of a page.
@@ -46,9 +46,9 @@ const maxHeights = 3
 // ErrNoBrowser is returned where there is nothing to open a page with.
 var ErrNoBrowser = errors.New("no Edge, Chrome or Chromium was found on this computer, so the page cannot be shown")
 
-// Browser finds a browser that can be driven. NARWHAL_BROWSER names another one.
+// Browser finds a browser that can be driven. TENGEN_BROWSER names another one.
 func Browser() (string, error) {
-	if own := os.Getenv("NARWHAL_BROWSER"); own != "" {
+	if own := os.Getenv("TENGEN_BROWSER"); own != "" {
 		return exec.LookPath(own)
 	}
 	var paths []string
@@ -99,7 +99,7 @@ func At(ctx context.Context, address, script, folder string) (*Report, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	profile, err := os.MkdirTemp("", "narwhal-look-")
+	profile, err := os.MkdirTemp("", "tengen-look-")
 	if err != nil {
 		return nil, err
 	}

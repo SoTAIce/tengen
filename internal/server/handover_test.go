@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/store"
+	"tengen/internal/store"
 )
 
 func (e *teamEnv) argv() string {
@@ -160,7 +160,7 @@ func TestBriefOfAnEarlierRequest(t *testing.T) {
 	e.ok("kept", "brief", ToolArgs{Brief: "dark red"})
 	a := e.begin(ToolArgs{Task: "echo one", Name: "a"})
 	e.ok("did it", "wait", ToolArgs{})
-	ask(time.Now(), "[Narwhal] There is something")
+	ask(time.Now(), "[Tengen] There is something")
 	e.ok("kept", "brief", ToolArgs{Brief: "very dark red"})
 	ask(time.Now(), "now in blue")
 	e.refused("- it is red", "brief", ToolArgs{Brief: "blue"})
@@ -180,7 +180,7 @@ func TestBriefOfAnEarlierRequest(t *testing.T) {
 	}
 }
 
-// What a lead has not read, and who was at work, outlives Narwhal.
+// What a lead has not read, and who was at work, outlives Tengen.
 func TestNewsAfterRestart(t *testing.T) {
 	e := team(t, true, false)
 	a := e.begin(ToolArgs{Task: "echo fine", Name: "a"})

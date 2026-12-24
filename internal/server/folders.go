@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 type Folder struct {

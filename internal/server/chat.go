@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/result"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
-	"narwhal/internal/term"
+	"tengen/internal/agent"
+	"tengen/internal/result"
+	"tengen/internal/status"
+	"tengen/internal/store"
+	"tengen/internal/term"
 )
 
 // A conversation belongs to a workspace. It can go on with another model, and
@@ -291,7 +291,7 @@ func (h *Hub) Answer(id, menu string, c term.Choice, verdict, about string) erro
 		h.note(id, "", verdict, about)
 	}
 	if verdict == "deny" {
-		go h.afterDenial(id, "[Narwhal] The user does not allow that. Go on without it, or say in your answer what is missing.")
+		go h.afterDenial(id, "[Tengen] The user does not allow that. Go on without it, or say in your answer what is missing.")
 	}
 	return nil
 }

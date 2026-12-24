@@ -17,10 +17,10 @@ import (
 	"syscall"
 	"time"
 
-	"narwhal/internal/server"
-	"narwhal/internal/store"
-	"narwhal/internal/sys"
-	"narwhal/web"
+	"tengen/internal/server"
+	"tengen/internal/store"
+	"tengen/internal/sys"
+	"tengen/web"
 )
 
 // daemonInfo tells the CLI where the running daemon is.
@@ -30,25 +30,13 @@ type daemonInfo struct {
 	Exe   string `json:"exe"`
 }
 
-func homeDir() (string, error) {
-	dir := os.Getenv("NARWHAL_HOME")
-	if dir == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(user, ".narwhal")
-	}
-	return filepath.Abs(dir)
-}
-
 func serve(args []string) error {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
 	listen := fl.String("listen", "127.0.0.1:7420", "address to listen on")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	home, err := homeDir()
+	home, err := sys.Home()
 	if err != nil {
 		return err
 	}
@@ -64,7 +52,7 @@ func serve(args []string) error {
 	}
 	defer lock.Close()
 	if err := sys.Lock(lock, false); errors.Is(err, sys.ErrLocked) {
-		return errors.New("already running (use `narwhal url` to get its address)")
+		return errors.New("already running (use `tengen url` to get its address)")
 	} else if err != nil {
 		return err
 	}
@@ -94,7 +82,7 @@ func serve(args []string) error {
 	}
 	defer os.Remove(infoPath)
 
-	fmt.Printf("Narwhal is running. Open:\n\n  %s\n\n", info.link())
+	fmt.Printf("Tengen is running. Open:\n\n  %s\n\n", info.link())
 	if !addr.IP.IsLoopback() {
 		fmt.Println("Warning: other machines can reach this port over plain HTTP, and anyone with the")
 		fmt.Println("token can run commands as you. Prefer an SSH tunnel, Tailscale or an HTTPS proxy.")

@@ -13,7 +13,7 @@ import (
 
 // Default is the model that an agent uses when nobody chooses one, as far as
 // that is known: the user can have set it in the CLI, and else it depends on
-// the plan. It is only shown. Narwhal still starts the CLI without a model.
+// the plan. It is only shown. Tengen still starts the CLI without a model.
 func (r *Registry) Default(id string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -31,7 +31,7 @@ func (r *Registry) askDefault(ctx context.Context, id string, argv, env []string
 		return claudeDefault(listed, env)
 	case "codex":
 		how := usageReader{lines: []string{
-			`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"narwhal","title":"Narwhal","version":"1"}}}`,
+			`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"tengen","title":"Tengen","version":"1"}}}`,
 			`{"method":"initialized"}`,
 			`{"id":2,"method":"model/list","params":{}}`,
 			`{"id":3,"method":"config/read","params":{}}`,

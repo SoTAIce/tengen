@@ -4,13 +4,13 @@
 
 ## 状态是怎么来的
 
-agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己的状态，Narwhal 应答探测并解析。Claude Code 和 Antigravity 会先问终端是否支持，而 Windows 的控制台可能会丢掉这个回答，它们就不汇报了。Antigravity 用环境变量 `AGY_CLI_OSC7501=on` 直接打开；Claude Code 没有这样的开关，所以在它没有汇报时，从画面上认出带有按键说明的菜单，算作在等你。标题说它停下时，也要过 1 秒还没有菜单才算完成。其余的看标题和输出，再看会话记录里最后一个请求有没有回答：停下来却没有回答，就算在等你。其他 agent 按输出推测：有输出算工作中，安静 3 秒算完成，因此可能误判。
+agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己的状态，Tengen 应答探测并解析。Claude Code 和 Antigravity 会先问终端是否支持，而 Windows 的控制台可能会丢掉这个回答，它们就不汇报了。Antigravity 用环境变量 `AGY_CLI_OSC7501=on` 直接打开；Claude Code 没有这样的开关，所以在它没有汇报时，从画面上认出带有按键说明的菜单，算作在等你。标题说它停下时，也要过 1 秒还没有菜单才算完成。其余的看标题和输出，再看会话记录里最后一个请求有没有回答：停下来却没有回答，就算在等你。其他 agent 按输出推测：有输出算工作中，安静 3 秒算完成，因此可能误判。
 
-最终回答读自各 CLI 保存在本机的会话记录（`~/.claude`、`~/.codex`、`~/.gemini/antigravity-cli`），Narwhal 只读不改。这些格式没有公开承诺，CLI 大改版后可能需要跟着更新；读不到时仍可看终端。
+最终回答读自各 CLI 保存在本机的会话记录（`~/.claude`、`~/.codex`、`~/.gemini/antigravity-cli`），Tengen 只读不改。这些格式没有公开承诺，CLI 大改版后可能需要跟着更新；读不到时仍可看终端。
 
 ## 批准是怎么做的
 
-各家的命令行工具用编号菜单询问你。Narwhal 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选时逐项勾选，每一步都看画面确认；自己写的答案要先出现在画面上，才会提交。读不出来的提问仍在命令行里回答。
+各家的命令行工具用编号菜单询问你。Tengen 用终端模拟器跟踪它们的画面，从中读出问题和选项，显示成按钮。你点选后，它用方向键移到那一项，确认画面上问的仍是同一件事，再按回车；如果问题已经变了，就什么也不按。多选时逐项勾选，每一步都看画面确认；自己写的答案要先出现在画面上，才会提交。读不出来的提问仍在命令行里回答。
 
 命令行只显示长命令的开头时，完整的命令取自会话记录：开头、隐藏的行数和 CLI 报告的内容都对得上，而且只有一条符合，才会显示出来；对不上就标明没有显示全。帮手要你批准时，卡片出现在负责人的会话里。
 
@@ -18,11 +18,11 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 团队的共同信息
 
-`internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，`after` 里的帮手则给出完整交接；工具取回的是全文，每次一段。负责人不带内容调用 `brief`，也能取回这些，所以上下文被压缩后还能接上。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。没取回的文件按 Git 的共同祖先和上次合并的提交来算（`gitx.Pending`），所以合并后又改的也算；页面是否看过，看的是内容有没有变。没读的消息和没交差的帮手记在 `state.json` 里，重启后仍在。换负责人时（`handOver`），新的终端接过分工、简报、过程和全部帮手。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`NARWHAL_BROWSER` 可以指定浏览器。打开网页不需要用户批准，所以用 `--host-resolver-rules` 挡住本机和几个公共库以外的地址，免得网页把 agent 读到的内容带出去。
+`internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，`after` 里的帮手则给出完整交接；工具取回的是全文，每次一段。负责人不带内容调用 `brief`，也能取回这些，所以上下文被压缩后还能接上。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。没取回的文件按 Git 的共同祖先和上次合并的提交来算（`gitx.Pending`），所以合并后又改的也算；页面是否看过，看的是内容有没有变。没读的消息和没交差的帮手记在 `state.json` 里，重启后仍在。换负责人时（`handOver`），新的终端接过分工、简报、过程和全部帮手。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`TENGEN_BROWSER` 可以指定浏览器。打开网页不需要用户批准，所以用 `--host-resolver-rules` 挡住本机和几个公共库以外的地址，免得网页把 agent 读到的内容带出去。
 
 ## 项目记录
 
-`internal/server/record.go`。负责人用 `record` 工具写好自己那一条，采用结果时追加到 `~/.narwhal/projects/<项目>/record.md`，完整报告放在旁边的 `reports` 里。没有这一条时，从对话里摘录。新对话启动时，最近几条附在用户的话后面，`agent.WithoutNote` 再把它从界面上去掉。它不放在项目里：那样会混进成品，几个副本同时改也会冲突。
+`internal/server/record.go`。负责人用 `record` 工具写好自己那一条，采用结果时追加到 `~/.tengen/projects/<项目>/record.md`，完整报告放在旁边的 `reports` 里。没有这一条时，从对话里摘录。新对话启动时，最近几条附在用户的话后面，`agent.WithoutNote` 再把它从界面上去掉。它不放在项目里：那样会混进成品，几个副本同时改也会冲突。
 
 ## 你对帮手说的话
 
@@ -34,25 +34,25 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 网页和 WSL
 
-副本里的网页由另一个只听本机的服务提供，地址是 `http://<随机串>.localhost:<端口>`，和界面不同源。Windows 桌面程序把 `bin/narwhal-linux` 放进 WSL 的 `~/.narwhal/app`，在那里启动，再显示它的页面。
+副本里的网页由另一个只听本机的服务提供，地址是 `http://<随机串>.localhost:<端口>`，和界面不同源。Windows 桌面程序把 `bin/tengen-linux` 放进 WSL 的 `~/.tengen/app`，在那里启动，再显示它的页面。
 
 ## 通知
 
-窗口开着时由页面决定要不要通知，因为只有它知道用户在看哪个对话；它把内容发给 `Narwhal.exe`，由 `cmd/narwhal-desktop/toast_windows.go` 直接调用 Windows Runtime 显示，用不了时退回托盘图标的提示。点通知时，Windows 用 `narwhal:open/<终端>` 链接启动 `Narwhal.exe`，它再转告已经在运行的那一个。窗口关掉后，`Narwhal.exe` 每两秒问一次 `GET /api/news`。
+窗口开着时由页面决定要不要通知，因为只有它知道用户在看哪个对话；它把内容发给 `Tengen.exe`，由 `cmd/tengen-desktop/toast_windows.go` 直接调用 Windows Runtime 显示，用不了时退回托盘图标的提示。点通知时，Windows 用 `tengen:open/<终端>` 链接启动 `Tengen.exe`，它再转告已经在运行的那一个。窗口关掉后，`Tengen.exe` 每两秒问一次 `GET /api/news`。
 
 ## 输入预测
 
-Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 从画面上读出来。
+Claude Code 把预测的下一句用暗色写在自己的输入框里，Tengen 从画面上读出来。
 
 ## 额度和账号是怎么来的
 
-数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Narwhal 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
+数字来自各 CLI 自己：Claude Code 的 `get_usage` 请求、Codex 的 `account/rateLimits/read`、`agy usage`。Tengen 不读取你的登录凭据，也不会为此向模型发请求。页面打开时每 5 分钟更新一次。`get_usage` 是实验性接口，以后可能会变。
 
-添加的账号各有一个配置文件夹，在 `~/.narwhal/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
+添加的账号各有一个配置文件夹，在 `~/.tengen/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
 
 ## 委托是怎么做的
 
-启动 Claude Code 和 Codex 时，Narwhal 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`brief`、`start`、`wait`、`message`、`merge`、`look`、`record` 等，帮手是 `ask_lead`、`brief` 和 `look`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `narwhal delegate` 和 `narwhal team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `narwhal agy-state` 报告，这是它官方提供的窗口标题脚本接口。
+启动 Claude Code 和 Codex 时，Tengen 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`brief`、`start`、`wait`、`message`、`merge`、`look`、`record` 等，帮手是 `ask_lead`、`brief` 和 `look`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `tengen delegate` 和 `tengen team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `tengen agy-state` 报告，这是它官方提供的窗口标题脚本接口。
 
 可选的型号由各 CLI 自己列出（`agy models`、`codex debug models`，以及 Claude Code 启动时的回应），打开型号菜单时会更新。默认型号只用来显示：Claude Code 看它自己列出的默认项和设置文件，Codex 问 `app-server` 的 `config/read` 与 `model/list`，Antigravity 只知道你用 `/model` 选过的。没选型号时，启动命令里不会带上型号。
 
@@ -61,7 +61,7 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 | 目录 | 内容 |
 | --- | --- |
 | `internal/status` | 终端流扫描与 OSC 7501 解析 |
-| `cmd/narwhal-desktop` | Windows 桌面程序：启动引擎，用 [go-webview2](https://github.com/wailsapp/go-webview2)（MIT）显示无边框窗口 |
+| `cmd/tengen-desktop` | Windows 桌面程序：启动引擎，用 [go-webview2](https://github.com/wailsapp/go-webview2)（MIT）显示无边框窗口 |
 | `internal/sys` | 各操作系统的差异 |
 | `internal/term` | PTY 会话、回放、多屏共享，读取和回答画面上的菜单（用 [charmbracelet/x/vt](https://github.com/charmbracelet/x)，MIT） |
 | `internal/gitx` | worktree、diff、提交与合并 |
@@ -80,21 +80,21 @@ Claude Code 把预测的下一句用暗色写在自己的输入框里，Narwhal 
 命令行和网页界面：
 
 ```bash
-go install ./cmd/narwhal
+go install ./cmd/tengen
 ```
 
-Windows 桌面版由三个程序组成，`narwhal-linux` 给 WSL 用，`narwhal.exe` 要放在 `Narwhal.exe` 旁边的 `bin` 文件夹里：
+Windows 桌面版由三个程序组成，`tengen-linux` 给 WSL 用，`tengen.exe` 要放在 `Tengen.exe` 旁边的 `bin` 文件夹里：
 
 ```bash
-GOOS=windows go build -ldflags "-s -w -H windowsgui" -o Narwhal/Narwhal.exe ./cmd/narwhal-desktop
-```
-
-```bash
-GOOS=windows go build -ldflags "-s -w" -o Narwhal/bin/narwhal.exe ./cmd/narwhal
+GOOS=windows go build -ldflags "-s -w -H windowsgui" -o Tengen/Tengen.exe ./cmd/tengen-desktop
 ```
 
 ```bash
-GOOS=linux CGO_ENABLED=0 go build -ldflags "-s -w" -o Narwhal/bin/narwhal-linux ./cmd/narwhal
+GOOS=windows go build -ldflags "-s -w" -o Tengen/bin/tengen.exe ./cmd/tengen
+```
+
+```bash
+GOOS=linux CGO_ENABLED=0 go build -ldflags "-s -w" -o Tengen/bin/tengen-linux ./cmd/tengen
 ```
 
 测试：

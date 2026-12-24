@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"narwhal/internal/sys"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"tengen/internal/sys"
 	"time"
 )
 
@@ -76,7 +76,7 @@ func usageReaders() map[string]usageReader {
 			`{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}`,
 		}, hasID("who", "usage"), claudeUsage},
 		"codex": {[]string{"app-server"}, []string{
-			`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"narwhal","title":"Narwhal","version":"1"}}}`,
+			`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"tengen","title":"Tengen","version":"1"}}}`,
 			`{"method":"initialized"}`,
 			`{"id":2,"method":"account/read","params":{}}`,
 			`{"id":3,"method":"account/rateLimits/read"}`,

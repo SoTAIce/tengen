@@ -1,4 +1,4 @@
-Narwhal contains the following open source components. Their licenses follow.
+Tengen contains the following open source components. Their licenses follow.
 
 ==============================================================================
 The Go standard library and runtime (https://go.dev)

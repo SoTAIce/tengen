@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"narwhal/internal/server"
+	"tengen/internal/server"
 )
 
 // progressEvery keeps clients from giving up on a call that takes long.
@@ -34,24 +34,24 @@ func cmdDelegate(c *client, args []string) error {
 	fl := flag.NewFlagSet("delegate", flag.ContinueOnError)
 	model := fl.String("model", "", "")
 	if err := fl.Parse(args); err != nil || fl.NArg() < 2 {
-		return errors.New(`usage: narwhal delegate [--model M] <agent> "task"`)
+		return errors.New(`usage: tengen delegate [--model M] <agent> "task"`)
 	}
 	return c.tool("delegate", server.ToolArgs{Agent: fl.Arg(0), Model: *model, Task: strings.Join(fl.Args()[1:], " ")})
 }
 
 const teamUsage = `usage, for agents that work in a team:
-  narwhal team plan "who does what"                       submit a plan to the user
-  narwhal team brief --done-when "conditions" "what everybody has to know"
-  narwhal team brief [--helper H] [--part N]              read where the task stands, or all that H handed over
-  narwhal team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
+  tengen team plan "who does what"                       submit a plan to the user
+  tengen team brief --done-when "conditions" "what everybody has to know"
+  tengen team brief [--helper H] [--part N]              read where the task stands, or all that H handed over
+  tengen team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
                                                           after a script has pressed or measured something
-  narwhal team start [--name N] [--model M] [--after H,H] <agent> "task"
-  narwhal team wait                                       for news from helpers
-  narwhal team message <helper> "text"                    answer it or ask for more
-  narwhal team merge <helper>                             take over its files
-  narwhal team decide <helper> allow|deny|user ["why"]    about a permission it asks for
-  narwhal team record "what later conversations need"     the entry about this task in the record of the project
-  narwhal team ask "question"                             ask your lead`
+  tengen team start [--name N] [--model M] [--after H,H] <agent> "task"
+  tengen team wait                                       for news from helpers
+  tengen team message <helper> "text"                    answer it or ask for more
+  tengen team merge <helper>                             take over its files
+  tengen team decide <helper> allow|deny|user ["why"]    about a permission it asks for
+  tengen team record "what later conversations need"     the entry about this task in the record of the project
+  tengen team ask "question"                             ask your lead`
 
 func cmdTeam(c *client, args []string) error {
 	usage := errors.New(teamUsage)
@@ -101,8 +101,8 @@ func cmdTeam(c *client, args []string) error {
 }
 
 func (c *client) tool(name string, a server.ToolArgs) error {
-	if os.Getenv("NARWHAL_TERMINAL_ID") == "" {
-		return errors.New("only agents in a Narwhal task can use this")
+	if os.Getenv("TENGEN_TERMINAL_ID") == "" {
+		return errors.New("only agents in a Tengen task can use this")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -198,7 +198,7 @@ func answer(m rpc) (any, int, error) {
 			p.ProtocolVersion = "2025-06-18"
 		}
 		return map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": struct{}{}},
-			"serverInfo": map[string]string{"name": "narwhal", "version": "1"}}, 0, nil
+			"serverInfo": map[string]string{"name": "tengen", "version": "1"}}, 0, nil
 	case "ping":
 		return struct{}{}, 0, nil
 	case "tools/list":
@@ -226,7 +226,7 @@ func listTools() ([]any, error) {
 	return out, nil
 }
 
-func toolsPath() string { return "/api/terminals/" + os.Getenv("NARWHAL_TERMINAL_ID") + "/tools" }
+func toolsPath() string { return "/api/terminals/" + os.Getenv("TENGEN_TERMINAL_ID") + "/tools" }
 
 func callTool(ctx context.Context, params json.RawMessage, write func(map[string]any)) any {
 	text := func(s string, failed bool) any {

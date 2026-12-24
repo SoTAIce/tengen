@@ -10,14 +10,14 @@ import (
 	"slices"
 	"strings"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 // Claude Code and Codex keep a sign-in in their configuration folder, and can be
 // told to use another folder. An additional account is such a folder. What is
 // not about the account is shared with the user's own folder: settings and
 // skills, and above all the conversations, so that one can go on with another
-// account. Narwhal itself never reads a sign-in.
+// account. Tengen itself never reads a sign-in.
 type accountKind struct {
 	env   string   // names the folder
 	dir   string   // where it is by default, below the user's home

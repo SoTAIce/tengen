@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/result"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
-	"narwhal/internal/term"
+	"tengen/internal/result"
+	"tengen/internal/status"
+	"tengen/internal/store"
+	"tengen/internal/term"
 )
 
-// Helpers ask for permission often. In a team whose lead may decide, Narwhal
+// Helpers ask for permission often. In a team whose lead may decide, Tengen
 // allows by itself what only looks at the helper's own copy, asks the lead
 // about most other things, and leaves to the user whatever can do harm outside
 // of that copy. Neither ever allows more than this one time.
@@ -428,7 +428,7 @@ func (h *Hub) decide(lead store.Terminal, id, decision, reason string) (string, 
 		if reason == "" {
 			reason = "it is not needed"
 		}
-		go h.afterDenial(t.ID, "[Narwhal] Your lead does not allow that: "+reason+". Go on without it, or say in your answer what is missing.")
+		go h.afterDenial(t.ID, "[Tengen] Your lead does not allow that: "+reason+". Go on without it, or say in your answer what is missing.")
 	}
 	return "Done, the helper goes on. Call wait.", nil
 }

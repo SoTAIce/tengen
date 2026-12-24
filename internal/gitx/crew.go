@@ -12,7 +12,7 @@ import (
 // Work passes between the copies of a lead and its helpers in commits that
 // never reach the user's history, so hooks, signing and identity stay out of it.
 func quiet(dir string, args ...string) (string, error) {
-	return git(dir, append([]string{"-c", "user.name=Narwhal", "-c", "user.email=narwhal@localhost", "-c", "commit.gpgSign=false",
+	return git(dir, append([]string{"-c", "user.name=Tengen", "-c", "user.email=tengen@localhost", "-c", "commit.gpgSign=false",
 		"-c", "core.hooksPath=/dev/null"}, args...)...)
 }
 

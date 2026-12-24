@@ -8,7 +8,7 @@ import (
 
 // cmdState is run by Antigravity CLI whenever its state changes. It reads what
 // that is, passes the id of the conversation on and prints a window title, in
-// the form that Narwhal reads states from if nothing better arrives.
+// the form that Tengen reads states from if nothing better arrives.
 func cmdState(c *client, _ []string) error {
 	var in struct {
 		ConversationID string `json:"conversation_id"`
@@ -22,5 +22,5 @@ func cmdState(c *client, _ []string) error {
 	if in.ConversationID == "" {
 		return nil
 	}
-	return c.call("POST", "/api/terminals/"+os.Getenv("NARWHAL_TERMINAL_ID")+"/session", map[string]string{"id": in.ConversationID}, nil)
+	return c.call("POST", "/api/terminals/"+os.Getenv("TENGEN_TERMINAL_ID")+"/session", map[string]string{"id": in.ConversationID}, nil)
 }

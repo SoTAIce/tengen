@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/status"
+	"tengen/internal/status"
 )
 
 func start(t *testing.T, agent bool, script string) *Session {

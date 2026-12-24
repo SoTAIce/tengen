@@ -1,4 +1,4 @@
-// Package tools installs agent CLIs into Narwhal's own folder, so nobody has
+// Package tools installs agent CLIs into Tengen's own folder, so nobody has
 // to set up Node.js or npm first. Sign-ins stay where each CLI keeps them.
 package tools
 
@@ -22,7 +22,7 @@ import (
 	"strconv"
 	"strings"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 const minNode = 20 // Gemini CLI needs it, the others accept less

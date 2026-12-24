@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"narwhal/internal/status"
+	"tengen/internal/status"
 )
 
 const (

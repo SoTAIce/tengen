@@ -9,7 +9,7 @@ import (
 )
 
 // StateCommand is the hidden command that Antigravity runs whenever its state
-// changes, officially to draw the window title. That is how Narwhal learns
+// changes, officially to draw the window title. That is how Tengen learns
 // which conversation belongs to a terminal.
 const StateCommand = "agy-state"
 

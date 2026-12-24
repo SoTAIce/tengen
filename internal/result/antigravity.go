@@ -14,7 +14,7 @@ import (
 
 var uuid = regexp.MustCompile(`^[0-9a-fA-F-]{8,64}$`)
 
-// readAntigravity reads a conversation of Antigravity CLI. Narwhal is told its
+// readAntigravity reads a conversation of Antigravity CLI. Tengen is told its
 // id, because the files do not say which folder they are about.
 func readAntigravity(session string) ([]Turn, error) {
 	if !uuid.MatchString(session) {

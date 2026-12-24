@@ -12,16 +12,16 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/gitx"
-	"narwhal/internal/move"
-	"narwhal/internal/store"
-	"narwhal/internal/term"
+	"tengen/internal/gitx"
+	"tengen/internal/move"
+	"tengen/internal/store"
+	"tengen/internal/term"
 
 	"github.com/coder/websocket"
 )
 
 const (
-	wsProtocol   = "narwhal"
+	wsProtocol   = "tengen"
 	maxBody      = 4 << 20
 	writeTimeout = 10 * time.Second
 	pingEvery    = 30 * time.Second

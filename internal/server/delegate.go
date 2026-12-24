@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // maxDelegated is how many agents one agent may keep busy at a time.

@@ -46,6 +46,9 @@ func TestNotesAreHidden(t *testing.T) {
 			}
 		}
 	}
+	if WithoutNote("go on"+Renamed) != "go on" {
+		t.Error(WithoutNote("go on" + Renamed))
+	}
 	for _, brief := range []string{"in blue", "用蓝色"} {
 		if s := "go on" + NewBrief(brief, "- x"); WithoutNote(s) != "go on" || !strings.Contains(s, brief) {
 			t.Error(s)

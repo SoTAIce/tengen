@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // TaskEdit changes what the user calls a conversation and where it is listed.

@@ -21,7 +21,7 @@ import (
 // the window is open, and as long as agents go on without one.
 
 const (
-	trayClass = "NarwhalTray"
+	trayClass = "TengenTray"
 
 	wmContextMenu = 0x007B
 	wmCommand     = 0x0111
@@ -107,7 +107,7 @@ func newTray(open func(id string), quit func()) (*tray, error) {
 	class, _ := windows.UTF16PtrFromString(trayClass)
 	name, _ := windows.UTF16PtrFromString("APP")
 	taskbar, _ := windows.UTF16PtrFromString("TaskbarCreated")
-	y := &tray{open: open, quit: quit, tip: "Narwhal"}
+	y := &tray{open: open, quit: quit, tip: "Tengen"}
 	y.created, _, _ = registerMessage.Call(uintptr(unsafe.Pointer(taskbar)))
 	size, _, _ := systemMetrics.Call(49)
 	icon, _, _ := loadImage.Call(uintptr(instance), uintptr(unsafe.Pointer(name)), 1, size, size, 0)
@@ -281,7 +281,7 @@ func (y *tray) menu() {
 		return
 	}
 	defer destroyMenu.Call(m)
-	for id, label := range []string{menuOpen: t("打开 Narwhal", "Open Narwhal"), menuQuit: t("退出", "Quit")} {
+	for id, label := range []string{menuOpen: t("打开 Tengen", "Open Tengen"), menuQuit: t("退出", "Quit")} {
 		if label != "" {
 			text, _ := windows.UTF16PtrFromString(label)
 			appendMenu.Call(m, 0, uintptr(id), uintptr(unsafe.Pointer(text)))
@@ -385,9 +385,9 @@ func background(home string, d daemon) (id string, open bool) {
 			}
 			gone = 0
 			if p.Busy > 0 {
-				y.say(fmt.Sprintf(t("Narwhal · %d 个在工作或等你", "Narwhal · %d at work or waiting"), p.Busy))
+				y.say(fmt.Sprintf(t("Tengen · %d 个在工作或等你", "Tengen · %d at work or waiting"), p.Busy))
 			} else {
-				y.say(t("Narwhal · 都做完了", "Narwhal · all done"))
+				y.say(t("Tengen · 都做完了", "Tengen · all done"))
 			}
 			now := map[news]bool{}
 			for _, n := range list {

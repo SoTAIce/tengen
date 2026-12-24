@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 func write(t *testing.T, path, text string, mode os.FileMode) {
@@ -19,7 +19,7 @@ func write(t *testing.T, path, text string, mode os.FileMode) {
 
 func TestDir(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	from, away := filepath.Join(root, "home", ".narwhal"), filepath.Join(root, "elsewhere")
+	from, away := filepath.Join(root, "home", ".tengen"), filepath.Join(root, "elsewhere")
 	write(t, filepath.Join(away, "kept.txt"), "kept", 0o644)
 	write(t, filepath.Join(from, "state.json"), "{}", 0o600)
 	write(t, filepath.Join(from, "a", "run"), "#!/bin/sh", 0o755)
@@ -66,7 +66,7 @@ func TestDir(t *testing.T) {
 	}
 
 	var last, sum int64
-	first, second := filepath.Join(root, "disk d", "Narwhal"), filepath.Join(root, "disk e", "N")
+	first, second := filepath.Join(root, "disk d", "Tengen"), filepath.Join(root, "disk e", "N")
 	if err := Dir(from, first, func(done, all int64) { last, sum = done, all }); err != nil {
 		t.Fatal(err)
 	}

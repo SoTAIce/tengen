@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode"
 
-	"narwhal/internal/store"
-	"narwhal/internal/tools"
+	"tengen/internal/store"
+	"tengen/internal/tools"
 )
 
 // Shell is the pseudo agent that opens a plain login shell.
@@ -91,7 +91,7 @@ func (r *Registry) Install(ctx context.Context, id string, update bool, out io.W
 	var err error
 	switch {
 	case d.Package == "":
-		return nil, fmt.Errorf("narwhal cannot install %q", id)
+		return nil, fmt.Errorf("tengen cannot install %q", id)
 	case strings.HasPrefix(d.Package, "https://"):
 		err = tools.InstallBinary(ctx, r.home, id, d.Package, d.Command, update, out)
 	default:
@@ -167,7 +167,7 @@ type Info struct {
 	ID        string  `json:"id"`
 	Name      string  `json:"name"`
 	Installed bool    `json:"installed"`
-	CanAdd    bool    `json:"canInstall"` // Narwhal installs it when it is first used
+	CanAdd    bool    `json:"canInstall"` // Tengen installs it when it is first used
 	CanResume bool    `json:"canResume"`
 	CanLead   bool    `json:"canLead"`
 	CanPlan   bool    `json:"canPlan"` // it can be kept from changing files while it plans
@@ -193,7 +193,7 @@ func (r *Registry) List() []Info {
 func (r *Registry) Get(id string) Def { return r.defs[id] }
 
 // find returns the start of the command line of an installed agent. The
-// user's own installation wins over one made by Narwhal.
+// user's own installation wins over one made by Tengen.
 func (r *Registry) find(id string) []string {
 	d := r.defs[id]
 	if argv := tools.Command(r.home, d.Command); argv != nil {
@@ -250,10 +250,10 @@ const (
 
 // The same for handing parts to other models.
 const (
-	othersEN = "\n\nYou may also hand suitable parts to agents of other models with the \"delegate\" tool of the \"narwhal\" MCP server. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
-	shellEN  = "\n\nYou may also hand suitable parts to agents of other models with the shell command: narwhal delegate codex 'the task' (or claude instead of codex). Only if the user names a model, put it before the agent: --model <model>. It prints the answer when that agent is done, which can take many minutes. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
-	shellZH  = "\n\n你也可以用命令行把合适的部分交给其他模型的 agent：narwhal delegate codex '任务内容'（也可以把 codex 换成 claude）。只有用户点名某个型号时，才在 agent 前面加上 --model <型号>。它做完后命令会打印结果，可能要等很多分钟。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
-	othersZH = "\n\n你也可以用 narwhal 这个 MCP 服务的 delegate 工具，把合适的部分交给其他模型的 agent。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
+	othersEN = "\n\nYou may also hand suitable parts to agents of other models with the \"delegate\" tool of the \"tengen\" MCP server. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
+	shellEN  = "\n\nYou may also hand suitable parts to agents of other models with the shell command: tengen delegate codex 'the task' (or claude instead of codex). Only if the user names a model, put it before the agent: --model <model>. It prints the answer when that agent is done, which can take many minutes. They work in this same folder and see none of this conversation, so describe the part completely. Check what they return and give one final answer. Skip this when it does not help."
+	shellZH  = "\n\n你也可以用命令行把合适的部分交给其他模型的 agent：tengen delegate codex '任务内容'（也可以把 codex 换成 claude）。只有用户点名某个型号时，才在 agent 前面加上 --model <型号>。它做完后命令会打印结果，可能要等很多分钟。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
+	othersZH = "\n\n你也可以用 tengen 这个 MCP 服务的 delegate 工具，把合适的部分交给其他模型的 agent。它们在同一个文件夹里工作，但看不到这段对话，所以要把任务写完整。请核对它们的结果，再给出一个最终答复。没有帮助时不必使用。"
 )
 
 // The request of a user who wants to see a plan first.
@@ -292,6 +292,7 @@ func WithoutNote(prompt string) string {
 	}
 	for _, note := range []string{planEN, planZH, shellEN, shellZH, othersEN, othersZH, noteEN, noteZH} {
 		prompt = strings.TrimSuffix(prompt, note)
+		prompt = strings.TrimSuffix(prompt, strings.ReplaceAll(note, "tengen", "narwhal")) // our name in older conversations
 	}
 	return prompt
 }

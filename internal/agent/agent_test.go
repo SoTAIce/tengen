@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/store"
+	"tengen/internal/store"
 )
 
 func TestConfigOverridesAndArgv(t *testing.T) {
@@ -71,7 +71,7 @@ func TestConnect(t *testing.T) {
 	if len(r.Delegates("mine"))+len(r.Delegates(Shell)) != 0 {
 		t.Error("an agent without the tool may delegate")
 	}
-	env := map[string]string{"NARWHAL_HOME": `/a "b"`, "NARWHAL_TERMINAL_ID": "T"}
+	env := map[string]string{"TENGEN_HOME": `/a "b"`, "TENGEN_TERMINAL_ID": "T"}
 	for _, id := range []string{"claude", "codex", "antigravity"} {
 		args := r.Connect(id, env, home, true, false)
 		if len(args) == 0 {
@@ -123,24 +123,24 @@ func TestAntigravitySettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.self = "/opt/narwhal"
+	r.self = "/opt/tengen"
 	dir := filepath.Join(home, ".gemini", "antigravity-cli")
 	os.MkdirAll(dir, 0o755)
 	planning := false
 	get := func(user string, tools bool) string {
 		os.WriteFile(filepath.Join(dir, "settings.json"), []byte(user), 0o600)
-		args := r.Connect("antigravity", map[string]string{"NARWHAL_REPO_PATH": "/w/repo"}, "/n/worktrees/repo-1/new", tools, planning)
+		args := r.Connect("antigravity", map[string]string{"TENGEN_REPO_PATH": "/w/repo"}, "/n/worktrees/repo-1/new", tools, planning)
 		if len(args) != 2 || args[0] != "--settings" {
 			t.Fatalf("%q", args)
 		}
 		return args[1]
 	}
-	if got := get("", false); got != `{"agentViewOnStart":false,"title":{"command":"narwhal agy-state"}}` {
+	if got := get("", false); got != `{"agentViewOnStart":false,"title":{"command":"tengen agy-state"}}` {
 		t.Error(got)
 	}
 	// The user's own rules stay in force, and only our two commands are added.
 	got := get(`{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"]},"trustedWorkspaces":["/elsewhere"]}`, true)
-	if !strings.Contains(got, `"allow":["command(ls)","command(narwhal delegate)","command(narwhal team)","read_file(`+filepath.ToSlash(home)+`/looks)"],"deny":["command(rm)"]`) || strings.Contains(got, "trusted") {
+	if !strings.Contains(got, `"allow":["command(ls)","command(tengen delegate)","command(tengen team)","read_file(`+filepath.ToSlash(home)+`/looks)"],"deny":["command(rm)"]`) || strings.Contains(got, "trusted") {
 		t.Error(got)
 	}
 	// While it plans, a rule that comes before the user's own keeps it from writing.

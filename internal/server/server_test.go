@@ -16,8 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/status"
+	"tengen/internal/store"
 
 	"github.com/coder/websocket"
 )
@@ -139,12 +139,20 @@ func read(t *testing.T, elem ...string) string {
 	return string(raw)
 }
 
+func TestHeadline(t *testing.T) {
+	for in, want := range map[string]string{"# Done: `a`\n\nmore": "Done: a", "\n| a |\n- **Only** this ([index.html](file:///C:/x/index.html))": "Only this (index.html)", "a[1] (b)": "a[1] (b)", "": ""} {
+		if got := headline(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestFanOutReviewAndRemove(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	var repo store.Repo
 	e.must("POST", "/api/repos", map[string]string{"path": e.repo}, &repo)
-	e.must("PATCH", "/api/repos/"+repo.ID, map[string]string{"baseBranch": "main", "setup": `basename "$NARWHAL_REPO_PATH" > setup.txt`}, nil)
+	e.must("PATCH", "/api/repos/"+repo.ID, map[string]string{"baseBranch": "main", "setup": `basename "$TENGEN_REPO_PATH" > setup.txt`}, nil)
 
 	var made []store.Workspace
 	e.must("POST", "/api/workspaces", NewTask{RepoID: repo.ID, Prompt: "Fix the 'login' bug; $(touch pwned)\nsecond line", Agents: []AgentCount{{Agent: "fake", Count: 2}}}, &made)
@@ -279,7 +287,7 @@ func TestAuthAndOrigin(t *testing.T) {
 	defer cancel()
 	dial := func(tok, origin string) error {
 		c, _, err := websocket.Dial(ctx, e.url+"/api/events", &websocket.DialOptions{
-			Subprotocols: []string{"narwhal", "auth." + tok}, HTTPHeader: http.Header{"Origin": {origin}}})
+			Subprotocols: []string{"tengen", "auth." + tok}, HTTPHeader: http.Header{"Origin": {origin}}})
 		if err == nil {
 			c.CloseNow()
 		}
@@ -306,7 +314,7 @@ func TestTerminalSocket(t *testing.T) {
 	e.must("POST", "/api/workspaces/"+e.hub.Snapshot().Workspaces[0].ID+"/terminals", map[string]string{"agent": "shell"}, &x)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, e.url+"/api/terminals/"+x.ID+"/ws", &websocket.DialOptions{Subprotocols: []string{"narwhal", "auth." + token}})
+	c, _, err := websocket.Dial(ctx, e.url+"/api/terminals/"+x.ID+"/ws", &websocket.DialOptions{Subprotocols: []string{"tengen", "auth." + token}})
 	if err != nil {
 		t.Fatal(err)
 	}

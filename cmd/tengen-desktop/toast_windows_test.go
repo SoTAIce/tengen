@@ -156,8 +156,8 @@ func TestToasts(t *testing.T) {
 	}
 	y.hide("12ab34cd")
 	want := []string{
-		`xml <toast activationType="protocol" launch="narwhal:open/12ab34cd"><visual><binding template="ToastGeneric"><text>等你批准 · &lt;报告&gt; &amp; &#34;表&#34;</text><text>rm -rf &#39;a&#39;</text></binding></visual></toast>`,
-		"create true", "tag 12ab34cd", "group narwhal", "show true", "remove 12ab34cd narwhal Narwhal.Desktop",
+		`xml <toast activationType="protocol" launch="tengen:open/12ab34cd"><visual><binding template="ToastGeneric"><text>等你批准 · &lt;报告&gt; &amp; &#34;表&#34;</text><text>rm -rf &#39;a&#39;</text></binding></visual></toast>`,
+		"create true", "tag 12ab34cd", "group tengen", "show true", "remove 12ab34cd tengen Tengen.Desktop",
 	}
 	if !reflect.DeepEqual(f.did, want) {
 		t.Errorf("%q", f.did)
@@ -179,7 +179,7 @@ func TestToasts(t *testing.T) {
 }
 
 func TestLinks(t *testing.T) {
-	for arg, want := range map[string]string{"narwhal:open/12ab34cd": "12ab34cd", "narwhal://open/12ab34cd/": "12ab34cd", "narwhal:open": "", "narwhal:open/12ab34cd&x=1": "", `narwhal:open/12ab34cd" --browser`: "", "NARWHAL:open/../..": ""} {
+	for arg, want := range map[string]string{"tengen:open/12ab34cd": "12ab34cd", "tengen://open/12ab34cd/": "12ab34cd", "tengen:open": "", "tengen:open/12ab34cd&x=1": "", `tengen:open/12ab34cd" --browser`: "", "TENGEN:open/../..": ""} {
 		if id, ok := linked(arg); !ok || id != want {
 			t.Errorf("%s: %q %v", arg, id, ok)
 		}

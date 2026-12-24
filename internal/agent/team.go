@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"narwhal/internal/result"
-	"narwhal/internal/store"
+	"tengen/internal/result"
+	"tengen/internal/store"
 )
 
 // In a team one agent leads: it splits the task among helpers, each with its
@@ -71,14 +71,19 @@ func Known(id string) string {
 }
 
 // Every note begins with one of these, by which WithoutNote finds it.
-var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, pastHeadEN, pastHeadZH}
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, pastHeadEN, pastHeadZH, renamed}
 
 const (
-	newBriefEN = "[Narwhal] The brief of your team has changed since your last task. This one holds now:"
-	newBriefZH = "[Narwhal] 你上次的任务之后，团队简报有更新，以这份为准："
-	pastHeadEN = "[Narwhal] What was done in this project before."
-	pastHeadZH = "[Narwhal] 这个项目之前做过的事。"
+	newBriefEN = "[Tengen] The brief of your team has changed since your last task. This one holds now:"
+	newBriefZH = "[Tengen] 你上次的任务之后，团队简报有更新，以这份为准："
+	pastHeadEN = "[Tengen] What was done in this project before."
+	pastHeadZH = "[Tengen] 这个项目之前做过的事。"
 )
+
+const renamed = "[Tengen] The command narwhal is called tengen now."
+
+// Renamed is added to a request for an agent that knows the former name.
+const Renamed = "\n\n" + renamed + " Everything else about it stays the same, such as: tengen team brief"
 
 func isChinese(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0
@@ -130,7 +135,7 @@ func roleNote(o Start) string {
 	shell := o.Agent == "antigravity" // see Connect
 	recordEN, recordZH := "", ""
 	if o.Records {
-		recordEN, recordZH = ", narwhal team record 'text'", "、narwhal team record '内容'"
+		recordEN, recordZH = ", tengen team record 'text'", "、tengen team record '内容'"
 	}
 	pick2 := func(tool, command string) string {
 		if shell {
@@ -145,12 +150,12 @@ func roleNote(o Start) string {
 	lead := len(o.Team) > 0
 	var b strings.Builder
 	if o.Role == Helper {
-		how := pick("ask the lead with the tool ask_lead of the narwhal MCP server", "用 narwhal 这个 MCP 服务的 ask_lead 工具问负责人")
+		how := pick("ask the lead with the tool ask_lead of the tengen MCP server", "用 tengen 这个 MCP 服务的 ask_lead 工具问负责人")
 		if shell {
-			how = pick("ask the lead with the shell command: narwhal team ask 'your question'", "用命令 narwhal team ask '问题' 问负责人")
+			how = pick("ask the lead with the shell command: tengen team ask 'your question'", "用命令 tengen team ask '问题' 问负责人")
 		}
-		b.WriteString("\n\n" + pick(helperHeadEN+" You work in your own copy of the files. When you need a decision, "+how+". It waits for the answer. Below stands what the whole team knows; read its newest state with "+pick2("the tool brief", "the command: narwhal team brief")+" before you finish. If you make something people look at, see it with "+pick2("the tool look", "the command: narwhal team look <page> 'script that presses or measures something, if needed'")+" and put right what is wrong before you hand it over. End with a handover for people who have not seen your work: what you made, and in which files; what you decided or assumed that others have to know, such as names and formats; what you checked, and how it came out; what is still open.",
-			helperHeadZH+"你在自己的副本里工作。需要别人决定时，"+how+"，它会等到答复。下面附有整个团队都知道的信息，结束前用"+pick2(" brief 工具", "命令 narwhal team brief ")+"再看一次最新的。如果做的是给人看的东西，交出去之前用"+pick2(" look 工具", "命令 narwhal team look <页面> '需要先点按或测量时的脚本' ")+"亲眼看一遍，把不好的地方改掉。最后写一份交接，让没看过你工作的人也能接手：做了什么、在哪些文件里；定下或假设了哪些别人必须知道的事（例如名称、格式）；检查了什么、结果如何；还差什么。"))
+		b.WriteString("\n\n" + pick(helperHeadEN+" You work in your own copy of the files. When you need a decision, "+how+". It waits for the answer. Below stands what the whole team knows; read its newest state with "+pick2("the tool brief", "the command: tengen team brief")+" before you finish. If you make something people look at, see it with "+pick2("the tool look", "the command: tengen team look <page> 'script that presses or measures something, if needed'")+" and put right what is wrong before you hand it over. End with a handover for people who have not seen your work: what you made, and in which files; what you decided or assumed that others have to know, such as names and formats; what you checked, and how it came out; what is still open.",
+			helperHeadZH+"你在自己的副本里工作。需要别人决定时，"+how+"，它会等到答复。下面附有整个团队都知道的信息，结束前用"+pick2(" brief 工具", "命令 tengen team brief ")+"再看一次最新的。如果做的是给人看的东西，交出去之前用"+pick2(" look 工具", "命令 tengen team look <页面> '需要先点按或测量时的脚本' ")+"亲眼看一遍，把不好的地方改掉。最后写一份交接，让没看过你工作的人也能接手：做了什么、在哪些文件里；定下或假设了哪些别人必须知道的事（例如名称、格式）；检查了什么、结果如何；还差什么。"))
 		if !lead {
 			return b.String() + background
 		}
@@ -190,10 +195,10 @@ func roleNote(o Start) string {
 			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
 	}
 	if shell {
-		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team brief --done-when 'conditions' 'text', narwhal team look <page> ['script'], narwhal team start <agent> 'task' (before the agent, --model <model> if a certain model is asked for, --after <helper> if it builds on another part), narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
-			"你的工具是这些命令：narwhal team plan '分工'、narwhal team brief --done-when '完成条件' '简报'、narwhal team look <页面> ['脚本']、narwhal team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>；要接着别人的结果做时，加 --after <帮手>）、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
+		b.WriteString(pick("Your tools are shell commands: tengen team plan 'text', tengen team brief --done-when 'conditions' 'text', tengen team look <page> ['script'], tengen team start <agent> 'task' (before the agent, --model <model> if a certain model is asked for, --after <helper> if it builds on another part), tengen team wait, tengen team message <helper> 'text', tengen team merge <helper>, tengen team decide <helper> allow|deny|user 'reason'"+recordEN+". ",
+			"你的工具是这些命令：tengen team plan '分工'、tengen team brief --done-when '完成条件' '简报'、tengen team look <页面> ['脚本']、tengen team start <agent> '任务'（要求用某个型号时，在 agent 前加 --model <型号>；要接着别人的结果做时，加 --after <帮手>）、tengen team wait、tengen team message <帮手> '内容'、tengen team merge <帮手>、tengen team decide <帮手> allow|deny|user '理由'"+recordZH+"。"))
 	} else {
-		b.WriteString(pick("Use the tools of the narwhal MCP server, not your own sub-agents. ", "请用 narwhal 这个 MCP 服务的工具，不要用你自带的子代理。"))
+		b.WriteString(pick("Use the tools of the tengen MCP server, not your own sub-agents. ", "请用 tengen 这个 MCP 服务的工具，不要用你自带的子代理。"))
 	}
 	b.WriteString(pick("Never run the programs claude, codex or agy yourself: the user cannot follow or answer what happens there. ", "不要自己运行 claude、codex 或 agy 这些程序，那样用户看不到过程，也没法回答它们的提问。"))
 	if o.PlanFirst {

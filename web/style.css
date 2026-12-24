@@ -121,9 +121,9 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 @keyframes rise { from { opacity: 0; translate: 0 5px; } } @keyframes fade { from { opacity: 0; } }
 @keyframes swin { from { opacity: 0; translate: 0 6px; } } @keyframes swout { to { opacity: 0; translate: 0 -6px; } }
 .swap { display: inline-grid; overflow: clip; vertical-align: bottom; } .swap > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .swap > .in { animation: swin .18s var(--quick) .04s backwards; } .swap > .out { animation: swout .12s ease-in forwards; }
-/* The sign of work is the tusk of the logo. */
-.tusk { display: block; position: relative; width: 14px; height: 14px; flex: none; color: var(--c, var(--mute)); } .tusk i { position: absolute; width: 3px; height: 3px; left: calc(1px + var(--i) * 3px); bottom: calc(1px + var(--i) * 3px); background: currentColor; opacity: .22; animation: tusk 1.2s steps(3, end) infinite; animation-delay: calc(var(--i) * .15s); }
-@keyframes tusk { 0% { opacity: .22; } 18%, 45% { opacity: 1; } 75%, 100% { opacity: .22; } }
+/* The sign of work: stones that are placed one after the other. */
+.stones { display: block; position: relative; width: 14px; height: 14px; flex: none; color: var(--c, var(--mute)); } .stones i { position: absolute; width: 4px; height: 4px; border-radius: 50%; left: 2px; top: 2px; background: currentColor; opacity: .22; animation: stones 1.2s steps(3, end) infinite; animation-delay: calc(var(--i) * .15s); } .stones i:nth-child(2), .stones i:nth-child(3) { left: 8px; } .stones i:nth-child(3), .stones i:nth-child(4) { top: 8px; }
+@keyframes stones { 0% { opacity: .22; } 18%, 45% { opacity: 1; } 75%, 100% { opacity: .22; } }
 
 /* What an agent did, in the order it happened. Remarks with their steps are
    one part, and only the present one takes more than a line. */

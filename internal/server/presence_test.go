@@ -22,7 +22,7 @@ func TestPresenceAndQuit(t *testing.T) {
 		t.Fatalf("%+v, want %d screens", p, want)
 	}
 	screens(0)
-	c, _, err := websocket.Dial(context.Background(), e.url+"/api/events", &websocket.DialOptions{Subprotocols: []string{"narwhal", "auth." + token}})
+	c, _, err := websocket.Dial(context.Background(), e.url+"/api/events", &websocket.DialOptions{Subprotocols: []string{"tengen", "auth." + token}})
 	if err != nil {
 		t.Fatal(err)
 	}

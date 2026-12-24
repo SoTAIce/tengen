@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"narwhal/internal/gitx"
-	"narwhal/internal/move"
-	"narwhal/internal/store"
-	"narwhal/internal/sys"
+	"tengen/internal/gitx"
+	"tengen/internal/move"
+	"tengen/internal/store"
+	"tengen/internal/sys"
 )
 
 // cmdMove puts the data on another disk. The desktop program runs it in a
@@ -26,9 +26,9 @@ func cmdMove(args []string) error {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: narwhal move [--transcripts] <folder>")
+		return errors.New("usage: tengen move [--transcripts] <folder>")
 	}
-	home, err := homeDir()
+	home, err := sys.Home()
 	if err != nil {
 		return err
 	}
@@ -41,13 +41,13 @@ func cmdMove(args []string) error {
 		return err
 	}
 	if err != nil {
-		fmt.Printf("\n%v\n\nNothing is lost: what was not moved is where it was before.\nNarwhal starts again in 15 seconds.\n", err)
+		fmt.Printf("\n%v\n\nNothing is lost: what was not moved is where it was before.\nTengen starts again in 15 seconds.\n", err)
 		time.Sleep(15 * time.Second)
 	}
 	return exec.Command(*then).Start()
 }
 
-// While the data is moved, a file next to it keeps Narwhal from starting. A lock
+// While the data is moved, a file next to it keeps Tengen from starting. A lock
 // inside would be moved as well.
 func movingFile(home string) string { return filepath.Clean(home) + ".moving" }
 
@@ -82,7 +82,7 @@ func moveAll(home, to string, transcripts, wait bool) error {
 			break
 		}
 		if !wait || time.Now().After(end) {
-			return errors.New("Narwhal is running, stop it first")
+			return errors.New("Tengen is running, stop it first")
 		}
 	}
 	for _, p := range move.Places(home) {
@@ -118,7 +118,7 @@ func moveAll(home, to string, transcripts, wait bool) error {
 func repairCopies(home string) {
 	raw, err := os.ReadFile(filepath.Join(home, "state.json"))
 	if err != nil {
-		return // nothing was done with Narwhal yet
+		return // nothing was done with Tengen yet
 	}
 	var d store.Data
 	if err := json.Unmarshal(raw, &d); err != nil {

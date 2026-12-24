@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/status"
-	"narwhal/internal/tools"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/status"
+	"tengen/internal/tools"
 )
 
 // prep fetches what is missing on this computer. A nil prep is finished.

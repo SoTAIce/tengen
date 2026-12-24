@@ -14,13 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/result"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
-	"narwhal/internal/term"
-	"narwhal/internal/tools"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/result"
+	"tengen/internal/status"
+	"tengen/internal/store"
+	"tengen/internal/term"
+	"tengen/internal/tools"
 )
 
 var errNotFound = errors.New("not found")
@@ -269,7 +269,7 @@ func (h *Hub) addFolder(path string) (store.Repo, error) {
 		return store.Repo{}, errors.New("this folder is too broad, pick one inside it with just the files for your tasks")
 	}
 	if real, err := filepath.EvalSymlinks(h.home); err == nil && within(real, root) {
-		return store.Repo{}, errors.New("this folder belongs to Narwhal itself")
+		return store.Repo{}, errors.New("this folder belongs to Tengen itself")
 	}
 	return h.initFolder(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, Folder: true})
 }
@@ -286,7 +286,7 @@ func (h *Hub) initFolder(repo store.Repo) (store.Repo, error) {
 	return kept, err
 }
 
-// tooBroad is true for folders that hold all files of the user or of Narwhal.
+// tooBroad is true for folders that hold all files of the user or of Tengen.
 func (h *Hub) tooBroad(root string) bool {
 	user, _ := os.UserHomeDir()
 	for _, own := range []string{user, h.home} {
@@ -695,6 +695,7 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 	h.unarchive(t.WorkspaceID)
 	t.Planned, t.Account = t.Planning, h.agents.Account(t.Agent)
 	t.Briefed = t.Prompt != "" && len(h.Tools(t)) > 0
+	t.Command = ourName
 	_, t.Recalled = h.past(t, w, repo)
 	if h.agents.PicksSession(t.Agent) {
 		t.SessionID = agent.NewSession()
@@ -713,13 +714,15 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 
 // The setup script is trusted: the user typed it into the repository settings.
 // It arrives in the environment, never spliced into this text.
-const setupWrapper = `printf '\033[2m[narwhal] running setup…\033[0m\n'
-"$NARWHAL_SH" -ec "$NARWHAL_SETUP" || { code=$?; printf '\033[31m[narwhal] setup failed (exit %s)\033[0m\n' "$code"; exit "$code"; }
-unset NARWHAL_SETUP NARWHAL_SH
+const setupWrapper = `printf '\033[2m[tengen] running setup…\033[0m\n'
+"$TENGEN_SH" -ec "$TENGEN_SETUP" || { code=$?; printf '\033[31m[tengen] setup failed (exit %s)\033[0m\n' "$code"; exit "$code"; }
+unset TENGEN_SETUP TENGEN_SH
 exec "$@"`
 
 // suggestVar lets Claude Code suggest what the user may say next.
 const suggestVar = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
+
+const ourName = "tengen"
 
 const agyReportsVar = "AGY_CLI_OSC7501"
 
@@ -736,17 +739,23 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 			start.Records = h.recorded(t)
 		}
 		if left := max(maxPrompt-len([]rune(t.Prompt)), 1000); len([]rune(start.Context)) > left {
-			start.Context = cutAt(start.Context, left) + "\n\n[Narwhal] Cut off here. Read all of it with brief."
+			start.Context = cutAt(start.Context, left) + "\n\n[Tengen] Cut off here. Read all of it with brief."
 		}
 	}
 	if !resume {
 		start.Past, _ = h.past(t, w, repo)
 	}
 	useful := len(h.Tools(t)) > 0
-	start.Extra = h.agents.Connect(t.Agent, map[string]string{"NARWHAL_HOME": h.home, "NARWHAL_TERMINAL_ID": t.ID, "NARWHAL_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
+	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
 	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
 	if start.Delegate && t.Prompt != "" && !t.Briefed {
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
+			return err
+		}
+	}
+	if resume && t.Agent == "antigravity" && useful && t.Command == "" && t.Prompt != "" {
+		start.Prompt += agent.Renamed // it runs our program by a name that it was told in the beginning
+		if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Command = ourName }); err != nil {
 			return err
 		}
 	}
@@ -754,8 +763,9 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	if err != nil {
 		return err
 	}
-	env := append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=narwhal",
-		"NARWHAL_HOME="+h.home, "NARWHAL_WORKSPACE_ID="+w.ID, "NARWHAL_TERMINAL_ID="+t.ID, "NARWHAL_REPO_PATH="+repo.Path)
+	env := append(cleanEnv(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=tengen",
+		"TENGEN_HOME="+h.home, "TENGEN_WORKSPACE_ID="+w.ID, "TENGEN_TERMINAL_ID="+t.ID, "TENGEN_REPO_PATH="+repo.Path,
+		"NARWHAL_REPO_PATH="+repo.Path) // for setup scripts from before the program had this name
 	suggests := t.Agent == "claude" && t.Parent == ""
 	if _, set := os.LookupEnv(suggestVar); suggests && !set {
 		env = append(env, suggestVar+"=true")
@@ -766,7 +776,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		env = append(env, agyReportsVar+"=on")
 	}
 	if exe, err := os.Executable(); err == nil {
-		// Lets agents call the narwhal CLI to start and watch other agents. The
+		// Lets agents call the tengen CLI to start and watch other agents. The
 		// downloaded Node.js comes last, so it never replaces the user's own.
 		sep := string(os.PathListSeparator)
 		env = append(env, "PATH="+os.Getenv("PATH")+sep+filepath.Dir(exe)+sep+tools.NodeBin(h.home)+sep+filepath.Dir(gitx.Program()))
@@ -779,8 +789,8 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		if err != nil {
 			return err
 		}
-		env = append(env, "NARWHAL_SETUP="+setup, "NARWHAL_SH="+sh)
-		argv = append([]string{sh, "-c", setupWrapper, "narwhal"}, argv...)
+		env = append(env, "TENGEN_SETUP="+setup, "TENGEN_SH="+sh)
+		argv = append([]string{sh, "-c", setupWrapper, "tengen"}, argv...)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -813,7 +823,8 @@ func cleanEnv(env []string) []string {
 		switch k, _, _ := strings.Cut(kv, "="); k {
 		case "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
 			"TMUX", "TMUX_PANE", "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
-			"NARWHAL_WORKSPACE_ID", "NARWHAL_TERMINAL_ID", "NARWHAL_SETUP", "NARWHAL_SH", "NARWHAL_REPO_PATH", "NARWHAL_HOME":
+			"TENGEN_WORKSPACE_ID", "TENGEN_TERMINAL_ID", "TENGEN_SETUP", "TENGEN_SH", "TENGEN_REPO_PATH", "TENGEN_HOME",
+			"NARWHAL_WORKSPACE_ID", "NARWHAL_TERMINAL_ID", "NARWHAL_REPO_PATH", "NARWHAL_HOME":
 		default:
 			out = append(out, kv)
 		}
@@ -934,9 +945,12 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 	return append([]result.Turn{}, turns...), nil
 }
 
-// withoutNotes hides what Narwhal itself said to the agent.
+// withoutNotes hides what Tengen itself said to the agent.
 func withoutNotes(turns []result.Turn) (out []result.Turn) {
 	for _, t := range turns {
+		if rest, ok := strings.CutPrefix(t.Ask, "[Narwhal] "); ok { // our name in older conversations
+			t.Ask = "[Tengen] " + rest
+		}
 		if n := len(out); n > 0 && (t.Ask == wakeText || strings.HasPrefix(t.Ask, notYet)) {
 			if t.Answer != "" {
 				out[n-1].Answer = t.Answer
@@ -950,8 +964,11 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 	return
 }
 
+var mdLink = regexp.MustCompile(`!?\[([^\]\n]*)\]\([^)\n]*\)`)
+
 // headline is the first line of Markdown that reads as a sentence.
 func headline(s string) string {
+	s = mdLink.ReplaceAllString(s, "$1")
 	for _, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(strings.NewReplacer("**", "", "`", "").Replace(line))
 		if line = strings.TrimLeft(line, "#>-* "); line != "" && !strings.HasPrefix(line, "|") {
@@ -1235,7 +1252,7 @@ func (h *Hub) Accept(id string) error {
 	}
 	now := time.Now()
 	if err := h.keepRecord(w, repo, made, now); err != nil { // the files are where they belong, and that is what counts
-		fmt.Fprintln(os.Stderr, "narwhal: the record of the project was not written:", err)
+		fmt.Fprintln(os.Stderr, "tengen: the record of the project was not written:", err)
 	}
 	defer h.changed()
 	return h.store.Update(func(d *store.Data) error {

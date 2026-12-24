@@ -1,4 +1,4 @@
-// Command narwhal-desktop is the program Windows users double-click. It runs
+// Command tengen-desktop is the program Windows users double-click. It runs
 // the daemon without a console and shows its web page in a window of its own.
 package main
 
@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"tengen/internal/sys"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -46,7 +48,7 @@ func t(zh, en string) string {
 
 func say(text string, kind uint32) int32 {
 	body, _ := windows.UTF16PtrFromString(text)
-	title, _ := windows.UTF16PtrFromString("Narwhal")
+	title, _ := windows.UTF16PtrFromString("Tengen")
 	answer, _ := windows.MessageBox(0, body, title, kind|windows.MB_SETFOREGROUND)
 	return answer
 }
@@ -91,13 +93,9 @@ func (d daemon) presence() (p presence, err error) {
 func (d daemon) quit() { d.call("POST", "/api/quit", &struct{}{}) }
 
 func run() error {
-	home := os.Getenv("NARWHAL_HOME")
-	if home == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(user, ".narwhal")
+	home, err := sys.Home()
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
@@ -110,13 +108,13 @@ func run() error {
 	if err := register(home, self); err != nil {
 		note(home, err) // notifications have no name then
 	}
-	engine := filepath.Join(filepath.Dir(self), "bin", "narwhal.exe")
+	engine := filepath.Join(filepath.Dir(self), "bin", "tengen.exe")
 	if _, err := os.Stat(engine); err != nil {
-		return errors.New(t("找不到 bin 文件夹里的程序。请先把压缩包完整解压到一个文件夹，再从那里打开 Narwhal。",
-			"The program in the bin folder is missing. Unpack the whole archive into a folder first, then open Narwhal from there."))
+		return errors.New(t("找不到 bin 文件夹里的程序。请先把压缩包完整解压到一个文件夹，再从那里打开 Tengen。",
+			"The program in the bin folder is missing. Unpack the whole archive into a folder first, then open Tengen from there."))
 	}
 
-	name, _ := windows.UTF16PtrFromString("Narwhal desktop")
+	name, _ := windows.UTF16PtrFromString("Tengen desktop")
 	mutex, mutexErr := windows.CreateMutex(nil, false, name)
 	inBrowser, again, wanted, why := false, false, "", ""
 	for i, a := range os.Args[1:] {
@@ -147,7 +145,7 @@ func run() error {
 	var d daemon
 	place := readPlace(home)
 	if place != "" {
-		if d, err = connectWSL(home, filepath.Join(filepath.Dir(engine), "narwhal-linux"), place); err != nil {
+		if d, err = connectWSL(home, filepath.Join(filepath.Dir(engine), "tengen-linux"), place); err != nil {
 			say(err.Error()+t("\n\n这次改为在 Windows 上运行。", "\n\nIt runs on Windows this time."), windows.MB_ICONWARNING)
 			place = ""
 		}
@@ -214,8 +212,8 @@ func run() error {
 		return nil
 	}
 	readWishes(home)
-	if p.Busy > 0 && say(fmt.Sprintf(t("还有 %d 个 agent 在工作或等你回答。\n\n要让它们在后台继续吗？Narwhal 会留在右下角的托盘里，有消息就通知你。选“否”会停止它们，之后可以接着原来的对话。",
-		"%d agent(s) are at work or wait for you.\n\nShould they go on in the background? Narwhal stays next to the clock and tells you when there is news. “No” stops them; their conversations can be continued later."), p.Busy),
+	if p.Busy > 0 && say(fmt.Sprintf(t("还有 %d 个 agent 在工作或等你回答。\n\n要让它们在后台继续吗？Tengen 会留在右下角的托盘里，有消息就通知你。选“否”会停止它们，之后可以接着原来的对话。",
+		"%d agent(s) are at work or wait for you.\n\nShould they go on in the background? Tengen stays next to the clock and tells you when there is news. “No” stops them; their conversations can be continued later."), p.Busy),
 		windows.MB_YESNO|windows.MB_ICONQUESTION) == 6 { // IDYES
 		id, open := background(home, d)
 		if !open {
@@ -288,7 +286,7 @@ func connect(home, engine string) (daemon, error) {
 		}
 	}
 	raw, _ := os.ReadFile(path)
-	return daemon{}, fmt.Errorf(t("Narwhal 没能启动。\n\n%s", "Narwhal did not start.\n\n%s"), strings.TrimSpace(string(raw)))
+	return daemon{}, fmt.Errorf(t("Tengen 没能启动。\n\n%s", "Tengen did not start.\n\n%s"), strings.TrimSpace(string(raw)))
 }
 
 // browser finds one that can show a page without its own controls. Edge is
@@ -380,7 +378,7 @@ func raise() bool {
 		windows.GetClassName(w, &class[0], int32(len(class)))
 		getWindowText.Call(uintptr(w), uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
 		if windows.IsWindowVisible(w) && (windows.UTF16ToString(class[:]) == windowClass ||
-			strings.HasPrefix(windows.UTF16ToString(class[:]), "Chrome_WidgetWin") && strings.HasSuffix(windows.UTF16ToString(title[:]), "Narwhal")) {
+			strings.HasPrefix(windows.UTF16ToString(class[:]), "Chrome_WidgetWin") && strings.HasSuffix(windows.UTF16ToString(title[:]), "Tengen")) {
 			found = w
 			return 0
 		}

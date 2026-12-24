@@ -19,7 +19,7 @@ import (
 
 // pages serves the files of workspaces as real pages, with their scripts,
 // styles and images. Agents wrote them, so each workspace has an address of its
-// own, <key>.localhost, from which a page reaches neither Narwhal's page and its
+// own, <key>.localhost, from which a page reaches neither Tengen's page and its
 // token nor the files of other workspaces. Nobody can guess the key.
 type pages struct {
 	mu   sync.Mutex

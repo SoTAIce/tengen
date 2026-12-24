@@ -47,7 +47,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
   // ---------- the tour ----------
 
   const steps = () => [
-    [null, t('欢迎使用 Narwhal', 'Welcome to Narwhal'), t('它让 Claude Code、Codex 和 Antigravity 在同一个窗口里替你干活。花一分钟看看怎么用。', 'It lets Claude Code, Codex and Antigravity work for you in one window. Take a minute to see how.')],
+    [null, t('欢迎使用 Tengen', 'Welcome to Tengen'), t('它让 Claude Code、Codex 和 Antigravity 在同一个窗口里替你干活。花一分钟看看怎么用。', 'It lets Claude Code, Codex and Antigravity work for you in one window. Take a minute to see how.')],
     ['.new .box', t('说出你想要的结果', 'Say what you want'), t('写清楚结果就行，按 Enter 开始。打 @ 可以写明谁做哪部分，例如“@Codex 写代码，@Antigravity 查资料”。', 'Describe the result and press Enter. With @ you say who does which part, such as “@Codex writes the code, @Antigravity looks things up”.')],
     ['.new .box .tools.g1 .pill', t('选一个文件夹', 'Choose a folder'), t('它们在副本里工作，你点“采用”之前，原来的文件不会变。只是聊聊就选“不用文件夹”。', 'They work on a copy. Your files stay as they are until you apply a result. To just talk, choose no folder.')],
     ['.ways', t('三种做法', 'Three ways'), t('一个 AI 直接完成；几个 AI 各做一份，你来比较；或者由一个负责，把工作分给其他几个，分工时会照顾各家剩余的额度。', 'One AI does it, several each do it and you compare, or one leads and hands parts to others, with an eye on how much of each plan is left.')],

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/store"
+	"tengen/internal/store"
 )
 
 // Room is how much of its plan an agent has used, at the limit that it will

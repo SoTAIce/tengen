@@ -69,7 +69,7 @@ func initFolder(hidden, folder string) error {
 		{"core.bare", "false"}, {"core.worktree", filepath.ToSlash(folder)},
 		// The user may have no Git identity, and hooks, signing and ignored
 		// files are set up for repositories, not for this.
-		{"user.name", "Narwhal"}, {"user.email", "narwhal@localhost"}, {"commit.gpgSign", "false"},
+		{"user.name", "Tengen"}, {"user.email", "tengen@localhost"}, {"commit.gpgSign", "false"},
 		{"core.hooksPath", "/dev/null"}, {"core.excludesFile", "/dev/null"}, {"core.compression", "1"},
 		{"core.autocrlf", "false"}, {"core.safecrlf", "false"}, {"gc.auto", "0"},
 	} {

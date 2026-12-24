@@ -16,11 +16,11 @@ import (
 	"time"
 	"unicode"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/look"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/look"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // What a team knows in common. A helper sees nothing of the conversation of its
@@ -80,7 +80,7 @@ func (h *Hub) outdated(lead store.Terminal) bool {
 		return false
 	}
 	for _, t := range slices.Backward(turns) {
-		if !strings.HasPrefix(t.Ask, "[Narwhal]") { // or we have told it something
+		if !strings.HasPrefix(t.Ask, "[Tengen]") { // or we have told it something
 			return lead.BriefAt.Before(t.Start)
 		}
 	}
@@ -234,7 +234,7 @@ func (h *Hub) saw(id, state string) {
 }
 
 // notYet begins what a lead is told that wants to stop too early.
-const notYet = "[Narwhal] Not finished yet:"
+const notYet = "[Tengen] Not finished yet:"
 
 // restAfter is how long a lead has to rest before that is looked into.
 var restAfter = 1500 * time.Millisecond
@@ -453,7 +453,7 @@ func (h *Hub) userWords(top store.Terminal) (out []string) {
 	}
 	var all []said
 	add := func(at time.Time, text string) {
-		if text = strings.TrimSpace(text); text != "" && !strings.HasPrefix(text, "[Narwhal]") {
+		if text = strings.TrimSpace(text); text != "" && !strings.HasPrefix(text, "[Tengen]") {
 			all = append(all, said{at, text})
 		}
 	}

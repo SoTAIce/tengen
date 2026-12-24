@@ -11,14 +11,14 @@ import (
 	"time"
 	"unicode"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/store"
 )
 
 // The record of a project says what was done in it, so that a new conversation
 // does not begin from nothing. The lead of a team writes the entry about its task.
-// Where there is none, Narwhal picks it from the conversation. It is added when
+// Where there is none, Tengen picks it from the conversation. It is added when
 // the result is applied, and the user can change all of it. It is kept outside of the project: there it would end
 // up in the result, and copies that change it at the same time would conflict.
 
@@ -217,7 +217,7 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 		if t.Start.Before(since) {
 			continue
 		}
-		if ask := strings.TrimSpace(agent.WithoutNote(t.Ask)); ask != "" && !strings.HasPrefix(ask, "[Narwhal]") {
+		if ask := strings.TrimSpace(agent.WithoutNote(t.Ask)); ask != "" && !strings.HasPrefix(ask, "[Tengen]") {
 			out.asked = append(out.asked, ask)
 		}
 		if t.Answer != "" {

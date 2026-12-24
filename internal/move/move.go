@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 // Size adds up the files below dir. Links are not followed, but dir may be one.

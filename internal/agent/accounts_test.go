@@ -26,9 +26,9 @@ func TestAccounts(t *testing.T) {
 	put(own+"/settings.json", `{"a":1}`)
 	put(own+"/.credentials.json", "secret")
 	put(own+".json", `{"theme":"dark","oauthAccount":{"emailAddress":"x"},"projects":{"/r":{"hasTrustDialogAccepted":true}}}`)
-	narwhal := filepath.Join(home, "nw")
-	os.Mkdir(narwhal, 0o700)
-	r, err := Load(narwhal)
+	tengen := filepath.Join(home, "nw")
+	os.Mkdir(tengen, 0o700)
+	r, err := Load(tengen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestAccounts(t *testing.T) {
 		t.Errorf("the user's own account was changed: %q", got)
 	}
 	got, err := r.WithAccount(env, "claude", id)
-	dir := filepath.Join(narwhal, "accounts", "claude", id)
+	dir := filepath.Join(tengen, "accounts", "claude", id)
 	if want := []string{"PATH=/bin", "CLAUDE_CONFIG_DIR=" + dir}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%q %v", got, err)
 	}
@@ -70,7 +70,7 @@ func TestAccounts(t *testing.T) {
 		t.Error("not brought up to date")
 	}
 
-	again, _ := Load(narwhal)
+	again, _ := Load(tengen)
 	if list := again.Accounts("claude"); len(list) != 2 || list[0].Active || !list[1].Active || list[1].Name != "Work" {
 		t.Errorf("%+v", list)
 	}

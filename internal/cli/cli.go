@@ -1,4 +1,4 @@
-// Package cli is the narwhal command.
+// Package cli is the tengen command.
 package cli
 
 import (
@@ -14,47 +14,48 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"tengen/internal/sys"
 	"text/tabwriter"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/gitx"
-	"narwhal/internal/result"
-	"narwhal/internal/server"
-	"narwhal/internal/status"
-	"narwhal/internal/store"
+	"tengen/internal/agent"
+	"tengen/internal/gitx"
+	"tengen/internal/result"
+	"tengen/internal/server"
+	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
-const usage = `Narwhal runs coding agents side by side, each in its own copy of your files.
+const usage = `Tengen runs coding agents side by side, each in its own copy of your files.
 
 Usage:
-  narwhal [serve] [--listen 127.0.0.1:7420]    start the daemon and web UI
-  narwhal url                                  print the web UI address
+  tengen [serve] [--listen 127.0.0.1:7420]    start the daemon and web UI
+  tengen url                                  print the web UI address
 
-  narwhal repo add [path]                      register a folder or Git repository
+  tengen repo add [path]                      register a folder or Git repository
                                                (default: here)
-  narwhal repo ls
-  narwhal repo rm <repo>
+  tengen repo ls
+  tengen repo rm <repo>
 
-  narwhal new [--agent claude:2,codex] [--name N] [--repo R] "task"
+  tengen new [--agent claude:2,codex] [--name N] [--repo R] "task"
                                                one new worktree per agent
-  narwhal new --lead claude --team codex,antigravity "task"
+  tengen new --lead claude --team codex,antigravity "task"
                                                one agent leads, the others help
-  narwhal ps [--json]                          list workspaces and agent states
-  narwhal send <terminal> "message"            type a message into an agent
-  narwhal result <terminal>                    the final answer of an agent
-  narwhal logs <terminal>                      recent output as plain text
-  narwhal wait [--timeout 30m] <terminal>...   block until none is working
-  narwhal diff <workspace>                     changes since the worktree began
-  narwhal rm [--force] <workspace>             remove a worktree
+  tengen ps [--json]                          list workspaces and agent states
+  tengen send <terminal> "message"            type a message into an agent
+  tengen result <terminal>                    the final answer of an agent
+  tengen logs <terminal>                      recent output as plain text
+  tengen wait [--timeout 30m] <terminal>...   block until none is working
+  tengen diff <workspace>                     changes since the worktree began
+  tengen rm [--force] <workspace>             remove a worktree
 
-  narwhal delegate <agent> "task"              for agents: let another one do a part
+  tengen delegate <agent> "task"              for agents: let another one do a part
                                                in the same folder, print its answer
-  narwhal team ...                             for agents that lead a team or help in one
+  tengen team ...                             for agents that lead a team or help in one
 
-  narwhal install <agent>                      install or update claude, codex or antigravity
+  tengen install <agent>                      install or update claude, codex or antigravity
                                                (missing ones are installed on first use)
-  narwhal move [--transcripts] <folder>        put the data on another disk, with the
+  tengen move [--transcripts] <folder>        put the data on another disk, with the
                                                conversations of the CLIs if you wish
 
 IDs can be shortened to any unique prefix.
@@ -85,7 +86,7 @@ func Run(args []string) error {
 		"logs": cmdLogs, "wait": cmdWait, agent.StateCommand: cmdState, agent.DelegateCommand: cmdDelegate, agent.TeamCommand: cmdTeam, "diff": cmdDiff, "rm": cmdRm,
 	}[cmd]
 	if !ok {
-		return fmt.Errorf("unknown command %q, see narwhal help", cmd)
+		return fmt.Errorf("unknown command %q, see tengen help", cmd)
 	}
 	c, err := connect()
 	if err != nil {
@@ -100,13 +101,13 @@ func Run(args []string) error {
 type client struct{ daemonInfo }
 
 func connect() (*client, error) {
-	home, err := homeDir()
+	home, err := sys.Home()
 	if err != nil {
 		return nil, err
 	}
 	raw, err := os.ReadFile(filepath.Join(home, "daemon.json"))
 	if err != nil {
-		return nil, errors.New("the daemon is not running, start it with `narwhal serve`")
+		return nil, errors.New("the daemon is not running, start it with `tengen serve`")
 	}
 	c := &client{}
 	return c, json.Unmarshal(raw, &c.daemonInfo)
@@ -172,7 +173,7 @@ func pick[T any](kind, key string, list []T, id func(T) string) (T, error) {
 	var zero T
 	switch len(found) {
 	case 0:
-		return zero, fmt.Errorf("no %s %q, see narwhal ps", kind, key)
+		return zero, fmt.Errorf("no %s %q, see tengen ps", kind, key)
 	case 1:
 		return found[0], nil
 	}
@@ -240,7 +241,7 @@ func cmdRepo(c *client, args []string) error {
 		}
 		return c.call("DELETE", "/api/repos/"+repo.ID, nil, nil)
 	}
-	return errors.New("usage: narwhal repo add [path] | ls | rm <repo>")
+	return errors.New("usage: tengen repo add [path] | ls | rm <repo>")
 }
 
 func parseAgents(spec string) ([]server.AgentCount, error) {
@@ -388,7 +389,7 @@ func cmdPs(c *client, args []string) error {
 
 func cmdSend(c *client, args []string) error {
 	if len(args) < 2 {
-		return errors.New(`usage: narwhal send <terminal> "message"`)
+		return errors.New(`usage: tengen send <terminal> "message"`)
 	}
 	st, err := c.state()
 	if err != nil {
@@ -403,7 +404,7 @@ func cmdSend(c *client, args []string) error {
 
 func cmdResult(c *client, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: narwhal result <terminal>")
+		return errors.New("usage: tengen result <terminal>")
 	}
 	st, err := c.state()
 	if err != nil {
@@ -426,7 +427,7 @@ func cmdResult(c *client, args []string) error {
 
 func cmdLogs(c *client, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: narwhal logs <terminal>")
+		return errors.New("usage: tengen logs <terminal>")
 	}
 	st, err := c.state()
 	if err != nil {
@@ -451,7 +452,7 @@ func cmdWait(c *client, args []string) error {
 		return err
 	}
 	if fl.NArg() == 0 {
-		return errors.New("usage: narwhal wait [--timeout 30m] <terminal>...")
+		return errors.New("usage: tengen wait [--timeout 30m] <terminal>...")
 	}
 	deadline := time.Now().Add(*timeout)
 	for {
@@ -483,7 +484,7 @@ func cmdWait(c *client, args []string) error {
 
 func cmdDiff(c *client, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: narwhal diff <workspace>")
+		return errors.New("usage: tengen diff <workspace>")
 	}
 	st, err := c.state()
 	if err != nil {
@@ -519,7 +520,7 @@ func cmdRm(c *client, args []string) error {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: narwhal rm [--force] <workspace>")
+		return errors.New("usage: tengen rm [--force] <workspace>")
 	}
 	st, err := c.state()
 	if err != nil {

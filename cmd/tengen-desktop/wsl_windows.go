@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Narwhal can run inside of WSL: its Linux version works there on Linux files
+// Tengen can run inside of WSL: its Linux version works there on Linux files
 // with Linux programs, and this window shows its page. Windows passes on
 // connections to localhost.
 
@@ -29,7 +29,7 @@ const (
 
 func placeFile(home string) string { return filepath.Join(home, "place.txt") }
 
-// readPlace returns the distribution in which Narwhal runs, or "" for Windows.
+// readPlace returns the distribution in which Tengen runs, or "" for Windows.
 func readPlace(home string) string {
 	raw, _ := os.ReadFile(placeFile(home))
 	return strings.TrimSpace(string(raw))
@@ -95,7 +95,10 @@ func distros() (out []string) {
 	return
 }
 
-const readDaemon = `cat "$HOME/.narwhal/daemon.json" 2>/dev/null`
+// wslHome sets H to the folder with the data, like sys.Home does.
+const wslHome = `H="$HOME/.tengen"; if [ ! -d "$H" ] && [ -d "$HOME/.narwhal" ]; then H="$HOME/.narwhal"; fi; `
+
+const readDaemon = wslHome + `cat "$H/daemon.json" 2>/dev/null`
 
 func readWSL(distro string) (d daemon, ok bool) {
 	text, err := finish(within(distro, readDaemon), wslLimit)
@@ -117,14 +120,14 @@ func readWSL(distro string) (d daemon, ok bool) {
 // starts it.
 func connectWSL(home, program, distro string) (daemon, error) {
 	fail := func(why string) (daemon, error) {
-		return daemon{}, fmt.Errorf(t("Narwhal 没能在 WSL（%s）里启动。\n\n%s", "Narwhal did not start in WSL (%s).\n\n%s"), distro, why)
+		return daemon{}, fmt.Errorf(t("Tengen 没能在 WSL（%s）里启动。\n\n%s", "Tengen did not start in WSL (%s).\n\n%s"), distro, why)
 	}
 	raw, err := os.ReadFile(program)
 	if err != nil {
-		return fail(t("压缩包里的 bin\\narwhal-linux 不见了，请重新解压。", `bin\narwhal-linux is missing, unpack the archive again.`))
+		return fail(t("压缩包里的 bin\\tengen-linux 不见了，请重新解压。", `bin\tengen-linux is missing, unpack the archive again.`))
 	}
 	sum := sha256.Sum256(raw)
-	have, err := finish(within(distro, `uname -m; sha256sum "$HOME/.narwhal/app/narwhal" 2>/dev/null | cut -c1-64`), wslLimit)
+	have, err := finish(within(distro, wslHome+`uname -m; sha256sum "$H/app/tengen" 2>/dev/null | cut -c1-64`), wslLimit)
 	if err != nil {
 		return fail(have + "\n" + err.Error())
 	}
@@ -141,7 +144,7 @@ func connectWSL(home, program, distro string) (daemon, error) {
 		time.Sleep(1500 * time.Millisecond)
 	}
 	if !same {
-		put := within(distro, `set -e; mkdir -p "$HOME/.narwhal/app"; cd "$HOME/.narwhal/app"; cat > narwhal.new; chmod 700 narwhal.new; mv -f narwhal.new narwhal`)
+		put := within(distro, wslHome+`set -e; mkdir -p "$H/app"; cd "$H/app"; cat > tengen.new; chmod 700 tengen.new; mv -f tengen.new tengen`)
 		put.Stdin = bytes.NewReader(raw)
 		if out, err := finish(put, wslLimit); err != nil {
 			return fail(out + "\n" + err.Error())
@@ -155,7 +158,7 @@ func connectWSL(home, program, distro string) (daemon, error) {
 		}
 		// The shell of the user knows where their programs are. The process stays,
 		// because WSL ends a distribution in which nothing from Windows runs.
-		cmd := within(distro, `cd; exec "${SHELL:-/bin/sh}" -lic 'NARWHAL_HOME="$HOME/.narwhal" exec "$HOME/.narwhal/app/narwhal" serve --listen `+listen+`'`)
+		cmd := within(distro, wslHome+`cd; export TENGEN_HOME="$H"; exec "${SHELL:-/bin/sh}" -lic 'exec "$TENGEN_HOME/app/tengen" serve --listen `+listen+`'`)
 		cmd.Stdout, cmd.Stderr = log, log
 		err = cmd.Start()
 		log.Close()

@@ -40,7 +40,7 @@ func TestAt(t *testing.T) {
 	if _, err := At(t.Context(), "http://127.0.0.1:1/", "", dir); err == nil {
 		t.Error("a page that is not there was shown")
 	}
-	t.Setenv("NARWHAL_BROWSER", "/nowhere/browser")
+	t.Setenv("TENGEN_BROWSER", "/nowhere/browser")
 	if _, err := Browser(); err == nil {
 		t.Error("found a browser that is not there")
 	}

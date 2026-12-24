@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"os"
 
-	"narwhal/internal/cli"
+	"tengen/internal/cli"
 )
 
 func main() {
 	if err := cli.Run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "narwhal:", err)
+		fmt.Fprintln(os.Stderr, "tengen:", err)
 		os.Exit(1)
 	}
 }

@@ -14,7 +14,7 @@ import (
 	"runtime"
 	"strings"
 
-	"narwhal/internal/sys"
+	"tengen/internal/sys"
 )
 
 // Antigravity is where Google publishes which build of its CLI is the newest,

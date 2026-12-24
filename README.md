@@ -1,17 +1,17 @@
-# Narwhal
+# Tengen 天元
 
 让 Claude Code、Codex 和 Antigravity 在同一个窗口里替你干活：可以只用一个，可以让几个各做一份再比较，也可以让一个带着其他几个分工完成。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/team-dark.png">
-  <img src="docs/images/team-light.png" alt="一个负责人把任务分给两个帮手，右上是每个 AI 的进度，右下是其中一个帮手的对话，它正在请求批准一条命令">
+  <img src="docs/images/team-light.png" alt="一个负责人把任务分给几个帮手，右上是每个 AI 的进度，帮手请求批准一条命令，卡片出现在负责人的对话里">
 </picture>
 
 <sub>截图里是测试数据。</sub>
 
 - **先在副本里改**：每个 AI 都有自己的一份副本，你点“采用”才写回原来的文件夹。
 - **不用先装一堆东西**：Git 和各家的命令行工具在第一次用到时自动下载，已经装过的直接用你的。
-- **用你自己的账号**：直接运行各家官方的命令行工具，Narwhal 没有自己的服务器，额度也是你自己的。
+- **用你自己的账号**：直接运行各家官方的命令行工具，Tengen 没有自己的服务器，额度也是你自己的。
 
 > [!NOTE]
 > 还在早期阶段。测试用的是真实的命令行工具，但模型回答和 Windows 环境是模拟的，用真实账号登录和显示额度还没有完整验证。遇到问题请[提 issue](https://github.com/SoTAIce/narwhal/issues)。
@@ -22,11 +22,11 @@
 
 需要 Windows 10（1809）或更新版本。
 
-1. 从[发布页](https://github.com/SoTAIce/narwhal/releases)下载 `Narwhal-Windows.zip`，解压整个文件夹。
-2. 双击 `Narwhal.exe`。程序没有数字签名，出现“Windows 已保护你的电脑”时，点“更多信息”，再点“仍要运行”。
+1. 从[发布页](https://github.com/SoTAIce/narwhal/releases)下载 `Tengen-Windows.zip`，解压整个文件夹。
+2. 双击 `Tengen.exe`。程序没有数字签名，出现“Windows 已保护你的电脑”时，点“更多信息”，再点“仍要运行”。
 3. 选一个文件夹，或者不选，直接写下你想做的事。第一次用到某个 AI 时会自动安装，再按提示登录，每家一次。
 
-更新时先关掉 Narwhal，用新文件夹覆盖旧的，对话和登录都会保留。
+更新时先关掉 Tengen，用新文件夹覆盖旧的，对话和登录都会保留。这个程序以前叫 Narwhal，从旧版换过来时，先从托盘退出旧版再打开新的，之前的对话会自动接上。
 
 ### macOS 和 Linux
 
@@ -37,16 +37,16 @@ git clone https://github.com/SoTAIce/narwhal
 ```
 
 ```bash
-cd narwhal && go install ./cmd/narwhal
+cd narwhal && go install ./cmd/tengen
 ```
 
 ```bash
-narwhal
+tengen
 ```
 
-然后打开它打印的链接。提示找不到 `narwhal` 时，把 `$(go env GOPATH)/bin` 加进 `PATH`。
+然后打开它打印的链接。提示找不到 `tengen` 时，把 `$(go env GOPATH)/bin` 加进 `PATH`。
 
-三家的命令行工具全装约占 1 GB，都放在 `~/.narwhal` 里，每样只装一次，所有文件夹共用。
+三家的命令行工具全装约占 1 GB，都放在 `~/.tengen` 里，每样只装一次，所有文件夹共用。
 
 ## 三种用法
 
@@ -100,7 +100,7 @@ narwhal
 ## 使用前请知道
 
 - **只添加你信任的文件夹。** 副本只隔离文件，不是沙箱，AI 仍以你的身份运行。
-- **不要分享 Narwhal 的链接。** 里面有令牌，拿到它就等于能在你的电脑上执行命令。默认只有本机能访问。
+- **不要分享 Tengen 的链接。** 里面有令牌，拿到它就等于能在你的电脑上执行命令。默认只有本机能访问。
 - **多个 AI 会用掉更多额度。** 团队里的每个帮手都算它那一家的用量，一个任务最多启动 16 个。
 
 更多说明见[安全](docs/guide.md#安全)。
@@ -112,7 +112,7 @@ narwhal
 
 ## 致谢
 
-思路来自 [stablyai/orca](https://github.com/stablyai/orca)，完成条件、任务先后和交接的做法参考了 [shareAI-lab/learn-claude-code](https://github.com/shareAI-lab/learn-claude-code)，代码独立编写。Narwhal 是个人项目，与 Anthropic、OpenAI 和 Google 没有关系。
+思路来自 [stablyai/orca](https://github.com/stablyai/orca)，完成条件、任务先后和交接的做法参考了 [shareAI-lab/learn-claude-code](https://github.com/shareAI-lab/learn-claude-code)，代码独立编写。Tengen 是个人项目，与 Anthropic、OpenAI 和 Google 没有关系。
 
 ## 许可证
 

@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"narwhal/internal/agent"
-	"narwhal/internal/term"
+	"tengen/internal/agent"
+	"tengen/internal/term"
 )
 
 // AgentAccounts is what clients see of the sign-ins of an agent.

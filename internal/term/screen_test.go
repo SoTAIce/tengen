@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"narwhal/internal/status"
+	"tengen/internal/status"
 )
 
 func TestFindPrompt(t *testing.T) {

@@ -41,8 +41,8 @@ func TestMCP(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	home := t.TempDir()
-	t.Setenv("NARWHAL_HOME", home)
-	t.Setenv("NARWHAL_TERMINAL_ID", "T")
+	t.Setenv("TENGEN_HOME", home)
+	t.Setenv("TENGEN_TERMINAL_ID", "T")
 	os.WriteFile(filepath.Join(home, "daemon.json"), []byte(`{"url":"`+srv.URL+`","token":"k"}`), 0o600)
 
 	in, toServer := io.Pipe()
