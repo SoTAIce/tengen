@@ -71,11 +71,17 @@ narwhal
 - **在对话里批准**：要运行命令或改文件时，对话里会出现它想做的事和“允许”“拒绝”。
 - **选具体型号**：列表由各家的工具提供，也可以手动输入。
 - **额度与账号**：看各家用了多少、什么时候重置。Claude 和 Codex 可以添加多个账号并切换。
+- **用 @ 分工**：直接写“`@Codex` 写后端，`@Antigravity` 查资料”，负责人照办。也可以让 AI 自己安排，它会照顾各家剩余的额度。
 - **省掉大部分批准**：团队里先由负责人判断，有风险的才问你。
 - **内置浏览器**：直接运行它做的网页，或打开 `localhost` 上的网站。
 - **检查结果**：预览产出的文件，在改动的任意一行写批注，一次发回去。
 - **支持 WSL2**：一键改在 WSL 里运行，用 Linux 的文件夹和命令。
 - **普通文件夹也行**：不必是 Git 仓库。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/at-dark.png">
+  <img src="docs/images/at-light.png" alt="新对话里用 @ 写明 Codex 和 Antigravity 各做哪部分，下面列出分工和各家已用的额度">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/approve-dark.png">

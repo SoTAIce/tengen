@@ -26,6 +26,8 @@ const DRAWINGS = {
   small: '<path d="M13 6.5H9.5V3M3 9.5h3.5V13M9.5 6.5 13 3M6.5 9.5 3 13"/>',
   x: '<path d="m4 4 8 8M12 4l-8 8"/>',
   chev: '<path d="m6 4 4 4-4 4"/>',
+  bell: '<path d="M4.500 11V7.200a3.500 3.500 0 0 1 7 0V11l1.200 1.300H3.300zM6.800 14h2.400"/>',
+  layers: '<path d="m8 2.500 6 3-6 3-6-3zM2 8.300l6 3 6-3M2 11l6 3 6-3"/>',
   help: '<circle cx="8" cy="8" r="5.800"/><path d="M6.300 6.400a1.750 1.750 0 1 1 2.600 1.500c-.6.35-.9.7-.9 1.300M8 11.200v.01"/>',
   play: '<path d="m5.500 3.500 7 4.500-7 4.500z"/>',
   at: '<circle cx="8" cy="8" r="2.300"/><path d="M10.300 5.700v3.200a1.600 1.600 0 0 0 3.200 0V8a5.500 5.500 0 1 0-2.200 4.400"/>',
@@ -71,9 +73,9 @@ const AGENTS = { claude: 0xec82, codex: 0xec81, antigravity: 0xec10, gemini: 0xe
 const agentIcon = (id, s) => (AGENTS[id] ? h('span', { className: `icon who ${id} ${s || ''}`, 'aria-hidden': 'true' }, String.fromCodePoint(AGENTS[id])) : icon('term', 'who ' + (s || '')));
 const button = (name, label, onclick, extra = {}) => h('button', { type: 'button', className: 'ib', title: label, 'aria-label': label, onclick, ...extra }, icon(name));
 
-const THEMES = { system: 'light dark', light: 'light', dark: 'dark' };
+const THEMES = { dark: 'dark', light: 'light', system: 'light dark' };
 function applyTheme() {
-  document.documentElement.style.colorScheme = THEMES[localStorage.theme] || THEMES.system;
+  document.documentElement.style.colorScheme = THEMES[localStorage.theme] || THEMES.dark;
   // Colours the title bar of the app window.
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(top_).backgroundColor;
 }
@@ -666,22 +668,48 @@ class Mention {
   draw() {
     if (!this.open) this.el.showPopover();
     this.open = true;
-    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el' }, p.hint || ''))));
+    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member ? '' : roomMark(p.agent))));
     const box = this.box.el.getBoundingClientRect(), up = box.top > 330;
     Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : box.top + 44 + 'px', bottom: up ? innerHeight - box.top + 6 + 'px' : 'auto' });
   }
   close() { if (this.open && this.el.isConnected) this.el.hidePopover(); this.open = false; }
   pick(p) {
     const { text } = this.box, end = text.selectionStart, from = end - this.word.length;
-    text.value = text.value.slice(0, from) + text.value.slice(end).trimStart();
-    text.setSelectionRange(from, from);
+    // At the beginning it says who the message is for. Further on, or where
+    // several can be named, it stays in the text.
+    const inline = this.box.inline || this.box.to || text.value.slice(0, from).trim(), name = inline ? `@${handle(p)} ` : '';
+    text.value = text.value.slice(0, from) + name + text.value.slice(end).trimStart();
+    text.setSelectionRange(from + name.length, from + name.length);
     this.close();
     this.box.grow();
-    if (p.pick) p.pick(); else this.box.address(p);
+    if (!inline) this.box.address(p);
     text.dispatchEvent(new Event('input'));
     this.box.focus();
   }
 }
+
+// handle is a name as it stands behind an @.
+const handle = (p) => p.label.replace(/\s+/g, '-');
+// mentioned finds who is named with an @ in a text, each once.
+function mentioned(text, people) {
+  const out = [];
+  for (const { index } of text.matchAll(/[@＠]/g)) {
+    if (/[\w.]/.test(text[index - 1] || '')) continue; // an address
+    const rest = text.slice(index + 1).toLowerCase();
+    const best = people.flatMap((p) => [handle(p), p.label, p.member ? '' : p.agent].map((n) => [n.toLowerCase(), p])).filter(([n]) => n && rest.startsWith(n) && !(/\w$/.test(n) && /^[\w-]/.test(rest.slice(n.length)))).sort((a, b) => b[0].length - a[0].length)[0];
+    if (best && !out.some((x) => x.agent === best[1].agent && x.model === best[1].model && x.member === best[1].member)) out.push({ ...best[1], as: text.slice(index + 1, index + 1 + best[0].length) });
+  }
+  return out;
+}
+// roomOf is how much of its plan an agent has used, as far as it is known.
+function roomOf(agent) {
+  const w = state.accounts?.find((x) => x.agent === agent)?.accounts.find((a) => a.active)?.usage?.windows || [];
+  if (!w.length) return null;
+  const top = w.reduce((a, b) => (usedNow(b) > usedNow(a) ? b : a));
+  return { used: Math.round(usedNow(top)), resets: top.resets };
+}
+const roomText = (agent) => { const u = roomOf(agent); return u ? t(`已用 ${u.used}%`, `${u.used}% used`) : ''; };
+const roomMark = (agent) => { const u = roomOf(agent); return u ? h('span', { className: 'num ' + (u.used >= 90 ? 'red' : u.used >= 75 ? 'amb' : 'dim'), title: u.resets ? t('恢复：', 'Resets: ') + inTime(u.resets) : '' }, u.used >= 99.5 ? t('额度已用完', 'used up') : roomText(agent)) : ''; };
 
 // byModel lists the agents, and their models once something was typed.
 const byModel = (agents, word, hint) => agents.flatMap((a) => [{ agent: a.id, model: '', label: a.name, hint }, ...(word ? (a.models || []).map((m) => ({ agent: a.id, model: m.id, label: m.name || m.id, hint: a.name })) : [])]);
@@ -953,7 +981,10 @@ class Talk {
   }
 
   async send() {
-    const { to, text } = this.box.letter;
+    let { to, text } = this.box.letter;
+    const named = mentioned(text, this.people('*'));
+    // With more than one name the lead hands out the parts.
+    if (!this.child && named.length + !!to > 1 || !to && named.length) { text = (to ? `@${handle(to)} ` : '') + text; to = null; if (!this.child) text = (this.x.team?.length ? t('请按 @ 写明的分工安排：', 'Hand this out as the @ says: ') : t('请按 @ 写明的分工，把各部分委托给它们：', 'Delegate the parts to those named with @: ')) + '\n' + text; }
     if (!to && this.x?.status.state === 'blocked') return toast(t('先处理上面的提示，写好的话会留在这里', 'Answer the question above first. Your text stays here'), true);
     const all = this.toAll && this.others().length && !to ? [this, ...this.others()] : [this];
     const ok = await act(null, () => (to ? this.pass(to, text) : Promise.all(all.map((talk) => talk.say(text)))));
@@ -966,7 +997,7 @@ class Talk {
     const members = crewed(task_()) ? team.map((y) => ({ member: y.id, agent: y.agent, label: roleName(y), hint: atWork(y).text })) : [];
     if (this.child) return members;
     const others = usable().filter((a) => READABLE.includes(a.id) && (x.team?.length ? x.team.some((m) => m.agent === a.id) : true));
-    return [...members, ...byModel(others, word, x.team?.length ? t('让负责人交给它', 'The lead hands it on') : t('由它回答', 'It answers')).filter((p) => x.team?.length || p.agent !== x.agent || p.model !== (x.model || ''))];
+    return [...members, ...byModel(others, word === '*' ? '*' : word, x.team?.length ? t('让负责人交给它', 'The lead hands it on') : t('由它回答', 'It answers')).filter((p) => x.team?.length || p.agent !== x.agent || p.model !== (x.model || ''))];
   }
   async pass(to, text) {
     if (to.member) {
@@ -1661,8 +1692,18 @@ function talkOf(m) {
 const SCRATCH = 'scratch';
 const start = {
   box: new Box(() => start.run(), 3),
-  // An @ chooses who does it.
-  people: (word) => byModel(usable(), word, '').map((p) => ({ ...p, hint: p.hint || { one: t('由它来做', 'It does the work'), each: t('也做一份', 'Does it as well'), team: t('加入团队', 'Joins the team') }[start.now.way], pick: () => { const m = { agent: p.agent, model: p.model }, n = start.now; if (n.way === 'one') n.one = m; else { const list = n.way === 'each' ? n.each : n.team; if (list.length < (n.way === 'each' ? 8 : 4) && !list.some((x) => x.agent === m.agent && x.model === m.model)) list.push(m); } localStorage.start = JSON.stringify(n); render(); } })),
+  // An @ in the text says who does it, or who does which part.
+  people: (word) => byModel(usable(), word, '').map((p) => ({ ...p, hint: p.hint || (p.model ? '' : t('写明由它做哪部分', 'Say which part it does')) })),
+  // asked is how the task will be started, with what the text says about it.
+  asked() {
+    const n = this.now, who = mentioned(this.box.value, this.people('*')).map(({ agent, model, as }) => ({ agent, model, as }));
+    if (!who.length) return { ...n, who };
+    if (n.way === 'each') return { ...n, each: who.slice(0, 8), who };
+    if (n.way === 'one' && who.length === 1) return { ...n, one: who[0], who };
+    const can = usable().filter((a) => a.canLead), able = who.filter((m) => can.some((a) => a.id === m.agent)).slice(0, 6);
+    const lead = n.way === 'team' ? n.lead : can.some((a) => a.id === n.one.agent) ? n.one : n.lead;
+    return { ...n, way: 'team', lead, team: able, who };
+  },
   extra: h('div', { className: 'more' }),
   ways: h('div', { className: 'ways', role: 'radiogroup' }),
   load() {
@@ -1680,17 +1721,19 @@ const start = {
   },
   draw() {
     if (!this.now) this.load();
-    const n = this.now, repos = state.repos.filter((r) => !r.scratch);
+    const n = this.now, repos = state.repos.filter((r) => !r.scratch), eff = this.asked(), named = eff.who.length;
     if (n.repo !== SCRATCH && !repos.some((r) => r.id === n.repo)) n.repo = repos[0]?.id || SCRATCH;
     const repo = repos.find((r) => r.id === n.repo);
     const set = (f) => { f(); localStorage.start = JSON.stringify(n); render(); };
     const ways = { one: [t('一个 AI', 'One AI'), t('直接对话，由它完成', 'Talk to it, it does the work')], many: [t('各做一份', 'Each on its own'), t('几个 AI 做同一件事，我来比较', 'Several do the same, you compare')], team: [t('团队协作', 'A team'), t('一个负责，分工给其他', 'One leads and hands out the work')] };
     this.ways.setAttribute('aria-label', t('怎么做', 'How'));
-    paint(this.ways, Object.entries(ways).map(([id, [name, hint]]) => { const way = id === 'many' ? 'each' : id; return h('button', { type: 'button', role: 'radio', 'aria-checked': String(n.way === way), onclick: () => set(() => { n.way = way; }) }, icon(id), h('b', {}, name), h('span', { className: 'dim' }, hint)); }));
+    paint(this.ways, Object.entries(ways).map(([id, [name, hint]]) => { const way = id === 'many' ? 'each' : id; return h('button', { type: 'button', role: 'radio', 'aria-checked': String(eff.way === way), onclick: () => set(() => { n.way = way; }) }, icon(id), h('b', {}, name), h('span', { className: 'dim' }, hint)); }));
     const model = (m, agents, put, label) => pill(modelName(m.agent, m.model), (e) => pickModel(e.currentTarget, m, agents, (agent, name) => set(() => put({ agent, model: name }))), label);
     const crew = usable().filter((a) => a.canLead);
     this.box.ghost.place(t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start'));
     this.box.people = this.people;
+    this.box.inline = true;
+    this.box.changed = () => { const key = JSON.stringify(this.asked().who); if (key !== this.key) { this.key = key; render(); } };
     this.box.text.setAttribute('aria-label', t('要做什么', 'What should be done'));
     this.box.tools([
       h('button', { type: 'button', className: 'pill', title: repo?.path || '', onclick: (e) => menuOf(e.currentTarget, [
@@ -1698,27 +1741,32 @@ const start = {
         ...repos.map((r) => ['fold', r.name, () => set(() => { n.repo = r.id; })]),
         ['plus', t('添加文件夹…', 'Add a folder…'), repoDialog],
       ]) }, icon(repo ? 'fold' : 'chat'), h('span', { className: 'el' }, repo ? repo.name : t('不用文件夹', 'No folder')), icon('pick'))],
-    [n.way === 'one' ? model(n.one, usable(), (m) => { n.one = m; }, t('型号', 'Model')) : n.way === 'team' ? model(n.lead, crew, (m) => { n.lead = m; }, t('负责人', 'Lead')) : '',
+    [eff.way === 'one' ? (named ? h('span', { className: 'pill still' }, modelName(eff.one.agent, eff.one.model)) : model(n.one, usable(), (m) => { n.one = m; }, t('型号', 'Model'))) : eff.way === 'team' ? model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead')) : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
-    const rows = (list, max, add) => h('ul', { className: 'ch' }, list.map((m, i) => h('li', {}, model(m, n.way === 'team' ? crew : usable(), (x) => { list[i] = x; }, t(`第 ${i + 1} 个`, `Number ${i + 1}`)), h('span', { className: 'g1' }), usable().find((a) => a.id === m.agent)?.installed ? '' : h('span', { className: 'dim' }, t('首次使用时自动安装', 'Installed on first use')),
+    const rows = (list, max, add) => h('ul', { className: 'ch' }, list.map((m, i) => h('li', {}, model(m, n.way === 'team' ? crew : usable(), (x) => { list[i] = x; }, t(`第 ${i + 1} 个`, `Number ${i + 1}`)), h('span', { className: 'g1' }), usable().find((a) => a.id === m.agent)?.installed ? roomMark(m.agent) : h('span', { className: 'dim' }, t('首次使用时自动安装', 'Installed on first use')),
       list.length > 1 ? button('x', t(`去掉第 ${i + 1} 个`, `Remove number ${i + 1}`), () => set(() => list.splice(i, 1))) : '')),
     list.length < max ? h('li', {}, h('button', { type: 'button', className: 'add', onclick: () => set(() => { const rest = usable().filter((a) => a.canLead && !list.some((m) => m.agent === a.id)); list.push({ agent: (rest[0] || usable()[0]).id, model: '' }); }) }, icon('plus'), add)) : '');
-    const plans = n.way !== 'team' && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent));
+    const assigned = (list) => h('ul', { className: 'ch' }, list.map((m) => h('li', {}, agentIcon(m.agent), h('span', { className: 'el g1' }, modelName(m.agent, m.model)), usable().find((a) => a.id === m.agent)?.installed ? roomMark(m.agent) : h('span', { className: 'dim' }, t('首次使用时自动安装', 'Installed on first use')))));
+    const spent = (eff.way === 'one' ? [eff.one] : eff.way === 'each' ? eff.each : [eff.lead, ...eff.team]).filter((m, i, l) => roomOf(m.agent)?.used >= 90 && l.findIndex((o) => o.agent === m.agent) === i);
+    const plans = eff.way !== 'team' && (eff.way === 'one' ? [eff.one] : eff.each).every((m) => canPlan(m.agent));
     const tick = (key, label) => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: n[key], onchange: (e) => set(() => { n[key] = e.target.checked; }) }), label);
-    paint(this.extra, n.way === 'each' ? [h('h2', {}, t('谁来做', 'Who does it')), rows(n.each, 8, t('再加一个', 'Add one'))] : n.way === 'team' ? [h('h2', {}, t('可以找的帮手', 'Helpers it may start')), rows(n.team, 4, t('再加一个', 'Add one'))] : '',
-      h('div', { className: 'ticks' }, n.way === 'team' ? [tick('plan', t('先给我看分工，同意后再开始', 'Show me the plan before anyone starts')), tick('decides', t('帮手要批准时，先由负责人判断，有风险的才问我', 'The lead decides on permissions of helpers, risky ones come to me')), tick('nested', t('帮手可以再找帮手，最多 4 层', 'Helpers may have helpers, up to 4 levels'))] : [plans ? tick('planning', t('先出计划，我同意后再动手', 'Plan first, start when I approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents')), tick('delegate', t('允许委托给其他模型', 'Allow handing parts to other models'))]),
+    paint(this.extra, spent.length ? h('p', { className: 'amb warn1' }, spent.map((m) => { const u = roomOf(m.agent), when = u.resets ? inTime(u.resets) : ''; return u.used >= 99.5 ? t(`${agentName(m.agent)} 的额度已用完${when ? '，' + when : ''}。`, `The plan of ${agentName(m.agent)} is used up. ${when} `) : t(`${agentName(m.agent)} 的额度已用 ${u.used}%${when ? '，' + when : ''}。`, `${u.used}% of the plan of ${agentName(m.agent)} is used. ${when} `); })) : '',
+      named && eff.way !== 'one' ? [h('h2', {}, eff.way === 'team' ? t('按你 @ 的分工', 'As you said with @') : t('谁来做', 'Who does it')), assigned(eff.way === 'team' ? eff.team : eff.each)] : eff.way === 'each' ? [h('h2', {}, t('谁来做', 'Who does it')), rows(n.each, 8, t('再加一个', 'Add one'))] : eff.way === 'team' ? [h('h2', {}, t('可以找的帮手', 'Helpers it may start')), rows(n.team, 4, t('再加一个', 'Add one')), h('p', { className: 'dim' }, t('负责人派活时会照顾各家的用量。想自己分工，就在上面用 @ 写明谁做什么。', 'The lead takes the usage of each plan into account. To hand out the parts yourself, name them with @ above.'))] : '',
+      h('div', { className: 'ticks' }, eff.way === 'team' ? [tick('plan', t('先给我看分工，同意后再开始', 'Show me the plan before anyone starts')), tick('decides', t('帮手要批准时，先由负责人判断，有风险的才问我', 'The lead decides on permissions of helpers, risky ones come to me')), tick('nested', t('帮手可以再找帮手，最多 4 层', 'Helpers may have helpers, up to 4 levels'))] : [plans ? tick('planning', t('先出计划，我同意后再动手', 'Plan first, start when I approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents')), tick('delegate', t('允许委托给其他模型', 'Allow handing parts to other models'))]),
       h('p', { className: 'dim' }, repo ? t(`在 ${repo.name} 的副本里工作，你点“采用”之前，原来的文件不会变。`, `Works on a copy of ${repo.name}. Your files stay as they are until you apply a result.`) : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.')));
   },
   async run() {
-    const n = this.now;
+    const n = this.asked(), alone = n.who.length === 1 && n.way !== 'team', words = alone ? this.box.value.replace(new RegExp(`[@＠]${n.who[0].as.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s，,：:]*`), '').trim() : this.box.value;
+    if (!words) return toast(t('还没写要做什么', 'Say what should be done'), true);
     if (this.busy) return;
     this.busy = true;
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: this.box.value,
+    const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: words,
       ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, levels: n.nested ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
     if (!made) return;
     this.box.value = '';
+    this.key = '';
     state = await api('GET', '/state');
     view.face = 'chat';
     openTask(made[0].taskId);
@@ -2052,7 +2100,10 @@ function showLogin() {
 const app = document.getElementById('app');
 const offline = h('div', { className: 'offline', hidden: true });
 const top_ = h('header', { id: 'top' });
+const rail = h('nav', { id: 'rail' });
 const side = h('nav', { id: 'side' });
+let panel = 'list'; // what the side bar shows: list, waiting or away
+let fromAway = ''; // the open conversation, if it is archived
 const head = h('header', { className: 'hd' });
 const board = h('div', { className: 'list' });
 const fresh = h('div', { className: 'new' }, h('h1', {}), start.box.el, start.ways, start.extra);
@@ -2060,7 +2111,7 @@ const panesRow = h('div', { className: 'panes' });
 const work = h('div', { className: 'wk' }, panesRow);
 const notice = h('div', { className: 'nil' });
 const main = h('main', {}, offline, head, notice, board, fresh, work);
-const shell = h('div', { className: 'shell', onclick: (e) => { if (e.target.closest('main')) shell.classList.remove('nav'); } }, top_, side, main);
+const shell = h('div', { className: 'shell', onclick: (e) => { if (e.target.closest('main')) shell.classList.remove('nav'); } }, top_, rail, side, main);
 app.append(shell);
 applyTheme();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
@@ -2152,14 +2203,29 @@ function renderFrame() {
   shell.classList.toggle('noside', localStorage.side === 'off');
   paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (innerWidth <= 860) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 18, height: 18 }), h('b', {}, 'Narwhal')),
     h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
-    button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
-    button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['system', t('跟随系统', 'Same as the system')], ['light', t('浅色', 'Light')], ['dark', t('深色', 'Dark')]].map(([id, label]) => [(localStorage.theme || 'system') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
-      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])),
     places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
     host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: () => host(k) }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
+  // What is taken out of the archive is in the list again.
+  const open = view.page === 'task' ? every.find((x) => x.id === view.task) : null, stored = open?.list[0]?.archived ? open.id : '';
+  if (panel === 'away' && fromAway && open?.id === fromAway && !stored) panel = 'list';
+  fromAway = stored;
+  const calls = list.filter((x) => overall(taskTerms(x)) === 'blocked'), news = list.filter((x) => !calls.includes(x) && taskTerms(x).some((y) => y.unread || look(y) === 'error'));
+  const shownSide = () => (innerWidth <= 860 ? shell.classList.contains('nav') : localStorage.side !== 'off');
+  // A click on what is open closes it.
+  const turn = (id) => { const same = panel === id && (view.page !== 'home' || id !== 'list'); panel = id; if (innerWidth > 860) localStorage.side = same && shownSide() ? 'off' : 'on'; render(); };
+  const spot = (name, label, onclick, on, extra = '') => h('button', { type: 'button', className: 'rb', title: label, 'aria-label': label, 'aria-pressed': String(!!on), 'data-id': name, onclick }, icon(name), extra);
+  const at = localStorage.side === 'off' && innerWidth > 860 ? '' : panel;
+  paint(rail, spot('layers', t('对话', 'Conversations'), () => turn('list'), at === 'list' && view.page !== 'home'),
+    spot('bell', calls.length ? t(`待处理：${calls.length} 个在等你`, `Waiting for you: ${calls.length}`) : t('待处理', 'Waiting for you'), () => turn('waiting'), at === 'waiting', calls.length ? h('span', { className: 'bdg' }, calls.length) : news.length ? h('span', { className: 'bdg dot1' }) : ''),
+    spot('list', t('总览', 'Overview'), () => go('home'), view.page === 'home'),
+    spot('box', t('已归档', 'Archived'), () => turn('away'), at === 'away'),
+    spot('gauge', t('额度与账号', 'Usage and accounts'), accountsDialog),
+    h('span', { className: 'g1' }),
+    button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
+    button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['dark', t('深色', 'Dark')], ['light', t('浅色', 'Light')], ['system', t('跟随系统', 'Same as the system')]].map(([id, label]) => [(localStorage.theme || 'dark') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
+      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; document.documentElement.lang = lang; render(); }], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])));
   if (side.querySelector('.rename') === document.activeElement && renaming) return; // a name is being written
   const scroll = side.querySelector('.tree')?.scrollTop || 0;
-  const needs = state.terminals.filter((x) => look(x) === 'blocked').length;
   const busy = state.terminals.filter((x) => x.agent !== 'shell' && look(x) === 'working').length;
   const row = (x) => {
     const terms = taskTerms(x), s = overall(terms), x0 = terms.findLast((y) => look(y) === s && !y.parent) || terms.find((y) => look(y) === s);
@@ -2175,15 +2241,18 @@ function renderFrame() {
       h('span', { className: 'el name' }, x.name), h('time', { className: 'dim' }, x.list[0]?.pinned ? icon('pin') : '', when(x.at)),
       h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing));
   };
-  const loose = list.filter((x) => x.repo?.scratch).reverse();
-  paint(side, h('div', { className: 'tree' },
+  const loose = list.filter((x) => x.repo?.scratch).reverse(), none = (text) => h('p', { className: 'nil' }, text), title = (text) => h('div', { className: 'fd' }, h('span', { className: 'g1' }, text));
+  const panels = {
+    waiting: () => [title(t('等你处理', 'Waiting for you')), calls.length ? calls.slice().reverse().map(row) : none(t('现在没有要你处理的事。', 'Nothing waits for you.')), news.length ? [title(t('有新结果', 'New results')), news.slice().reverse().map(row)] : ''],
+    away: () => [title(t('已归档', 'Archived')), away.length ? away.map(row) : none(t('还没有归档的对话。右键点一个对话，可以把它收到这里。', 'Nothing is archived. Right-click a conversation to put it here.'))],
+  };
+  paint(side, h('div', { className: 'tree' }, panels[panel] ? panels[panel]() : [
     h('button', { type: 'button', className: 'it', 'aria-current': view.page === 'new' ? 'page' : null, onclick: () => go('new') }, icon('plus'), h('span', { className: 'g1' }, t('新对话', 'New conversation')), h('kbd', { className: 'x' }, 'N')),
-    h('button', { type: 'button', className: 'it', 'aria-current': view.page === 'home' ? 'page' : null, onclick: () => go('home') }, icon('list'), h('span', { className: 'g1' }, t('总览', 'Overview')), needs ? h('span', { className: 'amb' }, needs) : ''),
     loose.length ? [h('div', { className: 'fd' }, icon('chat'), h('span', { className: 'g1' }, t('对话', 'Conversations')), button('plus', t('新对话，不用文件夹', 'New conversation without a folder'), () => newIn(SCRATCH))), loose.map(row)] : '',
     state.repos.filter((r) => !r.scratch).map((r) => [h('div', { className: 'fd', title: r.path, oncontextmenu: (e) => folderMenu(e, r) }, icon('fold'), h('span', { className: 'g1 el' }, r.name), button('gear', t(`${r.name} 的设置`, `Settings of ${r.name}`), () => repoSettings(r)), button('plus', t(`在 ${r.name} 里开始新对话`, `New conversation in ${r.name}`), () => newIn(r.id))),
       list.filter((x) => x.repo === r).reverse().map(row)]),
     h('button', { type: 'button', className: 'it addf', onclick: repoDialog }, icon('fold'), h('span', {}, t('添加文件夹', 'Add folder'))),
-    away.length ? h('button', { type: 'button', className: 'it', 'aria-expanded': String(!!localStorage.away), onclick: () => { if (localStorage.away) delete localStorage.away; else localStorage.away = 1; render(); } }, icon('box'), h('span', { className: 'g1' }, t('已归档', 'Archived')), h('span', { className: 'dim' }, away.length)) : '', away.length && localStorage.away ? away.map(row) : ''),
+  ]),
   state.accounts?.length ? quota() : '', h('footer', {}, mark(online ? 'done' : 'error'), h('span', {}, online ? t('引擎在线', 'Engine online') : t('已断开', 'Offline')), h('span', { className: 'g1' }), h('span', {}, busy ? t(`${busy} 个在工作`, `${busy} at work`) : '')));
   side.querySelector('.tree').scrollTop = scroll;
 }

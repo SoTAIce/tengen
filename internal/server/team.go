@@ -292,7 +292,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	member := store.Member{}
 	var names []string
 	for _, m := range lead.Team {
-		if m.Agent == a.Agent && member.Agent == "" {
+		if m.Agent == a.Agent && (member.Agent == "" || a.Model != "" && m.Model == a.Model) {
 			member = m
 		}
 		names = append(names, m.Agent)
@@ -308,6 +308,17 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	}
 	if a.Task == "" {
 		return "", errors.New("describe the task")
+	}
+	go h.refreshUsage(usageEvery)
+	if room, ok := h.agents.Room(member.Agent, member.Model); ok && room.Full() {
+		text := fmt.Sprintf("%s cannot work now, its plan is used up (%s). Give this part to another helper with more left, or do it yourself", member.Agent, room)
+		if member.As != "" {
+			text += ". The user has chosen it for a part, so say in your answer who did it instead"
+		}
+		if usage := h.agents.TeamUsage(lead.Team); usage != "" {
+			text += ". Usage now: " + usage
+		}
+		return "", errors.New(text)
 	}
 	if a.Name == "" {
 		first, _, _ := strings.Cut(a.Task, "\n")
@@ -330,7 +341,11 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	}
 	h.note(lead.ID, t.ID, "start", a.Task)
 	go h.watch(lead.ID, t, 0)
-	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first.", nil
+	usage := h.agents.TeamUsage(lead.Team)
+	if usage != "" {
+		usage = " Usage of plans now: " + usage + "."
+	}
+	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + usage, nil
 }
 
 func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolArgs) (store.Terminal, error) {
@@ -351,7 +366,10 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, a ToolA
 	}
 	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID}
 	if lead.Levels > 1 {
-		x.Team, x.Levels, x.Decides = lead.Team, lead.Levels-1, lead.Decides
+		x.Team, x.Levels, x.Decides = slices.Clone(lead.Team), lead.Levels-1, lead.Decides
+		for i := range x.Team {
+			x.Team[i].As = "" // the parts are given out
+		}
 	}
 	t, err := h.OpenTerminal(x, repo.Setup)
 	if err != nil {

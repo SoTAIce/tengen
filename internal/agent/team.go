@@ -114,6 +114,20 @@ func roleNote(o Start) string {
 		team = append(team, s)
 	}
 	b.WriteString(strings.Join(team, ", ") + pick(". ", "。"))
+	var parts []string
+	for _, m := range o.Team {
+		if m.As != "" {
+			parts = append(parts, "@"+m.As+pick(" is ", " 是 ")+strings.TrimSpace(m.Agent+" "+m.Model))
+		}
+	}
+	if len(parts) > 0 {
+		b.WriteString(pick("The user has said with @ who does which part: "+strings.Join(parts, ", ")+". Keep to that: give each of these parts to exactly that helper. Hand out only the rest as you see fit. ",
+			"用户用 @ 写明了哪部分由谁做："+strings.Join(parts, "，")+"。请照办，把这些部分交给指定的帮手，其余的再由你安排。"))
+	}
+	if o.Usage != "" {
+		b.WriteString(pick("How much of their plans is used up: "+o.Usage+". Take this into account: give large parts to those with much left, only small ones or none to those above 80%, and start no more helpers than the task needs. You get new numbers whenever you start a helper. ",
+			"目前各家额度的使用情况："+o.Usage+"。安排时要照顾用量：大块的工作交给余量多的，超过 80% 的只给小活或不派，也不要启动多余的帮手。每次启动帮手时会得到最新的数字。"))
+	}
 	if shell {
 		b.WriteString(pick("Your tools are shell commands: narwhal team plan 'text', narwhal team start <agent> 'task', narwhal team wait, narwhal team message <helper> 'text', narwhal team merge <helper>, narwhal team decide <helper> allow|deny|user 'reason'. ",
 			"你的工具是这些命令：narwhal team plan '分工'、narwhal team start <agent> '任务'、narwhal team wait、narwhal team message <帮手> '内容'、narwhal team merge <帮手>、narwhal team decide <帮手> allow|deny|user '理由'。"))

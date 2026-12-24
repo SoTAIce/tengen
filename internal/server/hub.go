@@ -476,6 +476,10 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 		if strings.TrimSpace(req.Prompt) == "" {
 			return nil, errors.New("describe the task")
 		}
+		for i, m := range req.Team {
+			req.Team[i].As = shorten(strings.Join(strings.Fields(m.As), "-"), 60)
+		}
+		go h.refreshUsage(usageEvery)
 		plan = []string{req.Lead.Agent}
 		lead = store.Terminal{Model: req.Lead.Model, Team: req.Team, PlanFirst: req.PlanFirst, Decides: req.Decides, Levels: min(max(req.Levels, 1), maxLevels)}
 	}
@@ -705,6 +709,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	start := agent.Start{Agent: t.Agent, Prompt: t.Prompt, Session: t.SessionID, Resume: resume, Worktree: !w.Main, Model: t.Model, Subagents: t.Subagents && !resume, Planning: t.Planning, Planned: t.Planned}
 	if !resume {
 		start.Role, start.Team, start.PlanFirst = h.role(t), t.Team, t.PlanFirst
+		start.Usage = h.agents.TeamUsage(t.Team)
 	}
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"NARWHAL_HOME": h.home, "NARWHAL_TERMINAL_ID": t.ID, "NARWHAL_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)

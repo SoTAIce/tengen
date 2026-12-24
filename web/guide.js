@@ -48,9 +48,9 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
 
   const steps = () => [
     [null, t('欢迎使用 Narwhal', 'Welcome to Narwhal'), t('它让 Claude Code、Codex 和 Antigravity 在同一个窗口里替你干活。花一分钟看看怎么用。', 'It lets Claude Code, Codex and Antigravity work for you in one window. Take a minute to see how.')],
-    ['.new .box', t('说出你想要的结果', 'Say what you want'), t('写清楚结果就行，按 Enter 开始。打 @ 可以指定由谁来做。', 'Describe the result and press Enter. Type @ to choose who does it.')],
+    ['.new .box', t('说出你想要的结果', 'Say what you want'), t('写清楚结果就行，按 Enter 开始。打 @ 可以写明谁做哪部分，例如“@Codex 写代码，@Antigravity 查资料”。', 'Describe the result and press Enter. With @ you say who does which part, such as “@Codex writes the code, @Antigravity looks things up”.')],
     ['.new .box .tools.g1 .pill', t('选一个文件夹', 'Choose a folder'), t('它们在副本里工作，你点“采用”之前，原来的文件不会变。只是聊聊就选“不用文件夹”。', 'They work on a copy. Your files stay as they are until you apply a result. To just talk, choose no folder.')],
-    ['.ways', t('三种做法', 'Three ways'), t('一个 AI 直接完成；几个 AI 各做一份，你来比较；或者由一个负责，把工作分给其他几个。', 'One AI does it, several each do it and you compare, or one leads and hands parts to others.')],
+    ['.ways', t('三种做法', 'Three ways'), t('一个 AI 直接完成；几个 AI 各做一份，你来比较；或者由一个负责，把工作分给其他几个，分工时会照顾各家剩余的额度。', 'One AI does it, several each do it and you compare, or one leads and hands parts to others, with an eye on how much of each plan is left.')],
     ['.quota, #side footer', t('额度与账号', 'Usage and accounts'), t('这里显示各家额度用了多少。点开看详情，也可以添加、切换账号。', 'How much of each plan is used. Click for details, or to add and switch accounts.')],
     ['.helpb', t('随时可以再看', 'Whenever you need it'), t('点这里重看引导，或查看全部功能。第一次用到某个功能时，也会有一条提示。', 'Open the guide again here, or see everything there is. A hint comes up when you meet something for the first time.')],
   ];
@@ -95,11 +95,11 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
       [t('开始', 'Start'), [
         ['one', t('一个 AI', 'One AI'), t('直接对话。中途可以换型号，或换另一家接着做。', 'Talk to it. Change the model on the way, or let another one take over.')],
         ['many', t('各做一份', 'Each on its own'), t('同一件事交给几个 AI，并排比较，挑一个采用。', 'Several do the same. Compare them side by side and apply one.')],
-        ['team', t('团队协作', 'A team'), t('一个负责人分工、答疑、汇总。分工先给你看。', 'A lead hands out the work, answers questions and puts it together. You see its plan first.')],
+        ['team', t('团队协作', 'A team'), t('一个负责人分工、答疑、汇总，派活时照顾各家用量。分工先给你看。', 'A lead hands out the work with an eye on the usage of each plan, answers questions and puts it together. You see its plan first.')],
         ['plan', t('先出计划', 'Plan first'), t('只看不改，等你同意再动手。', 'It only looks, and starts when you approve.')]]],
       [t('工作时', 'While they work'), [
         ['chat', t('随时插话', 'Say something'), t('对负责人说，或点开某个帮手直接说。', 'To the lead, or to a helper when you open it.')],
-        ['at', t('打 @ 指定对象', 'Type @ for somebody'), t('发给某个帮手，或指定由哪一家、哪个型号来做。', 'To send it to a helper, or to choose the agent and model.')],
+        ['at', t('打 @ 编排', 'Hand out with @'), t('写明谁做哪部分，提到的几个会组成团队。在对话里也能直接 @ 某个帮手。', 'Say who does which part, and those you name become a team. In a conversation it also reaches a helper directly.')],
         ['kept', t('批准', 'Permissions'), t('团队里先由负责人判断，有风险的才问你。在对话的 ⋯ 菜单里可以关掉。', 'In a team the lead decides, and what is risky comes to you. Switch it off in the ⋯ menu.')],
         ['flow', t('流程', 'Flow'), t('看谁在工作、谁在等谁。下面能翻看以前几轮。', 'Who works and who waits for whom, with earlier rounds below.')]]],
       [t('看结果', 'See results'), [
@@ -108,7 +108,8 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['down', t('采用', 'Apply'), t('满意后写回你的文件夹。在那之前原文件不变。', 'Writes the result into your folder. Nothing changes there before.')]]],
       [t('整理和设置', 'Order and settings'), [
         ['box', t('右键菜单', 'Right click'), t('重命名、置顶、归档、删除对话。', 'Rename, pin, archive or delete a conversation.')],
-        ['again', t('额度与账号', 'Usage and accounts'), t('左下角。可以添加多个账号随时切换。', 'At the bottom left. Add accounts and switch between them.')],
+        ['bell', t('待处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里。', 'The bell on the left: conversations that need you or have new results.')],
+        ['gauge', t('额度与账号', 'Usage and accounts'), t('在左侧图标栏。可以添加多个账号随时切换。', 'In the bar on the left. Add accounts and switch between them.')],
         ['sun', t('外观菜单', 'Appearance'), t('深浅色、语言，以及把数据移到其他磁盘。', 'Light and dark, language, and moving the data to another disk.')]]],
       [t('快捷键', 'Keys'), [
         ['', 'N', t('新对话', 'New conversation')], ['', key + 'K', t('查找对话或操作', 'Find a conversation or an action')], ['', 'Tab', t('收下灰字补全', 'Take over the grey text')], ['', 'Shift Enter', t('换行', 'New line')], ['', '1–9', t('回答提问时选第几项', 'Choose an answer')]]],

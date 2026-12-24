@@ -28,6 +28,8 @@ type Repo struct {
 type Member struct {
 	Agent string `json:"agent"`
 	Model string `json:"model"`
+	// As is the name after an @ with which the user gives it a part of the task.
+	As string `json:"as,omitempty"`
 }
 
 // Event is something that happened between a lead and one of its helpers.
