@@ -64,6 +64,9 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if hub.FeedToken, err = loadToken(filepath.Join(home, "feed-token")); err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -81,6 +84,14 @@ func serve(args []string) error {
 		return err
 	}
 	defer os.Remove(infoPath)
+	// For other programs, which must not get the token above: with that one can do
+	// anything here.
+	feedPath := server.FeedFile(home)
+	raw, _ = json.Marshal(map[string]any{"version": 1, "url": info.URL + "/feed/v1", "token": hub.FeedToken})
+	if err := store.WriteFile(feedPath, raw); err != nil {
+		return err
+	}
+	defer os.Remove(feedPath)
 
 	fmt.Printf("Tengen is running. Open:\n\n  %s\n\n", info.link())
 	if !addr.IP.IsLoopback() {
@@ -102,6 +113,7 @@ func serve(args []string) error {
 	}
 	hub.Close()
 	os.Remove(infoPath)
+	os.Remove(feedPath)
 	srv.Close()
 	return err
 }

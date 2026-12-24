@@ -63,7 +63,8 @@ const (
 	usageLeast = 15 * time.Second
 )
 
-// watchUsage keeps the numbers fresh while somebody looks at the page.
+// watchUsage keeps the numbers fresh while somebody looks at the page or
+// reads the feed.
 func (h *Hub) watchUsage() {
 	for {
 		h.mu.Lock()
@@ -72,7 +73,10 @@ func (h *Hub) watchUsage() {
 		if closing {
 			return
 		}
-		if h.screens.Load() > 0 {
+		h.feed.mu.Lock()
+		read := time.Since(h.feed.asked) < 2*time.Minute
+		h.feed.mu.Unlock()
+		if h.screens.Load() > 0 || read {
 			h.refreshUsage(usageEvery)
 		}
 		time.Sleep(5 * time.Second)

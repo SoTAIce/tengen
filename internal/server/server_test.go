@@ -74,6 +74,7 @@ func (e *env) start() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	hub.FeedToken = "reader"
 	srv := httptest.NewServer(hub.Handler(token, fstest.MapFS{"index.html": {Data: []byte("ui")}}))
 	e.hub, e.url = hub, srv.URL
 	e.t.Cleanup(func() { hub.Close(); srv.Close() })

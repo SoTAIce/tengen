@@ -241,6 +241,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 
 	root := http.NewServeMux()
 	root.Handle("/api/", requireToken(token, api))
+	if h.FeedToken != "" {
+		root.Handle("/feed/v1/", requireToken(h.FeedToken, h.feedHandler()))
+	}
 	root.Handle("/", staticFiles(web))
 	return root
 }

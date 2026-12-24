@@ -45,7 +45,9 @@ type Hub struct {
 	tokens    *tokens
 	checkMu   sync.Mutex
 	checking  map[string]chan struct{} // by workspace, while its check runs
-	checks    context.Context          // ends with the daemon
+	feed      *feed
+	FeedToken string          // without one there is no feed
+	checks    context.Context // ends with the daemon
 	endChecks context.CancelFunc
 	pages     pages
 	prep      *prep // Git, when it has to be fetched first
@@ -82,7 +84,7 @@ func NewHub(home string) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
+	h := &Hub{feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
 	if err := h.recallNews(); err != nil {
 		return nil, err
@@ -104,6 +106,7 @@ func NewHub(home string) (*Hub, error) {
 		return nil, err
 	}
 	go func() {
+		defer func() { go h.watchFeed() }() // when it is known what there was before
 		var ids []string
 		st.View(func(d *store.Data) {
 			for _, t := range d.Terminals {
@@ -633,6 +636,7 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 			if t.WorkspaceID == id {
 				os.RemoveAll(h.looksOf(t.ID))
 				h.tokens.forget(t.ID)
+				h.feed.forget(t.ID)
 			}
 		}
 	})
@@ -989,6 +993,7 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 		result.Spread(turns, h.tokens.of(id))
 	}
 	turns = withoutNotes(turns)
+	h.feed.count(id, turns)
 	answer := ""
 	if len(turns) > 0 {
 		answer = headline(turns[len(turns)-1].Answer)
