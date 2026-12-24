@@ -35,6 +35,7 @@ type Report struct {
 	Title    string
 	Shots    []Shot
 	Problems []string // errors of its scripts, files that were not found
+	Said     []string // what the script of the caller returned, for each picture
 }
 
 var windows = []Shot{{Name: "desktop", Width: 1280, Height: 860}, {Name: "phone", Width: 390, Height: 844}}
@@ -76,8 +77,22 @@ func Browser() (string, error) {
 	return "", ErrNoBrowser
 }
 
-// At opens address and puts the pictures into folder.
-func At(ctx context.Context, address, folder string) (*Report, error) {
+// libraries are the only addresses in the internet that a page reaches here.
+// Nobody is asked before a page is opened, so it must not be a way to send out
+// what an agent has read. These serve public files, and nothing arrives there.
+var libraries = []string{"cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "cdn.tailwindcss.com", "fonts.googleapis.com", "fonts.gstatic.com", "code.jquery.com"}
+
+func rules() string {
+	r := "MAP * ~NOTFOUND"
+	for _, host := range append([]string{"localhost", "127.0.0.1", "[::1]"}, libraries...) {
+		r += " , EXCLUDE " + host
+	}
+	return r
+}
+
+// At opens address and puts the pictures into folder. script runs in the page
+// before each picture, to press a button or to measure something.
+func At(ctx context.Context, address, script, folder string) (*Report, error) {
 	program, err := Browser()
 	if err != nil {
 		return nil, err
@@ -97,7 +112,8 @@ func At(ctx context.Context, address, folder string) (*Report, error) {
 		}
 	}()
 	args := []string{"--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
-		"--disable-extensions", "--disable-sync", "--disable-background-networking", "--mute-audio", "--hide-scrollbars", "about:blank"}
+		"--disable-extensions", "--disable-sync", "--disable-background-networking", "--mute-audio", "--hide-scrollbars",
+		"--host-resolver-rules=" + rules(), "--no-proxy-server", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "about:blank"}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
@@ -116,7 +132,7 @@ func At(ctx context.Context, address, folder string) (*Report, error) {
 	defer b.ws.CloseNow()
 	r := &Report{}
 	for _, s := range windows {
-		if err := b.shoot(ctx, address, folder, &s, r); err != nil {
+		if err := b.shoot(ctx, address, script, folder, &s, r); err != nil {
 			return nil, err
 		}
 		r.Shots = append(r.Shots, s)
@@ -207,7 +223,7 @@ func (b *browser) call(ctx context.Context, session, method string, params, resu
 
 type arg map[string]any
 
-func (b *browser) shoot(ctx context.Context, address, folder string, s *Shot, r *Report) error {
+func (b *browser) shoot(ctx context.Context, address, script, folder string, s *Shot, r *Report) error {
 	var target struct{ TargetID string }
 	if err := b.call(ctx, "", "Target.createTarget", arg{"url": "about:blank"}, &target); err != nil {
 		return err
@@ -309,6 +325,13 @@ func (b *browser) shoot(ctx context.Context, address, folder string, s *Shot, r 
 			return err
 		}
 	}
+	if script != "" {
+		said, err := run(do, script)
+		if err != nil {
+			problem("your script: %v", err)
+		}
+		r.Said = append(r.Said, said)
+	}
 	var seen struct {
 		Result struct {
 			Value struct {
@@ -341,4 +364,43 @@ func (b *browser) shoot(ctx context.Context, address, folder string, s *Shot, r 
 	}
 	s.Path = filepath.Join(folder, s.Name+".jpg")
 	return os.WriteFile(s.Path, data, 0o600)
+}
+
+// run evaluates a script of the caller in the page, and returns what it gives.
+func run(do func(string, any, any) error, script string) (string, error) {
+	var out struct {
+		Result struct {
+			Value       json.RawMessage
+			Description string
+		}
+		ExceptionDetails *struct {
+			Text      string
+			Exception struct{ Description string }
+		}
+	}
+	// It may be an expression, or some statements with a return.
+	code, _ := json.Marshal(script)
+	err := do("Runtime.evaluate", arg{"awaitPromise": true, "returnByValue": true, "userGesture": true, "expression": `(async () => {
+		const code = ` + string(code) + `, Fn = (async () => {}).constructor;
+		let f;
+		try { f = new Fn('return (' + code.trim().replace(/;$/, '') + '\n)'); } catch { f = new Fn(code); }
+		const v = await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error('it took longer than 10 seconds')), 10000))]);
+		return v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v);
+	})()`}, &out)
+	if err != nil {
+		return "", err
+	}
+	if d := out.ExceptionDetails; d != nil {
+		if d.Exception.Description != "" {
+			first, _, _ := strings.Cut(d.Exception.Description, "\n")
+			return "", errors.New(first)
+		}
+		return "", errors.New(d.Text)
+	}
+	var said string
+	json.Unmarshal(out.Result.Value, &said)
+	if r := []rune(said); len(r) > 2000 {
+		said = string(r[:2000]) + "…"
+	}
+	return said, nil
 }

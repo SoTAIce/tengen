@@ -43,7 +43,8 @@ const teamUsage = `usage, for agents that work in a team:
   narwhal team plan "who does what"                       submit a plan to the user
   narwhal team brief --done-when "conditions" "what everybody has to know"
   narwhal team brief [--helper H]                         as a helper: read it, or all that H handed over
-  narwhal team look <page>                                see index.html or http://localhost:3000 in pictures
+  narwhal team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
+                                                          after a script has pressed or measured something
   narwhal team start [--name N] [--model M] [--after H,H] <agent> "task"
   narwhal team wait                                       for news from helpers
   narwhal team message <helper> "text"                    answer it or ask for more
@@ -79,8 +80,8 @@ func cmdTeam(c *client, args []string) error {
 			return usage
 		}
 		a.Brief = strings.Join(fl.Args(), " ")
-	case name == "look" && len(rest) == 1:
-		a.Page = rest[0]
+	case name == "look" && (len(rest) == 1 || len(rest) == 2):
+		a.Page, a.Script = rest[0], strings.Join(rest[1:], "")
 	case name == "message" && len(rest) > 1:
 		a.Helper, a.Message = rest[0], strings.Join(rest[1:], " ")
 	case name == "merge" && len(rest) == 1:

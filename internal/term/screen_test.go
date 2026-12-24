@@ -344,7 +344,7 @@ func TestMenuWithoutReports(t *testing.T) {
 			var s *Session
 			ready := make(chan struct{})
 			s, err := Start(Options{Argv: []string{"bash", "-c", silentMenu, "menu", text}, Agent: true, Task: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LANG=C.UTF-8"},
-				Answered: func() bool { return true }, Asked: func(*Prompt, string) (string, string) { return "", "approve Bash: ls" },
+				Answered: func() bool { return true }, Asked: func(*Prompt, string) (string, string, string) { return "", "approve Bash: ls", "" },
 				OnChange: func() {
 					<-ready
 					mu.Lock()

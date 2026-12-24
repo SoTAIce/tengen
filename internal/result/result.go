@@ -30,11 +30,14 @@ type Turn struct {
 	End    time.Time `json:"end,omitzero"` // of the last thing it did
 	// Open is what it has begun to do and has no result of yet: a command, or
 	// the name of another tool.
-	Open []string `json:"-"`
+	Open []Call `json:"-"`
 	// Unfinished is true if it had said something, but was still in the middle
 	// of the work: that is no answer yet.
 	Unfinished bool `json:"unfinished,omitempty"`
 }
+
+// Call is something an agent has begun to do, and what it says that is for.
+type Call struct{ What, Why string }
 
 // Step is one thing an agent did: "run", "edit", "read", "search", "web",
 // "tool", "team"
@@ -289,7 +292,11 @@ var added = regexp.MustCompile(`^(<(command-|local-command-|bash-|task-notificat
 func claude(next lines) ([]Turn, error) {
 	var t talk
 	current := ""
-	var open []struct{ id, what string }
+	type begun struct {
+		id string
+		Call
+	}
+	var open []begun
 	opened := "" // the message that these belong to
 	err := each(next, func(l struct {
 		Type                                  string
@@ -355,9 +362,9 @@ func claude(next lines) ([]Turn, error) {
 			json.Unmarshal(l.Message.Content, &parts)
 			for _, p := range parts {
 				if p.Type == "tool_use" {
-					var run struct{ Command string }
+					var run struct{ Command, Description string }
 					json.Unmarshal(p.Input, &run)
-					open = append(open, struct{ id, what string }{p.ID, cmp.Or(run.Command, p.Name)})
+					open = append(open, begun{p.ID, Call{cmp.Or(run.Command, p.Name), run.Description}})
 				}
 				if p.Type == "tool_use" && p.Name != "ToolSearch" && p.Name != "TodoWrite" && p.Name != "AskUserQuestion" {
 					t.step(describe(p.Name, p.Input))
@@ -367,7 +374,7 @@ func claude(next lines) ([]Turn, error) {
 	})
 	if n := len(t.turns); n > 0 {
 		for _, o := range open {
-			t.turns[n-1].Open, t.turns[n-1].Unfinished = append(t.turns[n-1].Open, o.what), true
+			t.turns[n-1].Open, t.turns[n-1].Unfinished = append(t.turns[n-1].Open, o.Call), true
 		}
 	}
 	return t.end(), err

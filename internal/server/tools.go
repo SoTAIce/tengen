@@ -35,6 +35,7 @@ type ToolArgs struct {
 	Brief    string `json:"brief,omitempty"`
 	Page     string `json:"page,omitempty"`
 	DoneWhen string `json:"done_when,omitempty"`
+	Script   string `json:"script,omitempty"`
 	After    string `json:"after,omitempty"`
 }
 
@@ -66,8 +67,9 @@ var helperParam = param{name: "helper", about: "The id of the helper"}
 func (h *Hub) Tools(t store.Terminal) []Tool {
 	role := h.role(t)
 	ask := tool("ask_lead", "Ask the agent that leads this task for a decision or missing information. Returns its answer.", param{name: "question", about: "The question, with what the lead needs to know to answer it"})
-	view := tool("look", "See a page as people see it: pictures at the width of a desktop and of a phone, and errors of its scripts. Use it before you hand over or report anything that people look at.",
-		param{name: "page", about: "A file in your folder such as index.html, or an address such as http://localhost:3000"})
+	view := tool("look", "See a page as people see it: pictures at the width of a desktop and of a phone, and errors of its scripts. Use it before you hand over or report anything that people look at, instead of writing your own scripts for a browser: the user would have to approve each of those. The page reaches this computer and the usual libraries, but not the rest of the internet.",
+		param{name: "page", about: "A file in your folder such as index.html, or an address such as http://localhost:3000"},
+		param{name: "script", about: "JavaScript that runs in the page before each picture, to press something or to measure it, such as: document.querySelector('#edit').click(); return document.body.innerText.length. You get what it returns", optional: true})
 	read := tool("brief", "Read the newest state of what the whole team knows: the user's own words, the brief of the lead, who does what, and what others have handed over.",
 		param{name: "helper", about: "The id of another helper, to read all of what it has handed over instead", optional: true})
 	switch {
@@ -144,7 +146,7 @@ func (h *Hub) CallTool(ctx context.Context, id, name string, a ToolArgs) (Reply,
 		if !slices.ContainsFunc(h.Tools(t), func(x Tool) bool { return x.Name == name }) {
 			return Reply{}, errors.New("the tool \"look\" is not available here")
 		}
-		return h.lookAt(ctx, t, strings.TrimSpace(a.Page))
+		return h.lookAt(ctx, t, strings.TrimSpace(a.Page), strings.TrimSpace(a.Script))
 	}
 	text, err := h.callTool(ctx, id, name, a)
 	return Reply{Text: text}, err

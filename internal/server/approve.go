@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"narwhal/internal/result"
 	"narwhal/internal/status"
 	"narwhal/internal/store"
 	"narwhal/internal/term"
@@ -138,10 +139,10 @@ func doubtful(p *term.Prompt, msg string) bool {
 // conversation, where a CLI writes a command before it asks. That is needed
 // where its report does not arrive, and where it shows only the beginning of a
 // long command. See term.Options.Asked.
-func (h *Hub) whatAsked(id string, p *term.Prompt, msg string) (text, full string) {
+func (h *Hub) whatAsked(id string, p *term.Prompt, msg string) (text, full, why string) {
 	shown, ok := shownCommand(p.Text)
-	if !ok && !p.Cut || codexAsks.MatchString(p.Text) { // Codex shows all, and does not write it down before
-		return "", msg
+	if !ok && !p.Cut && !proceeds.MatchString(p.Text) || codexAsks.MatchString(p.Text) { // Codex shows all, and does not write it down before
+		return "", msg, ""
 	}
 	if !strings.Contains(msg, ":") { // "permission prompt", which tells nothing
 		msg = ""
@@ -152,28 +153,32 @@ func (h *Hub) whatAsked(id string, p *term.Prompt, msg string) (text, full strin
 	}
 	for range tries {
 		if turns, err := h.Result(id); err == nil && len(turns) > 0 {
-			open, fits := turns[len(turns)-1].Open, []string{}
+			open, fits := turns[len(turns)-1].Open, []result.Call{}
 			for _, c := range open {
-				if c = strings.TrimSpace(strings.ReplaceAll(c, "\r\n", "\n")); !slices.Contains(fits, c) && (ok && isWhole(c, shown, msg) || !ok && endOf(c, p.Text, msg) != "") {
+				c.What = strings.TrimSpace(strings.ReplaceAll(c.What, "\r\n", "\n"))
+				if !slices.ContainsFunc(fits, func(x result.Call) bool { return x.What == c.What }) && (ok && isWhole(c.What, shown, msg) || !ok && endOf(c.What, p.Text, msg) != "") {
 					fits = append(fits, c)
 				}
 			}
 			if len(fits) == 1 {
 				if !ok {
-					text = " Bash command\n\n" + fits[0] + "\n\n" + strings.TrimPrefix(p.Text, endOf(fits[0], p.Text, msg)+"\n\n")
+					text = " Bash command\n\n" + fits[0].What + "\n\n" + strings.TrimPrefix(p.Text, endOf(fits[0].What, p.Text, msg)+"\n\n")
 				} else if leftOut.MatchString(shown[strings.LastIndex(shown, "\n")+1:]) {
-					text = strings.Replace(p.Text, shownBlock(p.Text), fits[0], 1)
+					text = strings.Replace(p.Text, shownBlock(p.Text), fits[0].What, 1)
 				}
-				return text, "Approve Bash: " + fits[0]
+				return text, "Approve Bash: " + fits[0].What, strings.Join(strings.Fields(fits[0].Why), " ")
 			}
 			if len(open) > 0 && msg == "" { // it asks for something else than it seems, which makes it doubtful
-				full = "Approve Bash: " + open[0]
+				full = "Approve Bash: " + open[0].What
 			}
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	return "", cmp.Or(msg, full)
+	return "", cmp.Or(msg, full), ""
 }
+
+// proceeds ends the question of Claude Code about a command.
+var proceeds = regexp.MustCompile(`(?i)do you\s+want\s+to\s+proceed\?\s*$`)
 
 var leftOut = regexp.MustCompile(`(?i)^\s*[…⋯]\s*\(?\+?(\d+) (?:more )?lines?\b[^\n]*$`)
 
@@ -207,11 +212,11 @@ func isReported(command, msg string) bool {
 func endOf(command, text, msg string) (end string) {
 	parts := strings.Split(text, "\n\n")
 	for i := range parts[:len(parts)-1] {
-		if s := strings.Join(parts[:i+1], "\n\n"); len(bare(s)) >= 40 && strings.HasSuffix(bare(command), bare(s)) {
+		if s := strings.Join(parts[:i+1], "\n\n"); bare(s) == bare(command) || len(bare(s)) >= 40 && strings.HasSuffix(bare(command), bare(s)) {
 			end = s
 		}
 	}
-	if !isReported(command, msg) || !strings.HasSuffix(strings.ToLower(strings.TrimSpace(text)), "do you want to proceed?") {
+	if !isReported(command, msg) || !proceeds.MatchString(text) {
 		return ""
 	}
 	return end

@@ -62,6 +62,7 @@ const DRAWINGS = {
   blocked: '<circle cx="8" cy="8" r="5.500"/><circle cx="8" cy="8" r="2" fill="currentColor"/>',
   error: '<circle cx="8" cy="8" r="5.500"/><path d="m6 6 4 4m0-4-4 4"/>',
   done: '<circle cx="8" cy="8" r="5.500"/><path d="m5.500 8.200 1.700 1.700 3.300-3.500"/>',
+  warn: '<path d="M8 2.800 14 13.200H2zM8 6.800v3M8 11.500v.01"/>',
   kept: '<path d="m4 8.500 2.700 2.500L12 5.500"/>',
   idle: '<circle cx="8" cy="8" r="5.500"/>',
   down1: '<path d="M8 3v9.500M4 9l4 3.500L12 9"/>',
@@ -1463,6 +1464,50 @@ function readMenu(m, msg = '') {
   return out;
 }
 
+// ALERTS are words in a command that a user should know of before allowing it.
+// Not finding any says nothing: this is only a list of words.
+const ALERTS = [
+  [() => t('删除文件', 'Deletes files'), /(^|[\s;&|(`"'])(rm|rmdir|del|erase|unlink|shred|rimraf)\s|\bremove-item\b|\brm(Sync|dirSync)\b|\bunlink(Sync)?\(|\brmtree\b/i],
+  [() => t('安装软件', 'Installs software'), /\b(npm|pnpm|yarn|bun|pip3?|cargo|gem|apt(-get)?|brew|winget|choco|scoop)\s+(i|install|add|ci|upgrade|update)\b|(^|[\s;&|])(npx|pnpx|bunx|uvx)\s/i],
+  [() => t('联网', 'Uses the internet'), /(^|[\s;&|(`])(curl|wget|iwr|irm|ssh|scp|rsync)\s|\binvoke-(webrequest|restmethod)\b|\bgit\s+(push|pull|fetch|clone)\b|https?:\/\/(?!localhost\b|127\.|\[::1\])/i],
+  [() => t('改 Git 历史或丢弃改动', 'Rewrites Git history or drops changes'), /\bgit\s+(reset|clean|rebase|checkout\s+--|restore|filter-\w+)\b/i],
+  [() => t('结束程序或改系统设置', 'Ends programs or changes the system'), /(^|[\s;&|(`])(sudo|runas|kill|pkill|killall|taskkill|chmod|chown|icacls|schtasks|reg\s+(add|delete)|setx)\s|\bstop-process\b|\bset-executionpolicy\b/i],
+];
+// readScript sorts a command: its own lines, and the texts it writes into files.
+function readScript(body) {
+  const parts = [], writes = [], lines = body.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], here = line.match(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1/), quoted = !here && /@(['"])\s*$/.test(line) && line.match(/@(['"])\s*$/)[1];
+    const end = here ? lines.findIndex((l, n) => n > i && l.trim() === here[2]) : quoted ? lines.findIndex((l, n) => n > i && l.startsWith(quoted + '@')) : -1;
+    if (end < 0) { if (line.trim()) parts.push({ line }); continue; }
+    const to = (line + (quoted ? lines[end] : '')).match(/(?:>>?|\btee\b(?:\s+-a)?|(?:Set|Add)-Content(?:\s+-(?:Literal)?Path)?|Out-File(?:\s+-FilePath)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))/i);
+    const name = to && (to[1] || to[2] || to[3]).split(/[\\/]/).pop();
+    if (name && !writes.includes(name)) writes.push(name);
+    parts.push({ line: line + (quoted ? ' … ' + lines[end] : ''), inner: end - i - 1 });
+    i = end;
+  }
+  const own = parts.map((p) => p.line).join('\n'), runs = [...new Set([...own.matchAll(/(?:^|&&|\|\||[;|\n])\s*(?:\w+=\S*\s+)*(node|python3?|py|npm|pnpm|yarn|npx|go|git|cargo|bash|sh|pwsh|powershell|deno|bun|java|dotnet|make)\b(?:\s+(?:"([^"]+)"|'([^']+)'|([\w./\\-]+)))?/g)].map((x) => { const what = (x[2] || x[3] || x[4] || '').split(/[\\/]/).pop(); return x[1] + (what && !what.startsWith('-') ? ' ' + what : ''); }))];
+  const alerts = ALERTS.flatMap(([label, find]) => { const l = lines.find((z) => find.test(z)); return l ? [[label(), l.trim()]] : []; });
+  return { parts, writes, runs, alerts, count: lines.length };
+}
+// What Claude Code says about commands that it cannot look through.
+const remark = (text) => (/can't be (checked|verified|analyzed)|cannot be (checked|verified|analyzed)/i.test(text) ? t('这条命令有一部分，Claude Code 没法在运行前检查。', 'Claude Code cannot check a part of this command before it runs.') : text);
+// commandView shows a command so that one can judge it: what is in it first, and
+// a long one with the texts it writes folded away.
+function commandView(body) {
+  const c = readScript(body), long = c.count > 7 || body.length > 420, pre = h('pre', { className: 'cmd' }, h('span', { className: 'dim' }, '$ '), body);
+  const names = (l) => l.slice(0, 3).join(t('、', ', ')) + (l.length > 3 ? t(` 等 ${l.length} 个`, ` and ${l.length - 3} more`) : '');
+  const facts = [c.writes.length ? t(`写入 ${names(c.writes)}`, `writes ${names(c.writes)}`) : '', c.runs.length ? t(`运行 ${names(c.runs)}`, `runs ${names(c.runs)}`) : ''].filter(Boolean).join(t('，', ', '));
+  const alerts = c.alerts.map(([label, line]) => h('p', { className: 'alert1', title: line }, icon('warn'), h('b', {}, label), h('code', { className: 'el' }, line)));
+  if (!long) return { alerts, view: [pre] };
+  const shown = c.parts.slice(0, 7), rest = c.parts.length - shown.length;
+  const brief = h('div', { className: 'cmd brief1' }, shown.map((p) => h('div', {}, h('span', { className: 'ln1' }, p.line), p.inner ? h('span', { className: 'in1' }, t(`${p.inner} 行内容`, `${p.inner} lines`)) : '')), rest > 0 ? h('div', { className: 'dim' }, t(`还有 ${rest} 行`, `${rest} more lines`)) : '');
+  const more = h('button', { type: 'button', className: 'more1', 'aria-expanded': 'false', onclick: () => { const on = more.getAttribute('aria-expanded') !== 'true'; more.setAttribute('aria-expanded', String(on)); if (on) { brief.replaceWith(pre); pre.scrollTop = 0; } else pre.replaceWith(brief); label.textContent = on ? t('收起', 'Show less') : t(`看完整命令（${c.count} 行）`, `See the whole command (${c.count} lines)`); } });
+  const label = h('span', {}, t(`看完整命令（${c.count} 行）`, `See the whole command (${c.count} lines)`));
+  more.append(label);
+  return { facts, alerts, view: [brief, more] };
+}
+
 // readQuestion finds the question itself among the lines above the answers.
 function readQuestion(text) {
   const parts = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), counted = text.match(/Question (\d+)\/(\d+): ([\s\S]+)$/);
@@ -1506,11 +1551,12 @@ function askCard(y) {
     const main = always.find(([o]) => optionKind(o) === 'always'), others = always.filter((a) => a !== main);
     const tick = main && h('input', { type: 'checkbox' });
     const what = read.kind === 'file' ? t('想改动一个文件', 'wants to change a file') : t('想运行一条命令', 'wants to run a command');
-    const yes = h('button', { type: 'button', className: 'btn' + (m.cut ? '' : ' p'), onclick: () => (tick?.checked ? answer({ option: main[1] }, 'always', about) : answer({ option: read.once }, 'allow', about)) }, t('允许', 'Allow'), h('span', { className: 'k1' }, '↵'));
+    const cmd = read.kind === 'run' && read.body ? commandView(read.body) : null, why = read.why || (read.kind === 'run' && m.why) || cmd?.facts || '';
+    const yes = h('button', { type: 'button', className: 'btn' + (m.cut || cmd?.alerts.length ? '' : ' p'), onclick: () => (tick?.checked ? answer({ option: main[1] }, 'always', about) : answer({ option: read.once }, 'allow', about)) }, t('允许', 'Allow'), h('span', { className: 'k1' }, '↵'));
     el.setAttribute('aria-label', `${roleName(y)} ${what}`);
-    el.append(top(what), read.why ? h('p', { className: 'why' + (read.kind === 'file' ? ' mono' : '') }, read.why) : '', cut,
-      read.body ? read.kind === 'run' ? h('pre', { className: 'cmd' }, h('span', { className: 'dim' }, '$ '), read.body) : h('div', { className: 'cmd dif' }, read.body.split('\n').map((l) => { const sign = l.match(/^\s*\d+\s*([+-])/)?.[1]; return h('div', { className: sign === '+' ? 'add' : sign === '-' ? 'del' : '' }, l || ' '); })) : '',
-      ...read.extra.map((x) => h('p', { className: 'why note3' }, x)), judge || '',
+    el.append(top(what), why ? h('p', { className: 'why' + (read.kind === 'file' ? ' mono' : ' say1') }, why) : '', cmd?.facts && why !== cmd.facts ? h('p', { className: 'why' }, cmd.facts) : '', cut, ...(cmd?.alerts || []),
+      ...(cmd ? cmd.view : []), read.body && !cmd ? h('div', { className: 'cmd dif' }, read.body.split('\n').map((l) => { const sign = l.match(/^\s*\d+\s*([+-])/)?.[1]; return h('div', { className: sign === '+' ? 'add' : sign === '-' ? 'del' : '' }, l || ' '); })) : '',
+      ...read.extra.map((x) => h('p', { className: 'why note3', title: x }, remark(x))), judge || '',
       h('footer', {}, main ? h('label', { className: 'check', title: main[0] }, tick, h('span', {}, optionLabel(main[0]))) : '',
         others.length ? button('pick', t('更多选择', 'More choices'), (e) => menuOf(e.currentTarget, others.map(([o, i]) => ['', h('span', { title: o }, optionLabel(o)), () => answer({ option: i }, optionKind(o) === 'always' ? 'always' : 'allow', about)]))) : '',
         h('span', { className: 'yesno' }, h('button', { type: 'button', className: 'btn q', onclick: () => answer({ option: read.no }, 'deny', about) }, t('拒绝', 'Deny')), yes)));

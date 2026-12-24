@@ -246,20 +246,24 @@ func TestOpen(t *testing.T) {
 		return `{"type":"` + kind + `","message":{"id":"` + id + `","content":` + content + `}}` + "\n"
 	}
 	text := line("user", "", `"go"`) + line("assistant", "m1", `[{"type":"text","text":"First this."}]`) +
-		line("assistant", "m1", `[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls -l"}}]`) +
+		line("assistant", "m1", `[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls -l","description":"List files"}}]`) +
 		line("assistant", "m1", `[{"type":"tool_use","id":"b","name":"AskUserQuestion","input":{}}]`)
 	for _, c := range []struct {
 		more string
 		want []string
 	}{
-		{"", []string{"ls -l", "AskUserQuestion"}},
+		{"", []string{"ls -l List files", "AskUserQuestion"}},
 		{line("user", "", `[{"type":"tool_result","tool_use_id":"a","content":"x"}]`), []string{"AskUserQuestion"}},
 		{line("assistant", "m2", `[{"type":"text","text":"Done."}]`), nil},
 		{line("user", "", `"something else"`), nil},
 	} {
 		turns, err := parseReader(strings.NewReader(text+c.more), claude)
-		if err != nil || !slices.Equal(turns[len(turns)-1].Open, c.want) {
-			t.Errorf("%q: %q %v, want %q", c.more, turns[len(turns)-1].Open, err, c.want)
+		var got []string
+		for _, o := range turns[len(turns)-1].Open {
+			got = append(got, strings.TrimSpace(o.What+" "+o.Why))
+		}
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q %v, want %q", c.more, got, err, c.want)
 		}
 	}
 }

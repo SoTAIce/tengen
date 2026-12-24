@@ -777,7 +777,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 			turns, err := h.Result(t.ID)
 			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != "" && len(turns[len(turns)-1].Open) == 0
 		},
-		Asked:    func(p *term.Prompt, msg string) (string, string) { return h.whatAsked(t.ID, p, msg) },
+		Asked:    func(p *term.Prompt, msg string) (string, string, string) { return h.whatAsked(t.ID, p, msg) },
 		Suggests: suggests,
 		OnChange: func() { h.sessionChanged(t.ID, t.Parent != "") }})
 	if err != nil {

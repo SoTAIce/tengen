@@ -171,6 +171,7 @@ type Prompt struct {
 	ID      string   `json:"id"` // changes with everything that is shown
 	Text    string   `json:"text"`
 	Cut     bool     `json:"cut,omitempty"` // it began above the top of the screen
+	Why     string   `json:"why,omitempty"` // what the agent says a command is for
 	Options []Option `json:"options"`
 	Multi   bool     `json:"multi,omitempty"` // several options can be ticked
 	loose   string   // the ID without the last option, which changes while an answer is written there

@@ -59,7 +59,7 @@ func parseParts(paths []string, parse parser) ([]Turn, error) {
 
 func antigravity(next lines) ([]Turn, error) {
 	var t talk
-	var open []string // commands without a result yet
+	var open []Call // commands without a result yet
 	err := each(next, func(l struct {
 		Source, Type, Content, Model string
 		CreatedAt                    time.Time `json:"created_at"`
@@ -89,7 +89,8 @@ func antigravity(next lines) ([]Turn, error) {
 				}
 				args, _ := json.Marshal(c.Args)
 				if s, ok := c.Args["CommandLine"].(string); ok {
-					open = append(open, s)
+					why, _ := c.Args["toolSummary"].(string)
+					open = append(open, Call{s, why})
 				}
 				t.step(describe(c.Name, args))
 			}

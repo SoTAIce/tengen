@@ -57,9 +57,10 @@ type Options struct {
 	// Asked finds out elsewhere what a question for permission is about: the
 	// program may not have reported it, or show only a part of it, and it reports
 	// all in one line. msg is what it has reported. It returns what should stand for the text of the menu, or nothing
-	// if that is all right, and the words of a full report: "approve Bash: ls".
+	// if that is all right, the words of a full report ("approve Bash: ls"), and
+	// what the command is for.
 	// It is called without locks held.
-	Asked func(p *Prompt, msg string) (text, full string)
+	Asked func(p *Prompt, msg string) (text, full, why string)
 	// OnChange is called without locks held, after status, title or exit changes.
 	OnChange func()
 }
@@ -319,7 +320,7 @@ func (s *Session) findWait() {
 }
 
 // askedFor is what Asked has found out about a menu.
-type askedFor struct{ id, text, msg string }
+type askedFor struct{ id, text, msg, why string }
 
 // readMenu returns the menu in which a blocked agent waits, with all that is
 // known about it. It is called with mu held, which it gives up for a while.
@@ -334,15 +335,16 @@ func (s *Session) readMenu() *Prompt {
 			return p
 		}
 		if s.asked.id == p.ID {
+			p.Why = s.asked.why
 			if s.asked.text != "" {
 				p.Text, p.Cut = s.asked.text, false
 			}
 			return p
 		}
 		s.mu.Unlock()
-		text, msg := s.opts.Asked(p, st.Msg)
+		text, msg, why := s.opts.Asked(p, st.Msg)
 		s.mu.Lock()
-		s.asked = askedFor{p.ID, text, msg} // and look again, for time has passed
+		s.asked = askedFor{p.ID, text, msg, why} // and look again, for time has passed
 	}
 	return nil
 }

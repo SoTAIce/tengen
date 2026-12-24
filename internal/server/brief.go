@@ -365,7 +365,7 @@ var (
 )
 
 // lookAt shows an agent a page that it or its helpers have made.
-func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page string) (Reply, error) {
+func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page, script string) (Reply, error) {
 	w, _, err := h.workspace(t.WorkspaceID)
 	if err != nil {
 		return Reply{}, err
@@ -374,7 +374,7 @@ func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page string) (Reply,
 	if err != nil {
 		return Reply{}, err
 	}
-	r, err := look.At(ctx, address, h.looksOf(t.ID))
+	r, err := look.At(ctx, address, script, h.looksOf(t.ID))
 	if errors.Is(err, look.ErrNoBrowser) {
 		h.note(t.ID, "", "look", page) // it has tried
 		return Reply{}, fmt.Errorf("%w. Say in your report that nobody has looked at it", err)
@@ -383,11 +383,14 @@ func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page string) (Reply,
 		return Reply{}, err
 	}
 	out := Reply{Text: fmt.Sprintf("%s, titled %q, as people see it.", page, r.Title)}
-	for _, s := range r.Shots {
+	for i, s := range r.Shots {
 		out.Files = append(out.Files, s.Path)
 		out.Text += fmt.Sprintf("\n- %s, %d wide: the page is %d high, the window %d.", s.Name, s.Width, s.Page, s.Height)
 		if s.Wide > 0 {
 			out.Text += fmt.Sprintf(" It goes %d beyond the right edge.", s.Wide)
+		}
+		if i < len(r.Said) && r.Said[i] != "" {
+			out.Text += " Your script returned: " + r.Said[i]
 		}
 	}
 	if len(r.Problems) > 0 {
