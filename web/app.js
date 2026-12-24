@@ -539,9 +539,21 @@ async function fileBody(ws, path) {
   return { name, blob, body, release: () => url && URL.revokeObjectURL(url) };
 }
 
-const fileList = (ws, files, onpick) => h('ul', { className: 'fl' }, files.map((f) => h('li', {},
-  h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '', h('span', { className: 'dim' }, FILE_STATES()[f.status])),
-  f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))))));
+// fileList shows what came out of the work. Many files are one line that can be
+// opened; only those that people look at, such as a page, stand below it.
+const RESULTS = /\.(html?|pdf|png|jpe?g|gif|webp|svg|csv|xlsx?|docx?|pptx?)$/i;
+function fileList(ws, files, onpick, mind) {
+  const row = (f) => h('li', {},
+    h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), counts(f), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
+    f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))));
+  if (files.length <= 4) return h('ul', { className: 'fl' }, files.map(row));
+  const list = h('ul', {}), sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
+  const head = h('button', { type: 'button', className: 'sum2', onclick: () => { mind.filesOpen = !mind.filesOpen; draw(); } }, icon('chev'), h('span', { className: 'g1' }, t(`${files.length} 个文件`, `${files.length} files`)), counts({ added: sum('added'), removed: sum('removed') }));
+  const draw = () => { head.setAttribute('aria-expanded', String(!!mind.filesOpen)); list.className = mind.filesOpen ? 'all' : ''; list.replaceChildren(...(mind.filesOpen ? files : first).map(row)); };
+  draw();
+  return h('div', { className: 'fl' }, head, list);
+}
+const counts = (f) => (f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '');
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
 
 // addresses finds the local servers that agents have mentioned.
@@ -1324,7 +1336,7 @@ class Talk {
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
     if (this.turns && !turns.length && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
-    if (this.files.length && s !== 'working' && !this.child) entries.push(['files', this.files.stamp + lang, () => fileList(this.ws, this.files, (path) => { this.preview.path = path; showFile(); })]);
+    if (this.files.length && s !== 'working' && !this.child) entries.push(['files', this.files.stamp + lang, () => fileList(this.ws, this.files, (path) => { this.preview.path = path; showFile(); }, this)]);
     if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) entries.push(['ready', lang, () => h('div', { className: 'ready' }, icon('plan'),
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
