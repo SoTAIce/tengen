@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +24,21 @@ func Unresolved(dir string) ([]string, error) {
 		return nil, err
 	}
 	var out []string
+	if refExists(dir, "MERGE_HEAD") { // "git add" makes Git forget the conflict, but not the markers
+		ours, err := list(dir, "diff", "--name-only", "-z", "HEAD")
+		if err != nil {
+			return nil, err
+		}
+		theirs, err := list(dir, "diff", "--name-only", "-z", "MERGE_HEAD")
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range ours { // what one side has as it is was in there before
+			if slices.Contains(theirs, f) && !slices.Contains(files, f) {
+				files = append(files, f)
+			}
+		}
+	}
 	for _, f := range files {
 		raw, err := os.ReadFile(filepath.Join(dir, f))
 		if err == nil && (bytes.HasPrefix(raw, []byte("<<<<<<< ")) || bytes.Contains(raw, []byte("\n<<<<<<< "))) {

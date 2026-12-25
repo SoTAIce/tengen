@@ -117,7 +117,11 @@ func (h *Hub) handedOver(t store.Terminal) string {
 	if err != nil || len(turns) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(turns[len(turns)-1].Answer)
+	last := turns[len(turns)-1]
+	if last.Failed != "" || last.Unfinished {
+		return ""
+	}
+	return strings.TrimSpace(last.Answer)
 }
 
 // paged cuts a long text into parts, at the end of a line if there is one.
@@ -237,6 +241,13 @@ var restAfter = 1500 * time.Millisecond
 func (h *Hub) checkEnd(id string) {
 	time.Sleep(restAfter)
 	x, ok := h.view(id)
+	if ok && x.Running && x.Status.State == status.Error { // it said that it is done
+		h.mu.Lock()
+		h.unread[id] = true
+		h.mu.Unlock()
+		h.changed()
+		return
+	}
 	if !ok || !x.Running || x.Status.State != status.Done && x.Status.State != status.Idle || x.Halted {
 		return
 	}
@@ -300,7 +311,7 @@ func (h *Hub) checkOf(workspaceID string) string {
 
 func (h *Hub) missing(lead store.Terminal) (out []string) {
 	turns, err := h.Result(lead.ID)
-	if err != nil || len(turns) == 0 || turns[len(turns)-1].Answer == "" {
+	if err != nil || len(turns) == 0 || turns[len(turns)-1].Answer == "" || turns[len(turns)-1].Failed != "" {
 		return nil
 	}
 	return h.missingSince(lead, turns[len(turns)-1].Start)
@@ -317,6 +328,9 @@ func (h *Hub) missingSince(lead store.Terminal, asked time.Time) (out []string) 
 		}
 		busy[e.Helper] = true
 	}
+	if files := h.unresolved(lead); len(files) > 0 {
+		out = append(out, fmt.Sprintf("There are still conflict markers in %s, from a merge that is not finished. Decide on what stays, and take the markers out.", strings.Join(files, ", ")))
+	}
 	for _, t := range h.helpers(lead.ID) {
 		if t.CreatedAt.Before(asked) && !busy[t.ID] {
 			continue // of an earlier request, about which the lead has decided
@@ -332,6 +346,19 @@ func (h *Hub) missingSince(lead store.Terminal, asked time.Time) (out []string) 
 		out = append(out, "The record of the project has no entry about this yet either. Write it with record.") // not worth a turn of its own
 	}
 	return out
+}
+
+// unresolved lists the files of a lead in which a merge has left conflicts.
+func (h *Hub) unresolved(lead store.Terminal) (out []string) {
+	w, _, err := h.workspace(lead.WorkspaceID)
+	if err != nil {
+		return nil
+	}
+	for _, p := range h.places(w.ID) {
+		files, _ := gitx.Unresolved(p.Path)
+		out = append(out, files...)
+	}
+	return
 }
 
 // teamContext is what t is told about the task as a whole: a helper when it

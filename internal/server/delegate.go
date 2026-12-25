@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"tengen/internal/agent"
+	"tengen/internal/result"
 	"tengen/internal/status"
 	"tengen/internal/store"
 )
@@ -74,11 +75,25 @@ func (h *Hub) Delegate(ctx context.Context, id, agentID, model, task string) (st
 	h.note(id, t.ID, "start", task)
 	answer, err := h.finish(ctx, t.ID, 0)
 	if err != nil {
+		h.stopSessions([]string{t.ID}) // or it would count as one at work
 		h.note(id, t.ID, "failed", err.Error())
 		return "", fmt.Errorf("%s failed: %w", h.agents.Get(agentID).Name, err)
 	}
 	h.note(id, t.ID, "done", headline(answer))
 	return answer, nil
+}
+
+// failure is what a CLI says why it could not go on.
+type failure struct {
+	why   string
+	limit bool // its plan is used up
+}
+
+func (f *failure) Error() string { return f.why }
+
+func usedUp(err error) bool {
+	var f *failure
+	return errors.As(err, &f) && f.limit
 }
 
 // finish waits until the agent in terminal id has answered more than seen
@@ -106,20 +121,34 @@ func (h *Hub) finish(ctx context.Context, id string, seen int) (answer string, e
 		if readErr == nil && x.Running && h.missed(id, turns) && time.Since(ended) <= answerGrace {
 			return false
 		}
-		if n := len(turns); readErr == nil && n > seen && turns[n-1].Answer != "" && x.Status.State != status.Error {
+		var last result.Turn
+		if n := len(turns); readErr == nil && n > seen {
+			last = turns[n-1]
+		}
+		switch {
+		case x.Halted: // what it said before is no answer
+		case last.Failed != "":
+			err = &failure{last.Failed, last.Limit}
+			return true
+		case last.Answer != "" && !last.Unfinished && x.Status.State != status.Error:
 			h.stopSessions([]string{id})
 			h.Result(id)
-			answer = turns[n-1].Answer
+			answer = last.Answer
 			return true
 		}
 		if x.Running && time.Since(ended) <= answerGrace {
 			return false
 		}
-		why := x.Status.Msg
-		if why == "" {
-			why = "it ended without an answer"
+		switch {
+		case x.Halted:
+			err = errors.New(stoppedByUser)
+		case x.Status.Msg != "":
+			err = &failure{x.Status.Msg, x.Limit}
+		case last.Unfinished:
+			err = errors.New("it stopped in the middle of the work")
+		default:
+			err = errors.New("it ended without an answer")
 		}
-		err = errors.New(why)
 		return true
 	})
 	if waitErr != nil {

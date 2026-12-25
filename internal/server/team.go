@@ -494,8 +494,19 @@ func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 		h.note(lead, t.ID, "failed", stoppedByUser)
 		h.stopCrew(t.ID)
 	} else if err != nil {
-		text = fmt.Sprintf("Helper %s failed: %v", label(t), err)
+		text = fmt.Sprintf("Helper %s failed: %v. This is no answer; its files are as it left them. ", label(t), strings.TrimRight(err.Error(), "."))
 		h.note(lead, t.ID, "failed", err.Error())
+		if usedUp(err) {
+			h.editTerminal(lead, func(x *store.Terminal) {
+				if n := len(x.Log); n > 0 && x.Log[n-1].Helper == t.ID {
+					x.Log[n-1].With = "limit"
+				}
+			})
+			go h.refreshUsage(agent.Watched)
+			text += "Its plan is used up, so give this part to another agent of your team (start, with agent), or do it yourself. Merge this helper first if what it has made so far is worth keeping."
+		} else {
+			text += "Let it go on with message, or give the part to another one."
+		}
 		h.stopCrew(t.ID)
 	} else {
 		text = fmt.Sprintf("Helper %s has finished. Its answer:\n%s", label(t), answer)
@@ -556,18 +567,18 @@ func (h *Hub) wake(lead string) {
 		c.mu.Lock()
 		idle := c.reading[lead] == 0
 		stopped := ok && !x.Running
-		quiet := ok && x.Halted && !c.starts[lead] // the user has stopped it
+		quiet := ok && (x.Halted || x.Limit) && !c.starts[lead] // the user has stopped it, or it cannot work
 		if !ok || quiet || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
-			if !ok || tries == 3 { // it does not want to know
+			if !ok {
 				h.setNews(lead, nil)
-			}
+			} // or it is told again when the user speaks to it, see tellAgain
 			delete(c.waking, lead)
 			delete(c.starts, lead)
 			c.mu.Unlock()
 			return
 		}
 		c.mu.Unlock()
-		if stopped || idle && (x.Status.State == status.Done || x.Status.State == status.Idle) {
+		if stopped || idle && (x.Status.State == status.Done || x.Status.State == status.Idle || x.Status.State == status.Error) {
 			text := wakeText
 			if c.byUser(lead) {
 				text = userNewsText
@@ -641,7 +652,13 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 	text = "No helper is at work and there is no news. This is only the first line of what each has handed over; brief with its id gives you all of it."
 	for _, t := range h.helpers(lead.ID) {
 		x, _ := h.view(t.ID)
-		text += "\n" + label(t) + ": " + x.Answer
+		said := x.Answer
+		if x.Failed != "" {
+			said = "failed: " + x.Failed
+		} else if x.Unfinished && said != "" {
+			said = "has not finished. It said last: " + said
+		}
+		text += "\n" + label(t) + ": " + said
 		if x.Question != "" {
 			text += " It waits for your answer to: " + x.Question
 		}

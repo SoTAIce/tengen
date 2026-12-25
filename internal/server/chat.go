@@ -363,6 +363,7 @@ func (h *Hub) setHalted(id string, on bool) {
 		h.halted[id] = true
 	} else {
 		delete(h.halted, id)
+		h.failed[id] = result.Turn{}
 	}
 	h.mu.Unlock()
 	h.changed()

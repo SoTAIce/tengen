@@ -33,8 +33,12 @@ type Turn struct {
 	Open []Call `json:"-"`
 	// Unfinished is true if it had said something, but was still in the middle
 	// of the work: that is no answer yet.
-	Unfinished bool    `json:"unfinished,omitempty"`
-	Tokens     *Tokens `json:"tokens,omitempty"` // nil if that is not known
+	Unfinished bool `json:"unfinished,omitempty"`
+	// Failed is why the CLI could not go on, in its own words. It is no answer
+	// either, though some CLIs write it down as one.
+	Failed string  `json:"failed,omitempty"`
+	Limit  bool    `json:"limit,omitempty"`  // it failed because its plan is used up
+	Tokens *Tokens `json:"tokens,omitempty"` // nil if that is not known
 	// Requests are what Tokens is the sum of.
 	Requests []Request `json:"-"`
 }
@@ -219,7 +223,23 @@ func (t *talk) took(n Tokens, id, model string, at time.Time) {
 	last.Requests = append(last.Requests, Request{Used{at, n}, model})
 }
 
+// fail notes that the CLI gave up. Whatever comes after that shows that it did not.
+func (t *talk) fail(why string, limit bool) {
+	if why = strings.TrimSpace(why); len(t.turns) > 0 {
+		last := t.last()
+		last.Failed, last.Limit = cmp.Or(why, "it failed"), limit || UsedUp(why)
+	}
+}
+
+var usedUp = regexp.MustCompile(`(?i)\bhit your .{0,40}limit|usage limit (has been )?reached|exhausted your (quota|capacity)`)
+
+// UsedUp tells whether a CLI says with this that nothing of its plan is left.
+func UsedUp(why string) bool { return usedUp.MatchString(why) }
+
 func (t *talk) step(kind, text string) {
+	if len(t.turns) > 0 {
+		t.last().Failed, t.last().Limit = "", false
+	}
 	text = strings.Join(strings.Fields(text), " ")
 	if r := []rune(text); len(r) > 200 {
 		text = string(r[:199]) + "…"
@@ -325,9 +345,12 @@ func claude(next lines) ([]Turn, error) {
 	}
 	var open []begun
 	opened := "" // the message that these belong to
+	cut := false // by the user
 	err := each(next, func(l struct {
 		Type                                  string
 		IsMeta, IsSidechain, IsCompactSummary bool
+		IsAPIErrorMessage                     bool
+		APIError                              any
 		Timestamp                             time.Time
 		Message                               struct {
 			ID, Model string
@@ -357,6 +380,9 @@ func claude(next lines) ([]Turn, error) {
 		case "user": // tool results have no text
 			if !added.MatchString(s) {
 				t.ask(s, l.Timestamp)
+				cut = false
+			} else if strings.HasPrefix(s, "[Request interrupted") {
+				cut = true
 			}
 			t.seen(l.Timestamp, "")
 			var parts []struct {
@@ -377,6 +403,13 @@ func claude(next lines) ([]Turn, error) {
 		case "assistant": // one message is spread over several lines
 			if l.Message.Model == "<synthetic>" && s == "No response requested." {
 				return // written when a conversation is opened again
+			}
+			cut = false
+			if l.IsAPIErrorMessage {
+				open, current = nil, ""
+				t.fail(s, l.APIError == "usage_limit_reached")
+				t.seen(l.Timestamp, "")
+				return
 			}
 			if l.Message.ID == "" || l.Message.ID != opened { // it goes on only with all results
 				open, opened = nil, l.Message.ID
@@ -404,6 +437,7 @@ func claude(next lines) ([]Turn, error) {
 		}
 	})
 	if n := len(t.turns); n > 0 {
+		t.turns[n-1].Unfinished = cut && t.turns[n-1].Answer != ""
 		for _, o := range open {
 			t.turns[n-1].Open, t.turns[n-1].Unfinished = append(t.turns[n-1].Open, o.Call), true
 		}
@@ -479,6 +513,8 @@ type codexLine struct {
 		Timestamp    time.Time
 		ThreadSource string `json:"thread_source"`
 		LastMessage  string `json:"last_agent_message"`
+		Error        json.RawMessage
+		ErrorInfo    json.RawMessage `json:"codex_error_info"`
 		Message      json.RawMessage
 		Settings     struct{ Model string } `json:"thread_settings"`
 		Info         *struct {
@@ -499,6 +535,7 @@ func codex(next lines) ([]Turn, error) {
 	model := ""
 	var total Tokens
 	started, busy := false, false // a request, and whether what it is about is known
+	cut := false                  // it ended before it was done
 	err := each(next, func(l codexLine) {
 		p := l.Payload
 		if l.Type != "event_msg" {
@@ -507,7 +544,7 @@ func codex(next lines) ([]Turn, error) {
 		t.now = l.Timestamp
 		switch p.Type {
 		case "task_started":
-			started, busy = true, false
+			started, busy, cut = true, false, false
 		case "user_message": // how older versions wrote it
 			t.ask(text(p.Message), l.Timestamp)
 		case "token_count":
@@ -519,11 +556,22 @@ func codex(next lines) ([]Turn, error) {
 		case "thread_settings_applied":
 			model = p.Settings.Model
 		case "turn_aborted":
-			started, busy = false, false
+			started, busy, cut = false, false, true
+		case "error": // how older versions wrote it
+			if info := string(p.ErrorInfo); !strings.Contains(info, "steer") && !strings.Contains(info, "rollback") {
+				t.fail(plainError(text(p.Message)), strings.Contains(info, "usage_limit"))
+			}
 		case "task_complete": // repeats the last message
 			started, busy = false, false
 			if last := t.last(); strings.TrimSpace(p.LastMessage) != last.Answer {
 				t.answer(p.LastMessage, false)
+			}
+			var failed struct {
+				Message string
+				Info    json.RawMessage `json:"codex_error_info"`
+			}
+			if json.Unmarshal(p.Error, &failed); failed.Message != "" {
+				t.fail(plainError(failed.Message), strings.Contains(string(failed.Info), "usage_limit"))
 			}
 		case "item_completed":
 			switch it := p.Item; it.Type {
@@ -550,7 +598,20 @@ func codex(next lines) ([]Turn, error) {
 		}
 		t.seen(l.Timestamp, model)
 	})
+	if n := len(t.turns); n > 0 && t.turns[n-1].Answer != "" {
+		t.turns[n-1].Unfinished = started || cut
+	}
 	return t.end(), err
+}
+
+// plainError takes the message out of an answer of the service that was passed
+// on as it is.
+func plainError(s string) string {
+	var in struct{ Error struct{ Message string } }
+	if json.Unmarshal([]byte(s), &in) == nil && in.Error.Message != "" {
+		return in.Error.Message
+	}
+	return s
 }
 
 // changed names the files of a Codex edit, which come as an object by path or

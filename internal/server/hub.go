@@ -73,8 +73,10 @@ type Hub struct {
 	sessions map[string]*term.Session
 	unread   map[string]bool
 	lastSeen map[string]status.State
-	answers  map[string]string // first line of the latest answer
-	halted   map[string]bool   // interrupted by the user, and not asked anything since
+	answers  map[string]string      // first line of the latest answer
+	halted   map[string]bool        // interrupted by the user, and not asked anything since
+	failed   map[string]result.Turn // the latest one, if the agent could not go on or is in the middle of it
+	stuck    map[string]*Stuck
 	closing  bool
 
 	subMu sync.Mutex
@@ -95,7 +97,7 @@ func NewHub(home string) (*Hub, error) {
 
 func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) {
 	h := &Hub{syncs: newSyncs(), downloads: newDownloads(home), gitHub: newGitHub(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
-		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
+		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, failed: map[string]result.Turn{}, stuck: map[string]*Stuck{}, subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
 	err := h.recallNews()
 	if err != nil {
@@ -106,6 +108,7 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 	h.findGit()
 	h.refreshModels()
 	go h.watchUsage()
+	go h.watchQuiet()
 	go func() {
 		if h.prep.wait() == nil {
 			h.compareAll()
@@ -166,16 +169,20 @@ func (h *Hub) changed() {
 
 type TerminalView struct {
 	store.Terminal
-	Title    string       `json:"title"`
-	Running  bool         `json:"running"`
-	ExitCode *int         `json:"exitCode"` // null while running and after a daemon restart
-	Status   term.Status  `json:"status"`
-	Unread   bool         `json:"unread"`
-	Answer   string       `json:"answer"` // first line of the latest answer
-	Halted   bool         `json:"halted,omitempty"`
-	Question string       `json:"question,omitempty"` // what a helper wants to know from its lead
-	Menu     *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
-	Next     string       `json:"next,omitempty"`     // what it thinks the user may say next
+	Title      string       `json:"title"`
+	Running    bool         `json:"running"`
+	ExitCode   *int         `json:"exitCode"` // null while running and after a daemon restart
+	Status     term.Status  `json:"status"`
+	Unread     bool         `json:"unread"`
+	Answer     string       `json:"answer"` // first line of the latest answer
+	Halted     bool         `json:"halted,omitempty"`
+	Failed     string       `json:"failed,omitempty"`     // why the CLI could not go on
+	Limit      bool         `json:"limit,omitempty"`      // because its plan is used up
+	Unfinished bool         `json:"unfinished,omitempty"` // Answer is what it said in the middle of the work
+	Stuck      *Stuck       `json:"stuck,omitempty"`
+	Question   string       `json:"question,omitempty"` // what a helper wants to know from its lead
+	Menu       *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
+	Next       string       `json:"next,omitempty"`     // what it thinks the user may say next
 	// Judge is "lead" while the lead decides on a permission. Otherwise it tells
 	// why the user has to: "risk", "late", or what the lead said about it.
 	Judge string `json:"judge,omitempty"`
@@ -238,6 +245,18 @@ func (h *Hub) Snapshot() State {
 				t.ExitCode = &info.ExitCode
 				t.Status = exitStatus(info)
 			}
+		}
+		last := h.failed[t.ID]
+		t.Failed, t.Limit, t.Unfinished = last.Failed, last.Limit, last.Unfinished
+		switch s := &t.Status; {
+		case s.State == status.Error:
+			t.Failed = cmp.Or(s.Msg, last.Failed)
+			s.Msg, t.Limit = t.Failed, last.Limit || result.UsedUp(s.Msg)
+		case last.Failed != "" && !t.Halted && (t.Running || t.ExitCode != nil) && (s.State == status.Done || s.State == status.Idle):
+			*s = term.Status{State: status.Error, Msg: last.Failed, Reported: true} // some call that done
+		}
+		if t.Running && t.Status.State == status.Working {
+			t.Stuck, t.Failed, t.Limit = h.stuck[t.ID], "", false
 		}
 		if asks(*t) && t.Menu != nil && !t.Menu.Cut && doubtful(t.Menu, t.Status.Msg) {
 			menu := *t.Menu
@@ -943,7 +962,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		Task: t.Prompt != "" && h.agents.Get(t.Agent).Reports,
 		Answered: func() bool {
 			turns, err := h.Result(t.ID)
-			return err == nil && len(turns) > 0 && turns[len(turns)-1].Answer != "" && len(turns[len(turns)-1].Open) == 0
+			return err == nil && len(turns) > 0 && (turns[len(turns)-1].Answer != "" || turns[len(turns)-1].Failed != "") && len(turns[len(turns)-1].Open) == 0
 		},
 		Asked:    func(p *term.Prompt, msg string) (string, string, string) { return h.whatAsked(t.ID, p, msg) },
 		Suggests: suggests,
@@ -999,6 +1018,7 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 		}
 		if st.State != h.lastSeen[id] {
 			h.lastSeen[id] = st.State
+			delete(h.stuck, id)
 			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
 			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited {
 				h.unread[id] = false // until it is sure
@@ -1007,9 +1027,19 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 			if st.State == status.Done || st.State == status.Idle || st.State == status.Error {
 				go h.sendQueued(id)
 			}
+			sure := h.unread[id] && st.State == status.Done && !info.Exited
+			if sure {
+				h.unread[id] = false // until the transcript says that it did not fail
+			}
 			if st.State != status.Working {
 				go func() {
 					h.Result(id)
+					if sure {
+						h.mu.Lock()
+						h.unread[id] = h.lastSeen[id] == status.Done || h.unread[id]
+						h.mu.Unlock()
+						h.changed()
+					}
 					// Some agents report first and write their transcript right after.
 					time.Sleep(700 * time.Millisecond)
 					h.Result(id)
@@ -1091,13 +1121,18 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 	}
 	turns = withoutNotes(turns)
 	h.feed.count(id, turns)
-	answer := ""
+	var last result.Turn
 	if len(turns) > 0 {
-		answer = headline(turns[len(turns)-1].Answer)
+		last = turns[len(turns)-1]
+	}
+	answer, failed := headline(last.Answer), result.Turn{Failed: last.Failed, Limit: last.Limit, Unfinished: last.Unfinished}
+	if last.Failed != "" {
+		answer = ""
 	}
 	h.mu.Lock()
-	changed := h.answers[id] != answer
-	h.answers[id] = answer
+	was := h.failed[id]
+	changed := h.answers[id] != answer || was.Failed != failed.Failed || was.Unfinished != failed.Unfinished
+	h.answers[id], h.failed[id] = answer, failed
 	h.mu.Unlock()
 	if changed {
 		h.changed()
@@ -1115,6 +1150,7 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 			if t.Answer != "" {
 				out[n-1].Answer = t.Answer
 			}
+			out[n-1].Failed, out[n-1].Limit, out[n-1].Unfinished, out[n-1].Open = t.Failed, t.Limit, t.Unfinished, t.Open
 			out[n-1].Steps, out[n-1].End = append(out[n-1].Steps, t.Steps...), t.End
 			out[n-1].Tokens, out[n-1].Requests = out[n-1].Tokens.Add(t.Tokens), append(out[n-1].Requests, t.Requests...)
 			continue

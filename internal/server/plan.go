@@ -305,11 +305,13 @@ func planReply(t store.Terminal, first int, changed bool, note string) string {
 func (h *Hub) agreedPart(lead store.Terminal, a *ToolArgs) (int, store.Member, error) {
 	none := store.Member{}
 	has := map[int]store.Terminal{} // who does a part, unless it has failed
+	full := map[int]bool{}          // whose plan was used up over it
 	for _, t := range h.helpers(lead.ID) {
 		failed := false
 		for _, e := range lead.Log {
 			if e.Helper == t.ID {
 				failed = e.Kind == "failed"
+				full[t.Part] = failed && e.With == "limit"
 			}
 		}
 		if t.Part > 0 && !failed {
@@ -363,7 +365,7 @@ func (h *Hub) agreedPart(lead store.Terminal, a *ToolArgs) (int, store.Member, e
 	}
 	a.Name, a.Why, a.Repo = p.Name, p.Why, p.Repo
 	if a.Agent != "" && a.Agent != p.Agent {
-		if room, ok := h.agents.Room(p.Agent, p.Model); !ok || !room.Full() {
+		if room, ok := h.agents.Room(p.Agent, p.Model); (!ok || !room.Full()) && !full[n] {
 			return 0, none, fmt.Errorf("the user has agreed that %s does part %d. If it has to be somebody else, submit a plan with that part again", p.Agent, n)
 		}
 		other, err := h.memberFor(lead, a.Agent, a.Model)

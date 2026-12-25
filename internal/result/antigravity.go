@@ -59,7 +59,8 @@ func parseParts(paths []string, parse parser) ([]Turn, error) {
 
 func antigravity(next lines) ([]Turn, error) {
 	var t talk
-	var open []Call // commands without a result yet
+	var open []Call  // commands without a result yet
+	between := false // two steps, so there has to be more
 	err := each(next, func(l struct {
 		Source, Type, Content, Model string
 		CreatedAt                    time.Time `json:"created_at"`
@@ -72,9 +73,15 @@ func antigravity(next lines) ([]Turn, error) {
 		switch {
 		case strings.HasPrefix(l.Source, "USER") && (l.Type == "USER_INPUT" || l.Type == "REQUEST"):
 			t.ask(userRequest(l.Content), l.CreatedAt)
+			between = false
+		case l.Type == "ERROR_MESSAGE":
+			t.fail(l.Content, false)
+		case l.Source == "MODEL" && l.Type != "PLANNER_RESPONSE": // the result of a tool
+			between = true
 		case l.Source == "MODEL" && l.Type == "PLANNER_RESPONSE":
 			t.answer(l.Content, false)
 			t.seen(l.CreatedAt, l.Model[strings.LastIndex(l.Model, "/")+1:])
+			between = len(l.ToolCalls) > 0
 			for _, c := range l.ToolCalls {
 				if c.Name == "update_steps" || c.Name == "manage_task" || c.Name == "ask_question" {
 					continue
@@ -96,8 +103,8 @@ func antigravity(next lines) ([]Turn, error) {
 			}
 		}
 	})
-	if n := len(t.turns); n > 0 && len(open) > 0 {
-		t.turns[n-1].Open, t.turns[n-1].Unfinished = open, true
+	if n := len(t.turns); n > 0 {
+		t.turns[n-1].Open, t.turns[n-1].Unfinished = open, len(open) > 0 || between && t.turns[n-1].Answer != ""
 	}
 	return t.end(), err
 }

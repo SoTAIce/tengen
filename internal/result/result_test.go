@@ -267,3 +267,61 @@ func TestOpen(t *testing.T) {
 		}
 	}
 }
+
+// Why a CLI gave up is no answer, and neither is what it said before that.
+func TestFailed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("CODEX_HOME", dir)
+	last := func(agent string) Turn {
+		t.Helper()
+		turns, _, err := Read(Query{Agent: agent, Session: "S1", Dir: dir})
+		if err != nil || len(turns) == 0 {
+			t.Fatal(turns, err)
+		}
+		return turns[len(turns)-1]
+	}
+	claude := []string{`{"type":"user","message":{"content":"go"}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Looking."}]}}`,
+		`{"type":"assistant","message":{"id":"m2","model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 6:39am (UTC)"}]},"apiError":"usage_limit_reached","error":"rate_limit","isApiErrorMessage":true}`, ""}
+	write(t, dir+"/projects/-x/S1.jsonl", claude...)
+	if x := last("claude"); !strings.HasPrefix(x.Failed, "You've hit") || !x.Limit || x.Answer != "Looking." {
+		t.Errorf("%+v", x)
+	}
+	claude[2] = `{"type":"assistant","message":{"id":"m2","model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 bad"}]},"error":"unknown","isApiErrorMessage":true}`
+	write(t, dir+"/projects/-x/S1.jsonl", claude...)
+	if x := last("claude"); x.Failed != "API Error: 400 bad" || x.Limit {
+		t.Errorf("%+v", x)
+	}
+	write(t, dir+"/projects/-x/S1.jsonl", append(claude[:3:3], `{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"Done."}]}}`, "")...)
+	if x := last("claude"); x.Failed != "" || x.Answer != "Done." {
+		t.Errorf("it went on: %+v", x)
+	}
+	write(t, dir+"/projects/-x/S1.jsonl", append(claude[:2:2], `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`, "")...)
+	if x := last("claude"); !x.Unfinished {
+		t.Errorf("%+v", x)
+	}
+	codex := func(end ...string) Turn {
+		t.Helper()
+		write(t, dir+"/sessions/r.jsonl", append([]string{`{"type":"session_meta","payload":{"id":"S1","cwd":"` + dir + `"}}`,
+			`{"type":"event_msg","payload":{"type":"task_started"}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"go"}]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"Looking."}]}}}`}, append(end, "")...)...)
+		return last("codex")
+	}
+	if x := codex(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Try again at 6:38 AM.","codex_error_info":"usage_limit_exceeded"}}}`); !x.Limit || !strings.HasPrefix(x.Failed, "You’ve hit") {
+		t.Errorf("%+v", x)
+	}
+	if x := codex(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"{\"error\":{\"type\":\"x\",\"message\":\"bad request\"}}","codex_error_info":"other"}}}`); x.Limit || x.Failed != "bad request" {
+		t.Errorf("%+v", x)
+	}
+	if x := codex(`{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`); !x.Unfinished {
+		t.Errorf("%+v", x)
+	}
+	if x := codex(); !x.Unfinished {
+		t.Errorf("%+v", x)
+	}
+	if x := codex(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Looking."}}`); x.Unfinished || x.Failed != "" {
+		t.Errorf("%+v", x)
+	}
+}

@@ -62,7 +62,7 @@ type Event struct {
 	// one allow, always, deny, answer to the agent itself
 	Helper string `json:"helper"`
 	Text   string `json:"text"`
-	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why
+	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why; "limit" for one that failed because its plan is used up
 }
 
 // Message is one that waits until an agent has finished.
