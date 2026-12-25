@@ -103,19 +103,19 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['chat', t('随时插话', 'Say something'), t('对负责人说，或点开某个帮手直接说。', 'To the lead, or to a helper when you open it.')],
         ['undo', t('回到这里', 'Go back here'), t('鼠标移到你说过的话上，点“回到这里”。对话和文件一起回到那句话之前，之后可以恢复。有团队时，还可以点“流程”时间轴上的圆点，让整个团队回到那一刻；或在帮手的会话里点“重做”，只让它重新做。', 'Point at something you said and choose “Go back here”. The conversation and the files are as before it, and you can undo that. With a team, the dots on the timeline under Flow bring everybody back to that moment, and “Do again” in the conversation of a helper has only that one do its part again.')],
         ['help', t('/btw 顺便问', '/btw'), t('在输入框打 /，选 /btw。它一边干活一边回答，不打断，也不写进对话。', 'Type / and choose /btw. It answers beside its work, and the conversation does not change.')],
-        ['gauge', t('上下文', 'Context'), t('小圆环是每个 AI 的上下文用了多少。点它可以单独压缩，或设定到多少时自动压缩。', 'The small ring shows how full the context of each AI is. Click it to summarize that one, or to choose when it does so by itself.')],
+        ['gauge', t('上下文', 'Context'), t('小圆环是每个 AI 的上下文用了多少，指上去看数字。用 /compact 压缩，用 /autocompact 设定到多少时自动压缩。', 'The small ring shows how full the context of each AI is; point at it for the numbers. /compact summarizes it, and /autocompact sets when that happens by itself.')],
         ['at', t('打 @ 编排', 'Hand out with @'), t('写明谁做哪部分，提到的几个会组成团队。在对话里也能直接 @ 某个帮手。', 'Say who does which part, and those you name become a team. In a conversation it also reaches a helper directly.')],
         ['kept', t('批准', 'Permissions'), t('团队里先由负责人判断，有风险的才问你。在对话的 ⋯ 菜单里可以关掉。', 'In a team the lead decides, and what is risky comes to you. Switch it off in the ⋯ menu.')],
         ['flow', t('流程', 'Flow'), t('看谁在工作、谁在等谁。下方自动显示正在工作的帮手，点一个就固定在它那里。', 'Who works and who waits for whom. Below it follows whoever works; press one to stay with it.')]]],
       [t('看结果', 'See results'), [
         ['web', t('浏览器', 'Browser'), t('运行它做的网页，或打开 localhost 上的网站。', 'Run the pages it makes, or open a site on localhost.')],
-        ['github', t('仓库', 'Files'), t('右侧的文件列表，改过的排在最前。点开逐行看，在任意一行写批注，一次发回去。', 'The files on the right, with the changed ones on top. See each line, write notes on any of them and send them back together.')],
+        ['github', t('仓库', 'Files'), t('右侧的文件列表，改过的排在最前。点开先看文件本身，切到“改动”可以在任意一行写批注，一次发回去。', 'The files on the right, with the changed ones on top. A click shows the file; under “Changes” you can write notes on any line and send them back together.')],
         ['down', t('采用', 'Apply'), t('满意后写回你的文件夹。在那之前原文件不变。', 'Writes the result into your folder. Nothing changes there before.')]]],
       [t('整理和设置', 'Order and settings'), [
         ['pick', t('只看一个仓库', 'One repository only'), t('点列表上方的“全部对话”，选一个仓库或文件夹。', 'Click “All conversations” above the list and choose a repository or folder.')],
         ['gear', t('设置', 'Settings'), t('左下角。管理仓库和文件夹、手机看板、通知，以及数据存放的位置。', 'At the bottom left: repositories and folders, the dashboard, notifications, and where the data is.')],
         ['box', t('右键菜单', 'Right click'), t('重命名、置顶、归档、删除对话。', 'Rename, pin, archive or delete a conversation.')],
-        ['bell', t('待处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里，通知也在里面设置。', 'The bell on the left: conversations that need you or have new results, and the settings for notifications.')],
+        ['bell', t('等你处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里，通知也在里面设置。', 'The bell on the left: conversations that need you or have new results, and the settings for notifications.')],
         ['gauge', t('额度与账号', 'Usage and accounts'), t('在左侧图标栏，或点左下角的数字。可以添加多个账号随时切换。', 'In the bar on the left, or click the numbers at the bottom. Add accounts and switch between them.')],
         ['sun', t('外观菜单', 'Appearance'), t('深浅色和语言。', 'Light and dark, and the language.')]]],
       [t('快捷键', 'Keys'), [

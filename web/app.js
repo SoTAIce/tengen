@@ -86,6 +86,16 @@ function applyTheme() {
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(top_).backgroundColor;
 }
 
+// What scrolls keeps room for its bar, and what stands below it does the same.
+function measureBar() {
+  const inner = h('div'), el = h('div', { style: 'position:absolute;visibility:hidden;width:60px;overflow:auto;scrollbar-gutter:stable;scrollbar-width:thin' }, inner);
+  document.body.append(el);
+  document.documentElement.style.setProperty('--sb', 60 - inner.getBoundingClientRect().width + 'px');
+  el.remove();
+}
+measureBar();
+addEventListener('resize', measureBar);
+
 const toasts = h('div', { id: 'toasts', role: 'status' });
 document.body.append(toasts);
 const termLook = () => ({ background: css('--term'), foreground: css('--term-text'), cursor: css('--term-text'), selectionBackground: '#4a4a4a' });
@@ -94,6 +104,7 @@ function toast(text, bad, action) {
   const el = h('div', { className: 'toast' + (bad ? ' bad' : '') }, text, action ? h('button', { type: 'button', onclick: () => { el.remove(); action[1](); } }, action[0]) : '');
   // A modal dialog covers the page, so messages have to go inside it.
   (document.querySelector('dialog[open]') || document.body).append(toasts);
+  while (toasts.children.length > 1) toasts.firstChild.remove(); // two at most, and the new one counts
   toasts.append(el);
   setTimeout(() => el.remove(), bad ? 9000 : action ? 8000 : 4000);
 }
@@ -349,7 +360,7 @@ function stateText(x) {
     return { permission: t('等你批准', 'Needs approval'), question: t('有问题问你', 'Has a question'), auth: t('需要登录', 'Needs sign-in'), plan: t('等你确认分工', 'Has a plan for you'), setup: t('需要登录或确认', 'Needs sign-in or a confirmation') }[x.status.kind] || t('需要你', 'Needs you');
   }
   return {
-    working: t('工作中', 'Working'), done: t('已完成', 'Done'), error: t('出错', 'Error'),
+    working: t('正在工作', 'Working'), done: t('已完成', 'Done'), error: t('出错', 'Error'),
     idle: t('空闲', 'Idle'), stopped: t('已停止', 'Stopped'),
   }[s];
 }
@@ -651,16 +662,15 @@ const RESULTS = /\.(html?|pdf|png|jpe?g|gif|webp|svg|csv|xlsx?|docx?|pptx?)$/i;
 function fileList(files, onpick, mind, rows, ...tools) {
   const several = new Set(files.map((f) => f.ws)).size > 1;
   const row = (f) => h('li', {},
-    h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f) }, icon('file'), h('span', { className: 'g1 el' }, several ? h('span', { className: 'dim' }, placeOf(repoOf(wsOf(f.ws) || {})) + '/') : '', f.path), counts(f), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
+    h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f) }, icon('file'), h('span', { className: 'g1 el' }, several ? h('span', { className: 'dim' }, placeOf(repoOf(wsOf(f.ws) || {})) + '/') : '', f.path), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
     f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(f.ws, f.path), f.path.split('/').pop()))));
-  const many = files.length > 4, list = h('ul', {}), sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
-  const words = [h('span', {}, t(`改了 ${files.length} 个文件`, `${files.length} file${files.length > 1 ? 's' : ''} changed`)), counts({ added: sum('added'), removed: sum('removed') })];
+  const many = files.length > 4, list = h('ul', {}), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
+  const words = [h('span', {}, t(`改了 ${files.length} 个文件`, `${files.length} file${files.length > 1 ? 's' : ''} changed`))];
   const head = many ? h('button', { type: 'button', className: 'sum2', onclick: () => { mind.filesOpen = !mind.filesOpen; draw(); } }, icon('chev'), words) : h('div', { className: 'sum2' }, words);
   const draw = () => { if (many) head.setAttribute('aria-expanded', String(!!mind.filesOpen)); list.className = many && mind.filesOpen ? 'all' : ''; list.replaceChildren(...(!many || mind.filesOpen ? files : first).map(row)); };
   draw();
   return h('div', { className: 'fl' }, h('header', {}, head, h('span', { className: 'g1' }), tools), rows ? h('div', { className: 'rrs' }, rows) : '', list);
 }
-const counts = (f) => (f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '');
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
 
 // addresses finds the local servers that agents have mentioned.
@@ -888,7 +898,7 @@ class Mention {
     if (!this.open) this.el.showPopover();
     this.open = true;
     const first = this.list[0], own = first.value ? -1 : this.list.findIndex((p) => p.own); // where the commands of its CLI begin
-    paint(this.el, this.list.flatMap((p, i) => [i === own ? h('p', { className: 'dim atn own1' }, agentIcon(p.agent), agentName(p.agent)) : '', h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, p.name ? '' : agentIcon(p.agent), h('b', { className: 'el' + (p.name ? ' cmd1' : '') }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member || p.name ? '' : roomMark(p.agent))]).filter(Boolean));
+    paint(this.el, this.list.flatMap((p, i) => [i === own ? h('p', { className: 'dim atn atown' }, agentIcon(p.agent), agentName(p.agent)) : '', h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, p.name ? '' : agentIcon(p.agent), h('b', { className: 'el' + (p.name ? ' cmd1' : '') }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member || p.name ? '' : roomMark(p.agent))]).filter(Boolean));
     this.el.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
     const box = this.box.el.getBoundingClientRect(), [top, bottom] = caretLine(this.box.text), up = top > Math.min(330, innerHeight - bottom);
     Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : bottom + 6 + 'px', bottom: up ? innerHeight - top + 6 + 'px' : 'auto' });
@@ -1031,7 +1041,7 @@ async function backDialog(talk, y) {
       setTimeout(() => inWords(e.message.split(' could not go back')[0]));
       return true;
     }
-  }, 'back1');
+  });
   const submit = d.querySelector('.btn.p');
   const draw = () => {
     const n = files.checked && v.files ? t(`（${v.files} 个文件会变）`, ` (${v.files} ${v.files > 1 ? 'files change' : 'file changes'})`) : '';
@@ -1079,7 +1089,7 @@ async function redoDialog(talk, y) {
       talk.follow.back();
       talk.load();
       return true;
-    }, 'back1');
+    });
 }
 
 // tokenView shows what a conversation has used, by agent and by request.
@@ -1116,7 +1126,7 @@ function atWork(x) {
   if (out && step?.kind === 'team' && /\bwait\b/.test(step.text)) return { s: 'waiting', text: t(`等 ${out} 个帮手`, `Waits for ${out} helper(s)`) };
   if (step?.kind === 'say') return { s, text: step.text };
   if (step && STEPS()[step.kind]) return { s, text: STEPS()[step.kind] + ' ' + step.text, code: true };
-  return { s, text: x.status.msg || t('工作中', 'Working') };
+  return { s, text: x.status.msg || t('正在工作', 'Working') };
 }
 
 // story puts in order what happened during one request. A remark and the steps
@@ -1247,7 +1257,7 @@ class Round {
     if (o.live) {
       this.now.classList.toggle('need', now.s === 'blocked' || !!now.slow);
       paint(this.sig, now.s === 'working' ? mark('working', '', x.agent) : mark(now.s === 'blocked' ? 'blocked' : 'idle'));
-      swap(this.what, now.slow || x.compacting ? now.text : now.s === 'working' ? (o.fresh || going < 0 ? x.status.msg || t('工作中', 'Working') : t('同时在工作', 'Also at work')) : now.s === 'blocked' ? stateText(x) : now.text);
+      swap(this.what, now.slow || x.compacting ? now.text : now.s === 'working' ? (o.fresh || going < 0 ? x.status.msg || t('正在工作', 'Working') : t('同时在工作', 'Also at work')) : now.s === 'blocked' ? stateText(x) : now.text);
       this.extra.textContent = kids ? t(`${kids} 个子代理`, `${kids} subagent${kids > 1 ? 's' : ''}`) : '';
     }
     const by = () => h('div', { className: 'by' }, h('span', {}, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')), y.end ? h('span', {}, when(y.end)) : '', button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(y.answer), t('已复制', 'Copied'))));
@@ -1260,7 +1270,7 @@ class Round {
     return this.el;
   }
 }
-const bubble = (text, byLead, note) => { const el = h('div', { className: 'you' + (byLead ? ' lead1' : '') }, byLead ? h('span', { className: 'fr' }, agentIcon(byLead.agent), byLead.parent ? roleName(byLead) : t('负责人', 'Lead')) : '', text); return note == null ? el : h('div', { className: 'youw' }, el, note ? h('span', { className: 'dim yst' }, note) : ''); };
+const bubble = (text, byLead, note) => { const el = h('div', { className: 'you' + (byLead ? ' bylead' : '') }, byLead ? h('span', { className: 'fr' }, agentIcon(byLead.agent), byLead.parent ? roleName(byLead) : t('负责人', 'Lead')) : '', text); return note == null ? el : h('div', { className: 'youw' }, el, note ? h('span', { className: 'dim yst' }, note) : ''); };
 
 // eventRow is a line about what went on between two agents, or between the user
 // and an agent in the middle of its work.
@@ -1678,7 +1688,7 @@ class Talk {
     const readable = x && READABLE.includes(x.agent);
     if (beside == null && this.panel.parentNode !== this.split) this.split.append(this.panel); // it was led by this one for a while
     // Side by side there is room for one view each; a single one has a panel.
-    const open = !many && panelOn() ? view.panel || 'cli' : '';
+    const open = !many && panelOn() ? view.panel || 'diff' : '';
     const chat = readable && (many ? face === 'chat' : !(open && (view.wide || narrow())));
     const panel = beside ?? (many ? (face === 'chat' ? (readable ? '' : 'cli') : face) : open || (readable ? '' : 'cli'));
     this.chat.hidden = !chat;
@@ -1849,14 +1859,14 @@ class Talk {
   // rows says for each of several repositories what is different and whether it works.
   rows(all, s) {
     return all.map((p) => {
-      const mine = this.files.filter((f) => f.ws === p.id), sum = (k) => mine.reduce((n, f) => n + (f[k] || 0), 0);
-      return !mine.length ? '' : h('div', { className: 'rr1' }, repoIcon(repoOf(p)), h('b', { className: 'el' }, placeOf(repoOf(p)) || t('这个对话', 'This conversation')), h('span', { className: 'dim' }, t(`${mine.length} 个文件`, `${mine.length} file${mine.length > 1 ? 's' : ''}`)), counts({ added: sum('added'), removed: sum('removed') }), h('span', { className: 'g1' }), this.checkState(p, s));
+      const mine = this.files.filter((f) => f.ws === p.id);
+      return !mine.length ? '' : h('div', { className: 'rr1' }, repoIcon(repoOf(p)), h('b', { className: 'el' }, placeOf(repoOf(p)) || t('这个对话', 'This conversation')), h('span', { className: 'dim' }, t(`${mine.length} 个文件`, `${mine.length} file${mine.length > 1 ? 's' : ''}`)), h('span', { className: 'g1' }), this.checkState(p, s));
     });
   }
-  // see shows a file: as a page if it is one, or else what is different in it.
+  // see shows a file: in the browser if it is a page, or else among the files.
   see(path, ws = this.ws) {
     if (RESULTS.test(path)) { this.preview.at(ws); this.preview.open(path); return showFile(); }
-    this.diff.open(path, ws, /\.(md|markdown|txt)$/i.test(path)); // the last are there to be read
+    this.diff.open(path, ws);
     if (this.many) { view.face = 'diff'; render(); } else setPanel('diff');
   }
 
@@ -1982,9 +1992,9 @@ function drawRepos(box) {
   const add = (at) => pickRepo(at, { here: false, get: (from) => getRepo(from), folder: () => repoDialog(), again: () => at.isConnected && add(at) });
   const does = (label, run) => h('button', { type: 'button', className: 'btn', onclick: run }, label);
   paint(box, h('header', {}, h('p', { className: 'dim g1' }, t('Tengen 能在这些仓库和文件夹里工作。更新和上传都要你点了才做。', 'Tengen can work in these repositories and folders. It updates and uploads only when you say so.')), h('button', { type: 'button', className: 'btn', onclick: (e) => add(e.currentTarget) }, icon('plus'), t('添加', 'Add'))),
-    h('div', { className: 'set2' }, h('div', {}, h('span', { className: 'k1' }, 'GitHub'), state.github ? [h('span', { className: 'g1 el' }, t('已连接 ', 'Connected as '), h('b', {}, state.github)), does(t('换账号', 'Change'), () => connectAccount(null, true)), does(t('断开', 'Disconnect'), (e) => act(e.currentTarget, () => api('DELETE', '/github').then(() => { account = { on: false }; accountAt = 0; }), t('已断开。Git 里的登录还在，更新和上传照常能用', 'Disconnected. Git still knows you, so updates and uploads go on working')))]
+    h('div', { className: 'set2' }, h('div', {}, h('span', { className: 'setl' }, 'GitHub'), state.github ? [h('span', { className: 'g1 el' }, t('已连接 ', 'Connected as '), h('b', {}, state.github)), does(t('换账号', 'Change'), () => connectAccount(null, true)), does(t('断开', 'Disconnect'), (e) => act(e.currentTarget, () => api('DELETE', '/github').then(() => { account = { on: false }; accountAt = 0; }), t('已断开。Git 里的登录还在，更新和上传照常能用', 'Disconnected. Git still knows you, so updates and uploads go on working')))]
       : [h('span', { className: 'g1 dim' }, t('没有连接。连接后能从你的仓库里直接选。', 'Not connected. Connect it to choose from your repositories.')), does(t('连接', 'Connect'), () => connectAccount())]),
-    h('div', {}, h('span', { className: 'k1' }, t('下载到', 'Downloads')), h('span', { className: 'g1 el mono', title: state.downloadTo }, state.downloadTo), does(t('更改', 'Change'), () => whereTo()))),
+    h('div', {}, h('span', { className: 'setl' }, t('下载到', 'Downloads')), h('span', { className: 'g1 el mono', title: state.downloadTo }, state.downloadTo), does(t('更改', 'Change'), () => whereTo()))),
     (state.downloads || []).filter((d) => !d.repoId || d.error).map(getLine),
     list.length ? list.map((r) => { const s = syncOf(r), word = s ? syncWord(s) : ''; return h('div', { className: 'rep1', 'data-id': r.id, oncontextmenu: (e) => folderMenu(e, r) }, h('button', { type: 'button', className: 'g1', title: r.path, onclick: () => repoSettings(r) }, repoIcon(r), h('span', { className: 'el g1' }, repoFull(r))), word ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(r) }, word) : '', button('more', t(`${r.name} 的更多操作`, `More for ${r.name}`), (e) => folderMenu(e, r))); }) : h('p', { className: 'nil' }, t('还没有。点“添加”，从 GitHub 下载一个，或选电脑上的文件夹。', 'None yet. Click “Add” to download one from GitHub, or to choose a folder.')));
 }
@@ -2487,7 +2497,7 @@ function nodes(node, x, r, sec) {
   if (el.key === key) return el;
   el.key = key;
   // All moments, also those of the user, are behind the arrow.
-  const all = button('undo', at.length ? t('列出整个团队可以退回的位置', 'All moments that the team can go back to') : t('列出可以退回的位置。帮手交回后，右边会出现圆点，点它就能退回到那一刻', 'All moments to go back to. When a helper hands over, a dot comes up here that goes back to then'), () => momentsView(talk()), { className: 'ib back1' });
+  const all = button('undo', at.length ? t('列出整个团队可以退回的位置', 'All moments that the team can go back to') : t('列出可以退回的位置。帮手交回后，右边会出现圆点，点它就能退回到那一刻', 'All moments to go back to. When a helper hands over, a dot comes up here that goes back to then'), () => momentsView(talk()), { className: 'ib rback' });
   paint(el, all, h('span'),
     h('span', { className: 'dots' }, at.map((e, i) => { const m = { mark: e.mark, kind: e.kind, helper: e.helper }, who = state.terminals.find((z) => z.id === e.helper), left = `left:max(${at.slice(Math.max(0, i - 5), i + 1).reverse().map((q, k) => `${sec(ms(q.at)).toFixed(1)} / var(--range) * 100% + ${k * 13}px`).join(',')})`; if (!e.mark) return h('span', { className: 'dot1 miss', style: left, title: atMoment(m) + '\n' + t('这一刻没能记下来，退不到这里', 'This moment was not kept, so the team cannot go back to it') }); return h('button', { type: 'button', className: `dot1 ${e.kind} ${who?.agent || ''}`, style: left, title: atMoment(m), 'aria-label': t('退回到', 'Go back to') + ' ' + atMoment(m), onclick: () => backDialog(talk(), m) }); })), h('span', { className: 'num' }), h('span', { className: 'full' }));
   return el;
@@ -2616,7 +2626,11 @@ class Flow {
     }]));
     if (own) return put(this.low, [lead.panel]);
     const talk = y && talkOf(helperOf(y));
-    if (talk) { put(this.low, [talk]); talk.update(helperOf(y), { face: view.inner || 'chat', crew: true }); } else this.low.replaceChildren();
+    if (talk) { put(this.low, [talk]); talk.update(helperOf(y), { face: view.inner || 'chat', crew: true }); } else {
+      const going = ['working', 'blocked'].includes(look(x)), key = lang + going;
+      if (this.low.firstChild?.dataset?.none !== key) this.low.replaceChildren(h('div', { className: 'nocrew', 'data-none': key }, going ? t('分好工后，帮手会出现在这里。', 'Helpers come up here once the work is divided.') : t('这次没有用帮手。', 'No helpers this time.'),
+        h('button', { type: 'button', className: 'link1', onclick: () => setPanel('cli') }, t('看负责人的命令行', 'See the command line of the lead'))));
+    }
   }
 }
 
@@ -2679,7 +2693,7 @@ function renderTask(task) {
     one ? '' : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('浏览器', 'Browser')), tab('diff', t('仓库', 'Files'))),
     one && view.solo ? button('small', t('恢复并排', 'Side by side'), () => { view.solo = null; render(); }) : '',
     w.main ? '' : button('more', t('更多', 'More'), (e) => taskMenu(e, task)),
-    one ? button('panel', open ? t('收起右侧', 'Close the panel') : t('打开右侧：流程、仓库、命令行', 'Open the panel: flow, files, command line'), () => setPanel(open ? '' : crew ? view.part : localStorage.lastPanel || 'cli'), { 'aria-pressed': String(open) }) : '');
+    one ? button('panel', open ? t('收起右侧', 'Close the panel') : t('打开右侧：流程、仓库、命令行', 'Open the panel: flow, files, command line'), () => setPanel(open ? '' : crew ? view.part : localStorage.lastPanel || 'diff'), { 'aria-pressed': String(open) }) : '');
 }
 const narrow = () => panesRow.clientWidth < 820;
 // renderCrew shows a team: its lead on the left, and on the right who works
@@ -2688,7 +2702,7 @@ const narrow = () => panesRow.clientWidth < 820;
 function renderCrew(m, lead) {
   const { x } = m, { flow } = lead, small = narrow(), open = panelOn();
   if (!crewOf(x).some(({ y }) => y.id === view.sel) && view.sel !== x.id) view.sel = null;
-  const own = !open ? '' : view.part !== 'flow' ? view.part : view.sel === x.id || !crewOf(x).length ? 'cli' : '';
+  const own = !open ? '' : view.part !== 'flow' ? view.part : view.sel === x.id || !crewOf(x).length && (!READABLE.includes(x.agent) || look(x) === 'error' || look(x) === 'blocked' && !x.menu && x.status.kind !== 'plan') ? 'cli' : '';
   lead.update(m, { face: 'chat', crew: true, beside: own });
   put(panesRow, [...(small && open ? [] : [lead]), ...(open ? [flow.el] : [])]);
   flow.shows = null;
@@ -2926,7 +2940,7 @@ const start = {
       h('button', { type: 'button', className: 'pill', title: repo ? repo.path + '\n' + t('在副本里工作，点“采用”之前，原来的文件不会变。', 'Works on a copy. Your files stay as they are until you apply a result.') : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.'), onclick: (e) => this.pickMain(e.currentTarget) }, coming ? icon('down') : repo ? repoIcon(repo) : icon('chat'), h('span', { className: 'el' }, coming ? coming.name.split('/').pop() : repo ? placeOf(repo) : t('不用文件夹', 'No folder')), icon('pick')),
       n.more.map((id) => { const r = repos.find((y) => y.id === id); return h('span', { className: 'mem rm1', title: r.path }, h('span', {}, repoIcon(r), h('span', { className: 'el' }, placeOf(r))), button('x', t(`不带 ${placeOf(r)}`, `Without ${placeOf(r)}`), () => set(() => { n.more = n.more.filter((y) => y !== id); }))); }),
       repo ? h('button', { type: 'button', className: 'pill', title: t('这个对话还要改别的仓库', 'This is about another repository too'), 'aria-label': t('再加一个仓库', 'Add a repository'), onclick: (e) => this.pickMore(e.currentTarget) }, icon('plus'), n.more.length ? '' : h('span', { className: 'el' }, t('仓库', 'Repository'))) : ''],
-    [eff.way === 'one' ? (named ? model(eff.one, usable().filter((a) => a.id === eff.one.agent), (m) => this.choose(eff.who[0], m.model), t('型号', 'Model')) : model(n.one, usable(), (m) => { n.one = m; n.at = {}; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
+    [eff.way === 'one' ? (named ? model(eff.one, usable().filter((a) => a.id === eff.one.agent), (m) => this.choose(eff.who[0], m.model), t('型号', 'Model')) : model(n.one, usable(), (m) => { n.one = m; n.at = {}; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim wayl' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
     // Who works on it, each in a word. A click changes one; what it has used of
     // its plan stands in the hint, and below only when little is left.
@@ -3021,7 +3035,7 @@ function renderHome() {
         h('span', { className: 'ags dim' }, [...new Set([...x.terms, ...x.copies.flatMap((w) => termsOf(w.id))].filter((y) => y.agent !== 'shell').map((y) => y.agent))].map((a) => agentIcon(a)), h('span', { className: 'el' }, agentNames(x))), h('span', { className: 'fo dim el' }, x.repo?.scratch ? '' : placeOf(x.repo)), h('span', { className: 'dim el at' }, s === 'working' ? timer(began(lead)) : when(x.at)));
     }));
   };
-  paint(board, all.length ? [group(t('需要处理', 'Needs you'), ['blocked']), group(t('出错', 'Failed'), ['error']), group(t('工作中', 'Working'), ['working']), group(t('已完成', 'Done'), ['done', 'idle']), group(t('已停止', 'Stopped'), ['stopped'])]
+  paint(board, all.length ? [group(t('等你处理', 'Waiting for you'), ['blocked']), group(t('出错', 'Failed'), ['error']), group(t('正在工作', 'At work'), ['working']), group(t('已完成', 'Done'), ['done', 'idle']), group(t('已停止', 'Stopped'), ['stopped'])]
     : h('p', { className: 'nil' }, q ? t('没有符合的对话。', 'Nothing matches.') : t('还没有对话。', 'No conversations yet.')));
 }
 function agentNames(task) {
@@ -3146,7 +3160,7 @@ class Repos {
   part(ws) { if (!this.parts.has(ws)) { const f = new Files(ws, this); this.parts.set(ws, f); this.el.append(f.el); } return this.parts.get(ws); }
   set(ws, data) { this.part(ws).set(data); }
   // open is called with a file, with * for all changes, or with nothing for the list.
-  open(path, ws = this.ws, text = false) { for (const f of this.parts.values()) f.path = null; Object.assign(this.part(ws), { path: path || null, text }); }
+  open(path, ws = this.ws, text = true) { for (const f of this.parts.values()) f.path = null; Object.assign(this.part(ws), { path: path || null, text }); }
   get places() { const w = wsOf(this.ws); return !w ? [] : w.parent ? [w] : placesOf(w); }
   update(files) {
     const all = this.places;
@@ -3202,8 +3216,8 @@ class Files {
     this.changes.el.hidden = text;
     this.body.hidden = !text;
     const seg = (on, label, set) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(on), onclick: () => { this.text = set; render(); } }, label);
-    paint(this.bar, button('back', t('回到文件列表', 'Back to the files'), () => this.show('')), h('span', { className: 'el g1', title: one }, one ? pathOf(one) : t('全部改动', 'All changes')), f ? counts(f) : '',
-      f && f.status !== 'deleted' ? h('div', { className: 'seg', role: 'tablist' }, seg(!text, t('改动', 'Changes'), false), seg(text, t('全文', 'Whole file'), true)) : '',
+    paint(this.bar, button('back', t('回到文件列表', 'Back to the files'), () => this.show('')), h('span', { className: 'el g1', title: one }, one ? pathOf(one) : t('全部改动', 'All changes')),
+      f && f.status !== 'deleted' ? h('div', { className: 'seg', role: 'tablist' }, seg(text, t('全文', 'Whole file'), true), seg(!text, t('改动', 'Changes'), false)) : '',
       one && f?.status !== 'deleted' ? button('down', t(`下载 ${one}`, `Download ${one}`), (e) => act(e.currentTarget, async () => save(await fetchFile(this.ws, one), one.split('/').pop()))) : '');
     if (!text) { this.changes.only = one; return this.changes.sync(); }
     const key = one + (f ? this.stamp : '') + lang;
@@ -3220,7 +3234,7 @@ class Files {
   rows(q, several) {
     const w = wsOf(this.ws), repo = repoOf(w), all = this.all?.files || [], show = (path) => this.show(path);
     if (several && repo?.scratch && !this.files.length) return '';
-    const row = (path, f, depth = 0) => h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, title: path, onclick: () => show(path) }, icon('file'), h('span', { className: 'el g1' }, f || q ? pathOf(path) : path.split('/').pop()), f ? [f.status === 'modified' ? '' : h('span', { className: 'dim' }, FILE_STATES()[f.status]), counts(f)] : '');
+    const row = (path, f, depth = 0) => h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, title: path, onclick: () => show(path) }, icon('file'), h('span', { className: 'el g1' }, f || q ? pathOf(path) : path.split('/').pop()), f ? h('span', { className: 'dim' }, FILE_STATES()[f.status]) : '');
     const has = (path) => !q || path.toLowerCase().includes(q);
     const changed = this.files.filter((f) => has(f.path)), notes = state.notes.filter((n) => n.workspaceId === this.ws);
     const tree = (dir, depth) => {
@@ -3586,12 +3600,13 @@ function renderFrame() {
   const shownSide = () => (drawer() ? shell.classList.contains('nav') : localStorage.side !== 'off');
   // A click on what is open closes it.
   const turn = (id) => { const same = panel === id && (view.page !== 'home' || id !== 'list'); panel = id; if (drawer()) shell.classList.toggle('nav', !(same && shownSide())); else localStorage.side = same && shownSide() ? 'off' : 'on'; render(); };
-  const spot = (name, label, onclick, on, extra = '') => h('button', { type: 'button', className: 'rb', title: label, 'aria-label': label, 'aria-pressed': String(!!on), 'data-id': name, onclick }, icon(name), extra);
-  const at = shownSide() ? panel : '';
+  const spot = (name, label, onclick, on, extra = '') => h('button', { type: 'button', className: 'rb' + (on === 'half' ? ' half' : ''), title: label, 'aria-label': label, 'aria-pressed': String(on === true), 'data-id': name, onclick }, icon(name), extra);
+  // One of them is lit: the overview, or else what the side bar has.
+  const at = shownSide() ? panel : '', lit = (id) => at === id && (view.page === 'home' ? 'half' : true);
   paint(rail, spot('layers', t('对话', 'Conversations'), () => turn('list'), at === 'list' && view.page !== 'home'),
-    spot('bell', calls.length ? t(`待处理：${calls.length} 个在等你`, `Waiting for you: ${calls.length}`) : t('待处理', 'Waiting for you'), () => turn('waiting'), at === 'waiting', calls.length ? h('span', { className: 'bdg' }, calls.length) : news.length ? h('span', { className: 'bdg dot1' }) : ''),
+    spot('bell', calls.length ? t(`等你处理：${calls.length} 个对话`, `Waiting for you: ${calls.length}`) : t('等你处理', 'Waiting for you'), () => turn('waiting'), lit('waiting'), calls.length ? h('span', { className: 'bdg' }, calls.length) : news.length ? h('span', { className: 'bdg fresh' }) : ''),
     spot('list', t('总览', 'Overview'), () => go('home'), view.page === 'home'),
-    spot('box', t('已归档', 'Archived'), () => turn('away'), at === 'away'),
+    spot('box', t('已归档', 'Archived'), () => turn('away'), lit('away')),
     spot('gauge', t('额度与账号', 'Usage and accounts'), accountsDialog),
     h('span', { className: 'g1' }),
     button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
