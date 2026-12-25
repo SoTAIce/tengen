@@ -59,7 +59,8 @@ type Hub struct {
 	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
 	crew   *crew
 
-	push atomic.Pointer[push]
+	push  atomic.Pointer[push]
+	syncs *syncs
 
 	mu       sync.Mutex
 	logins   map[string]Login // by agent
@@ -87,7 +88,7 @@ func NewHub(home string) (*Hub, error) {
 }
 
 func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) {
-	h := &Hub{feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
+	h := &Hub{syncs: newSyncs(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
 	err := h.recallNews()
@@ -180,6 +181,7 @@ type State struct {
 	Notes      []store.Note      `json:"notes"`
 	Accounts   []AgentAccounts   `json:"accounts"`
 	Checking   []string          `json:"checking,omitempty"` // workspaces whose check runs now
+	Sync       map[string]Sync   `json:"sync"`               // of repositories, as far as somebody has looked
 }
 
 func (h *Hub) Snapshot() State {
@@ -201,6 +203,7 @@ func (h *Hub) Snapshot() State {
 	})
 	st.Preparing, st.PrepError = h.prep.state()
 	st.Accounts = h.accounts()
+	st.Sync = h.syncs.all()
 	h.checkMu.Lock()
 	for id := range h.checking {
 		st.Checking = append(st.Checking, id)
@@ -419,6 +422,7 @@ func (h *Hub) RemoveRepo(id string) error {
 		return nil
 	})
 	if err == nil {
+		h.syncs.forget(id)
 		err = os.RemoveAll(h.recordDir(id))
 	}
 	if err == nil && repo.Folder {
@@ -800,6 +804,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	if !resume {
 		start.Past, _ = h.past(t, w, repo)
 		start.Check, start.AskFirst = repo.Check, repo.Ask
+		start.Remote = !repo.Folder && !repo.Scratch && gitx.RemoteOf(repo.Path, repo.BaseBranch).Name != ""
 	}
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
@@ -1352,6 +1357,7 @@ func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
 	}
 	out.Accepted = true
 	defer h.changed()
+	go h.lookAfter(repo)
 	return out, h.store.Update(func(d *store.Data) error {
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
 			w.Accepted, w.AcceptedAt = true, &now

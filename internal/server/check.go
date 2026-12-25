@@ -317,6 +317,7 @@ func (h *Hub) Undo(id string) error {
 	if err != nil {
 		return err
 	}
+	go h.lookAfter(repo)
 	if err := gitx.Follow(w.Path, again); err != nil { // the project is right, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the copy did not follow what was taken back:", err)
 	}

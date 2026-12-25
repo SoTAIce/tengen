@@ -107,7 +107,7 @@ const (
 // projectNote tells what holds for all work in a project.
 func projectNote(o Start) string {
 	check, ask := strings.TrimSpace(o.Check), strings.Join(strings.FieldsFunc(o.AskFirst, func(r rune) bool { return r == '\n' || r == '\r' }), "; ")
-	if check == "" && ask == "" {
+	if check == "" && ask == "" && !o.Remote {
 		return ""
 	}
 	s := projectEN
@@ -119,12 +119,18 @@ func projectNote(o Start) string {
 		if ask != "" {
 			s += "下面这些命令只有用户能同意，任务没有明确要求就不要运行，也不要换个写法绕过：" + ask + "。"
 		}
+		if o.Remote {
+			s += "不要自己 git push 或创建 PR：用户采用结果后，Tengen 会问用户要不要上传。只有用户明确要你上传时才例外。"
+		}
 	} else {
 		if check != "" {
 			s += " The check is `" + check + "`: run it yourself before you hand over a result. Tengen runs it once more when you stop and tells the user what came out. Do not change the check itself to make it pass."
 		}
 		if ask != "" {
 			s += " Only the user may agree to these commands. Do not run them unless the task clearly asks for it, and do not get around this by writing them in another way: " + ask + "."
+		}
+		if o.Remote {
+			s += " Do not git push or open a pull request yourself: once the user has applied the result, Tengen asks them whether to upload it. The exception is a user who clearly asks you to."
 		}
 	}
 	return "\n\n" + s

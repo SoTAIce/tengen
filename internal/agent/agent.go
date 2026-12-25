@@ -324,6 +324,7 @@ type Start struct {
 	Usage                  string // of the plans of the team, see TeamUsage
 	PlanFirst              bool
 	Agreed                 bool   // the user has approved a plan already
+	Remote                 bool   // the repository is somewhere else too, such as on GitHub
 	Models                 string // among which the lead chooses, see Choices
 	Records                bool   // the lead writes in the record of the project
 	Planning               bool   // only make a plan

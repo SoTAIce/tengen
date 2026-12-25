@@ -52,6 +52,13 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return nil, h.RemoveRepo(r.PathValue("id"))
 	}))
 
+	api.HandleFunc("POST /api/repos/{id}/look", handle(func(r *http.Request, in struct{ Ask bool }) (any, error) {
+		return h.Look(r.Context(), r.PathValue("id"), in.Ask)
+	}))
+	api.HandleFunc("POST /api/repos/{id}/update", handle(func(r *http.Request, _ struct{}) (any, error) { return h.Update(r.PathValue("id")) }))
+	api.HandleFunc("POST /api/repos/{id}/upload", handle(func(r *http.Request, in UploadTo) (any, error) {
+		return h.Upload(r.Context(), r.PathValue("id"), in)
+	}))
 	api.HandleFunc("GET /api/repos/{id}/check", handle(func(r *http.Request, _ struct{}) (any, error) {
 		repo, err := h.repo(r.PathValue("id"))
 		return map[string]string{"guess": guessCheck(repo.Path)}, err
@@ -304,9 +311,12 @@ func handle[In any](f func(*http.Request, In) (any, error)) http.HandlerFunc {
 }
 
 func reply(w http.ResponseWriter, out any, err error) {
+	var bad *gitx.SyncError
 	switch {
 	case errors.Is(err, errNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.As(err, &bad):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error(), "code": bad.Code, "detail": bad.Detail})
 	case err != nil:
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 	case out == nil:

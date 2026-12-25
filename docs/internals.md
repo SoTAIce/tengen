@@ -20,6 +20,12 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 `internal/server/brief.go` 把用户的原话、负责人的简报和完成条件、分工、各人的交接拼成一份背景，附在每个帮手的任务后面，用 `brief` 工具随时能取最新的；太长时从中间省略，`after` 里的帮手则给出完整交接；工具取回的是全文，每次一段。负责人不带内容调用 `brief`，也能取回这些，所以上下文被压缩后还能接上。`start` 的 `after` 要求前面的帮手已经完成并合并。负责人停下 1.5 秒后，`checkEnd` 检查有没有没取回的文件、没看过的页面，有就退回一次，没有才通知用户。没取回的文件按 Git 的共同祖先和上次合并的提交来算（`gitx.Pending`），所以合并后又改的也算；页面是否看过，看的是内容有没有变。没读的消息和没交差的帮手记在 `state.json` 里，重启后仍在。换负责人时（`handOver`），新的终端接过分工、简报、过程和全部帮手。`look` 工具（`internal/look`）用浏览器的开发者协议截图，不带窗口，用一次性的配置文件夹；`TENGEN_BROWSER` 可以指定浏览器。打开网页不需要用户批准，所以用 `--host-resolver-rules` 挡住本机和几个公共库以外的地址，免得网页把 agent 读到的内容带出去。
 
+## 更新和上传
+
+`internal/gitx/sync.go` 和 `internal/server/sync.go`。检查只执行 `fetch`，不动分支和文件；同一个仓库一分钟内最多自动检查一次，限时 20 秒，不拿 `repoMu`，也不会弹登录窗口。`Forward` 只快进：先查没提交的修改、做到一半的合并、子模块和 `filter=`，再用 `merge --ff-only --no-overwrite-ignore`，后一个参数很重要，Git 默认会直接覆盖被忽略的文件，例如 `.env`。中途失败时，只还原内容和新版完全相同的文件，其他的当作是用户刚写的。
+
+上传带着用户看到的那个提交（`head`），内容变了就不传。错误归成几个代码（`SyncError`），文字在 `web/app.js` 的 `syncWords`，里面不用 Git 的术语。远端地址里的口令在读取时就去掉。
+
 ## 分工
 
 `internal/server/plan.go`。人数的规则写在给负责人的说明里（`internal/agent/team.go` 的 `sizeZH`）。`plan` 工具的 `parts` 每行一个帮手，用 `::` 隔开各项，这样 MCP 和 shell 命令都能用同一种写法。提交的内容放在 `Proposal`，用户改过并同意后追加到 `Parts`，编号一直不变；`start` 只能按编号启动 `Parts` 里还没有人做的部分，agent 和型号以同意的为准，失败的可以重来。因此取消“先看分工”时，程序不限制人数，只有总上限。
