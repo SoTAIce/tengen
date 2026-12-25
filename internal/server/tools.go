@@ -195,6 +195,9 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 	if err != nil {
 		return "", err
 	}
+	if h.goesBack(t) {
+		return "", errRewinding
+	}
 	allowed := false
 	for _, x := range h.Tools(t) {
 		allowed = allowed || x.Name == name

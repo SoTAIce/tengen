@@ -541,7 +541,7 @@ func TestGoBackInterrupted(t *testing.T) {
 	h := e.hub
 	x := h.marks.of(e.ws.ID)
 	places := must(h.markPlaces(e.ws.ID, "s", time.Minute))
-	if err := h.marks.begin(e.ws.ID, going{"s", places, history{}}); err != nil {
+	if err := h.marks.begin(e.ws.ID, going{ID: "s", Before: places}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.turnBack(x.Marks[1].Places, nil); err != nil || e.files() == files {
@@ -562,7 +562,7 @@ func TestGoBackInterrupted(t *testing.T) {
 	w, _, _ := h.workspace(e.ws.ID)
 	next := h.marks.of(e.ws.ID)
 	h.marks.edit(e.ws.ID, func(y *history) { *y = x })
-	h.marks.begin(e.ws.ID, going{w.Back, next.Shelf.Places, next})
+	h.marks.begin(e.ws.ID, going{ID: w.Back, Before: next.Shelf.Places, Next: next})
 	h.Close()
 	e.start()
 	<-e.hub.marks.mended
@@ -598,8 +598,8 @@ func TestGoBackInSeveralRepos(t *testing.T) {
 	}
 }
 
-// What a lead has agreed on goes back with the rest, but only as long as it
-// has no helpers.
+// What a lead has agreed on goes back with the rest. A helper of which nobody
+// knows how it was then is in the way.
 func TestGoBackOfLead(t *testing.T) {
 	e := rewindable(t, false, NewTask{Prompt: "echo 1 > one; echo ok", Lead: &store.Member{Agent: "claude"}, Team: []store.Member{{Agent: "codex"}}})
 	lead := e.chat()[0].Terminal
@@ -630,7 +630,7 @@ func TestGoBackOfLead(t *testing.T) {
 		d.Terminals = append(d.Terminals, &store.Terminal{ID: "h", WorkspaceID: e.ws.ID, Parent: lead, Agent: "codex"})
 		return nil
 	})
-	if err := e.back(1, BackTo{}); err == nil || !strings.Contains(err.Error(), "helpers") {
+	if err := e.back(1, BackTo{}); err == nil || !strings.Contains(err.Error(), "how the team was") {
 		t.Error(err)
 	}
 }

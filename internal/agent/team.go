@@ -73,7 +73,7 @@ func Known(id string) string {
 }
 
 // Every note begins with one of these, by which WithoutNote finds it.
-var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, reposEN, reposZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH, onceEN, onceZH, overEN, overZH}
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, reposEN, reposZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH, onceEN, onceZH, overEN, overZH, backEN, backZH}
 
 const (
 	newBriefEN = "[Tengen] The brief of your team has changed since your last task. This one holds now:"
@@ -113,6 +113,30 @@ func DoAgain(request, note string, said []string, over bool) string {
 		rest += "\n\n" + pick(onceEN, onceZH) + "\n\n- " + strings.Join(said, "\n- ")
 	}
 	return ask + rest
+}
+
+const (
+	backEN = "[Tengen] The user has taken the whole team back to an earlier moment. You were in the middle of this request then, but do not remember what you had done for it."
+	backZH = "[Tengen] 用户让整个团队退回到了之前的某一刻。那时你正做到这个要求的一半，但你已经不记得做过什么。"
+)
+
+// BackAt is a request that a lead gets once more, because its team goes on from
+// the middle of it. stands is what the team has done by then.
+func BackAt(request string, said []string, stands string) string {
+	ask, _, _ := strings.Cut(request, "\n\n"+backEN)
+	ask, _, _ = strings.Cut(ask, "\n\n"+backZH)
+	if isChinese(ask + strings.Join(said, "")) {
+		s := ask + "\n\n" + backZH + "下面写的都已经做过了，不要再做一遍，也不要为同一件活再找帮手。之后发生的事都不算数。\n\n- 正在做的帮手已经从头开始做它手上的活。\n- 你自己的文件和那一刻一样，可能停在一半，改之前先看一遍。\n- 先用 wait 看有没有新消息，再接着做。"
+		if len(said) > 0 {
+			s += "\n\n你做的时候，用户还说过：\n\n- " + strings.Join(said, "\n- ")
+		}
+		return s + "\n\n" + stands
+	}
+	s := ask + "\n\n" + backEN + " All that follows is done already: do not do it again, and start no other helper for the same part. What happened later does not count.\n\n- Helpers that are at work have begun their present piece from its beginning.\n- Your own files are as they were at that moment and may be half done. Look through them before you change them.\n- Call wait for news first, then go on."
+	if len(said) > 0 {
+		s += "\n\nWhile you worked on it the user also said:\n\n- " + strings.Join(said, "\n- ")
+	}
+	return s + "\n\n" + stands
 }
 
 const renamed = "[Tengen] The command narwhal is called tengen now."

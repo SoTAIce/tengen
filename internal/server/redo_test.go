@@ -449,7 +449,7 @@ func TestRedoInterrupted(t *testing.T) {
 	for _, w := range []store.Workspace{r.copied, r.home} {
 		places[w.ID] = must(h.markPlace(w, "s", time.Minute))
 	}
-	if err := h.marks.begin(r.copied.ID, going{"s", places, history{}}); err != nil {
+	if err := h.marks.begin(r.copied.ID, going{ID: "s", Before: places}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.swapFiles(r, RedoTo{}, &shelf{ID: "s"}, r.mark.Places[r.copied.ID]); err != nil || e.all(one) == was {

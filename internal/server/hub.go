@@ -490,10 +490,9 @@ func (h *Hub) RemoveRepo(id string) error {
 		return fmt.Errorf("remove its %d workspace(s) first", linked)
 	}
 	h.stopWorkspace(main)
-	if s := h.marks.of(main).Shelf; s != nil {
-		h.forgetShelved(main, s)
+	if w, repo, err := h.workspace(main); err == nil {
+		h.forgetMarks(w, repo)
 	}
-	h.marks.forget(main)
 	defer h.changed()
 	err = h.store.Update(func(d *store.Data) error {
 		dropWorkspace(d, main)
@@ -1196,7 +1195,7 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 		if rest, ok := strings.CutPrefix(t.Ask, "[Narwhal] "); ok { // our name in older conversations
 			t.Ask = "[Tengen] " + rest
 		}
-		if n := len(out); n > 0 && (t.Ask == wakeText || strings.HasPrefix(t.Ask, compactedText) || strings.HasPrefix(t.Ask, notYet)) {
+		if n := len(out); n > 0 && (agent.WithoutNote(t.Ask) == wakeText || strings.HasPrefix(t.Ask, compactedText) || strings.HasPrefix(t.Ask, notYet)) {
 			if t.Answer != "" {
 				out[n-1].Answer = t.Answer
 			}
@@ -1318,6 +1317,8 @@ func (h *Hub) relaunch(t store.Terminal, resume bool) error {
 // Restart runs a stopped terminal again, either reopening its conversation or
 // from the beginning.
 func (h *Hub) Restart(id string, resume bool) error {
+	h.teamMu.Lock() // before the other one, as everywhere
+	defer h.teamMu.Unlock()
 	h.startMu.Lock()
 	defer h.startMu.Unlock()
 	t, err := h.terminal(id)
@@ -1339,8 +1340,8 @@ func (h *Hub) Restart(id string, resume bool) error {
 	if err := h.editTerminal(id, func(x *store.Terminal) { x.StartedAt, x.SessionID = t.StartedAt, t.SessionID }); err != nil {
 		return err
 	}
-	if t.Prompt != "" {
-		h.mark(t)
+	if t.Prompt != "" && t.Parent == "" {
+		h.markPiece(t, "")
 	}
 	return h.relaunch(t, false)
 }

@@ -73,6 +73,7 @@ type Event struct {
 	Helper string `json:"helper"`
 	Text   string `json:"text"`
 	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why; "limit" for one that failed because its plan is used up
+	Mark   string `json:"mark,omitempty"` // with which the user can go back to right after this
 }
 
 // Aside is a question that an agent has answered beside its work. Its own
@@ -128,6 +129,7 @@ type Rewound struct {
 	Turns int       `json:"turns"`           // how many requests
 	Files bool      `json:"files"`           // the files went back as well
 	Again bool      `json:"again,omitempty"` // a helper does something again
+	Team  bool      `json:"team,omitempty"`  // it was to a moment in the work of a team, which goes on from there
 }
 
 // Part is a piece of a task that a lead wants to give to a helper.

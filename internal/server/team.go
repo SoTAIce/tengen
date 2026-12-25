@@ -50,6 +50,8 @@ type crew struct {
 	redoing map[string]bool     // helpers whose work is put away, so nobody is told how it ended
 	spoken  map[string][]string // by the user to a lead that waits for its helpers
 	starts  map[string]bool     // leads to start again for news, because the user is involved
+	back    map[string]bool     // leads whose whole team goes back just now
+	had     map[string][]string // names of helpers that a lead may start twice by mistake, by workspace
 }
 
 type question struct {
@@ -58,7 +60,7 @@ type question struct {
 }
 
 func newCrew() *crew {
-	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, stopped: map[string]bool{}, redoing: map[string]bool{}, spoken: map[string][]string{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, stopped: map[string]bool{}, redoing: map[string]bool{}, spoken: map[string][]string{}, judging: map[string]*pending{}, guarded: map[string]bool{}, back: map[string]bool{}, had: map[string][]string{}}
 }
 
 func (c *crew) question(id string) string {
@@ -185,6 +187,14 @@ func (h *Hub) helper(lead, id string) (store.Terminal, error) {
 
 func label(t store.Terminal) string { return t.ID + " (" + t.Agent + ", " + t.Name + ")" }
 
+// goesBack tells whether the whole team of an agent goes back just now.
+func (h *Hub) goesBack(t store.Terminal) bool {
+	top := h.top(t).ID
+	h.crew.mu.Lock()
+	defer h.crew.mu.Unlock()
+	return h.crew.back[top]
+}
+
 func (h *Hub) isActive(id string) bool {
 	h.crew.mu.Lock()
 	defer h.crew.mu.Unlock()
@@ -194,9 +204,13 @@ func (h *Hub) isActive(id string) bool {
 // claim marks a helper as busy. startMu of the crew is its lock, so two calls
 // cannot both pass the limit.
 func (h *Hub) claim(lead store.Terminal, id string) error {
-	all, everyone := h.helpers(lead.ID), h.crewOf(h.top(lead).ID)
+	top := h.top(lead).ID
+	all, everyone := h.helpers(lead.ID), h.crewOf(top)
 	h.crew.mu.Lock()
 	defer h.crew.mu.Unlock()
+	if h.crew.back[top] {
+		return errRewinding
+	}
 	busy := 0
 	for _, t := range all {
 		if h.crew.active[t.ID] {
@@ -255,8 +269,7 @@ func (h *Hub) recallNews() error {
 		for _, t := range d.Terminals {
 			lead := store.Find(d.Terminals, func(x *store.Terminal) bool { return x.ID == t.Parent })
 			if t.Owes && lead != nil {
-				lead.Log = append(lead.Log, store.Event{At: time.Now(), Kind: "failed", Helper: t.ID, Text: interrupted})
-				lead.News = append(lead.News, "Helper "+label(*t)+" was interrupted: "+interrupted+", so it has not answered. Its files are as it left them. Let it go on with message, or give the part to another one.")
+				noteInterrupted(lead, *t, interrupted)
 			}
 			t.Owes = false
 		}
@@ -267,6 +280,11 @@ func (h *Hub) recallNews() error {
 		}
 		return nil
 	})
+}
+
+func noteInterrupted(lead *store.Terminal, t store.Terminal, why string) {
+	lead.Log = append(slices.Clip(lead.Log), store.Event{At: time.Now(), Kind: "failed", Helper: t.ID, Text: why})
+	lead.News = append(slices.Clip(lead.News), "Helper "+label(t)+" was interrupted: "+why+", so it has not answered. Its files are as it left them. Let it go on with message, or give the part to another one.")
 }
 
 // follow makes another terminal the lead of a team. What is under way goes on
@@ -354,6 +372,9 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		a.Name = first
 	}
 	a.Name = shorten(a.Name, 40)
+	if h.hadAlready(lead, a.Name) {
+		return "", fmt.Errorf("a helper %q was started for this already, before the user went back. See with brief what it has done or does, and use that. If you really need another one, call start once more", a.Name)
+	}
 	h.teamMu.Lock() // the copies of the lead and its helpers change one at a time
 	defer h.teamMu.Unlock()
 	if len(h.crewOf(h.top(lead).ID)) >= maxHelpers {
@@ -394,6 +415,19 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		in = " of " + a.Repo
 	}
 	return "Started helper " + label(t) + ". It works in its own copy" + in + " with your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
+}
+
+// hadAlready tells a lead once, after its team went back, that it has a helper
+// of this name.
+func (h *Hub) hadAlready(lead store.Terminal, name string) bool {
+	c := h.crew
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i := slices.Index(c.had[lead.WorkspaceID], name)
+	if i >= 0 {
+		c.had[lead.WorkspaceID] = slices.Delete(c.had[lead.WorkspaceID], i, i+1)
+	}
+	return i >= 0
 }
 
 // choosesModel tells whether a lead may choose among the models of an agent. The
@@ -445,7 +479,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 			x.Team[i].As = "" // the parts are given out
 		}
 	}
-	h.markPiece(x)
+	h.markPiece(x, a.Task)
 	t, err := h.OpenTerminal(x, repo.Setup)
 	if err != nil {
 		h.RemoveWorkspace(copied.ID, true)
@@ -549,6 +583,9 @@ func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 				text += "\n\nFiles changed in its copy: " + strings.Join(names, ", ") + "\nMerge this helper to take them over."
 			}
 		}
+		h.teamMu.Lock()
+		h.markNode("done", lead, t.ID, text)
+		h.teamMu.Unlock()
 	}
 	h.tell(lead, text, t.ID)
 }
@@ -836,10 +873,12 @@ func (h *Hub) TellHelper(id, text string) error {
 		return errors.New("this agent is nobody's helper")
 	}
 	x, _ := h.view(id)
-	if x.Running && x.Status.State == status.Blocked {
+	switch {
+	case x.Rewinding:
+		return errRewinding
+	case x.Running && x.Status.State == status.Blocked:
 		return errors.New("the agent waits for an answer first")
-	}
-	if x.Compacting {
+	case x.Compacting:
 		return errCompacting
 	}
 	inform := func(news string) {
@@ -951,7 +990,9 @@ func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err er
 		return "", err
 	}
 	if now, err := h.terminal(t.ID); err == nil {
-		h.markPiece(now)
+		h.teamMu.Lock()
+		h.markPiece(now, text)
+		h.teamMu.Unlock()
 	}
 	if now, err := h.terminal(lead.ID); err == nil {
 		text += h.changedBrief(now, t, time.Now())
@@ -981,6 +1022,9 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 	}
 	h.teamMu.Lock()
 	defer h.teamMu.Unlock()
+	if h.goesBack(lead) {
+		return "", errRewinding
+	}
 	if err := errors.Join(gitx.Save(w.Path), gitx.Save(copied.Path)); err != nil {
 		return "", err
 	}
@@ -1029,6 +1073,7 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 		return "This helper has no changes that you do not have already.", nil
 	}
 	h.note(lead.ID, id, "merge", strings.Join(files, ", "))
+	h.markNode("merge", lead.ID, id)
 	text := "Now in your folder: " + strings.Join(files, ", ")
 	if w.With != "" {
 		text = "Now in " + w.Path + ": " + strings.Join(files, ", ")

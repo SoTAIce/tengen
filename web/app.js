@@ -145,13 +145,16 @@ function explain(s) {
     [/^it took too long$/, () => t('等了太久没有答完。', 'It took too long.')],
     [/^(stopped|the answer was closed)$/, () => t('没有答完就停了。', 'It was stopped before the answer.')],
     [/^it did not stop its work/, () => t('它没有停下手上的事，所以没压缩。', 'It did not pause its work, so nothing was summarized.')],
-    [/^this conversation has helpers, it cannot go back/, () => t('这个对话有帮手，暂时还不能退回。', 'This conversation has helpers. It cannot go back yet.')],
+    [/^it is not known how the team was at that time/, () => t('没有存下团队当时的样子（旧版本里说的话，或文件太多），退不到那里。可以只让一个帮手重做。', 'How the team was at that time was not kept, because it was in an older version or there were too many files. You can still have one helper do its part again.')],
+    [/^a helper still answers a question beside its work/, () => t('有帮手还在回答“顺便问”，等它答完。', 'A helper still answers a question on the side. Wait until it is done.')],
+    [/^the conversation of (.*) is not there any more/, (m) => t(`${m[1]} 当时的对话记录已经被清理，退不到那里。`, `The record of what ${m[1]} said is gone, so the team cannot go back there.`)],
+    [/^the conversation of (.*) could not go back/, (m) => t(`${m[1]} 没能退回对话，所以什么都没有改。正在做的已经停下，说一句“继续”就会接着做。`, `The conversation of ${m[1]} could not go back, so nothing has changed. Whoever was at work has stopped. Say “go on” to continue.`)],
     [/^it goes back to an earlier message/, () => t('正在退回，等一下。', 'It goes back right now. Wait a moment.')],
     [/^a check is still going on/, () => t('正在检查，等检查完再退回。', 'A check is still going on. Wait until it is done.')],
     [/^the agent is still at work, stop it first/, () => t('它还在干活，先停下它。', 'It is still at work. Stop it first.')],
     [/^something was applied since then/, () => t('这之后的改动已经采用，要先撤销采用。', 'Something was applied since then. Take that back first.')],
     [/^the files cannot go back/, () => t('文件退不了，只能退对话。再点一次“回到这里”。', 'The files cannot go back, only the conversation. Choose “Go back here” again.')],
-    [/^this message is not in the conversation any more/, () => t('这句话已经不在对话里了。', 'This message is not in the conversation any more.')],
+    [/^this message is not in the conversation any more/, () => t('这个位置已经不在对话里了。', 'This is not in the conversation any more.')],
     [/^the earlier conversation is not there any more/, () => t('原来的对话记录已经被清理，恢复不了。', 'The record of the earlier conversation is gone, so it cannot come back.')],
     [/^there is nothing to bring back/, () => t('没有可以恢复的内容。', 'There is nothing to bring back.')],
     [/^the next message begins a new conversation here/, () => t('先在对话里说一句，它会从那里重新开始。', 'Say something in the conversation first. It begins anew with that.')],
@@ -973,25 +976,41 @@ const short = (n) => (n < 1000 ? String(n) : n < 9950 ? (n / 1000).toFixed(1) + 
 const spent = (n) => (n ? short(n.in + n.out) + ' token' : '');
 const tokenHint = (n) => (n ? t(`新输入 ${n.in.toLocaleString()}，输出 ${n.out.toLocaleString()}；另有缓存输入 ${n.cached.toLocaleString()}`, `${n.in.toLocaleString()} new input, ${n.out.toLocaleString()} output; ${n.cached.toLocaleString()} cached input besides`) : '');
 
-// backDialog goes back to before something the user has said, or without that
-// brings back what was put away.
+// atMoment says in a few words when that was: right after a helper has handed
+// over, or after its files were taken over.
+const atMoment = (m) => { const y = state.terminals.find((z) => z.id === m.helper), who = y ? roleName(y) : t('帮手', 'Helper'); return m.kind === 'merge' ? t(`取回 ${who} 的文件之后`, `After the files of ${who} were taken over`) : t(`${who} 交回之后`, `After ${who} handed over`); };
+
+// momentsView lists where a team can go back to.
+async function momentsView(talk) {
+  const list = await act(null, () => api('GET', `/workspaces/${talk.ws}/moments`));
+  if (!list) return;
+  if (!list.length) return toast(t('还没有可以退回的位置。有帮手交回结果后就有了。', 'There is nowhere to go back to yet. The first is when a helper hands over.'));
+  const row = (m) => { const y = state.terminals.find((z) => z.id === m.helper); return h('li', {}, h('button', { type: 'button', className: `mo1 ${m.kind === 'you' ? 'said' : m.kind} ${y?.agent || ''}`, onclick: () => { d.close(); backDialog(talk, m.kind === 'you' ? { terminal: m.terminal, id: m.turn } : m); } },
+    h('i', {}), h('span', { className: 'mot' }, h('b', { className: 'el' }, m.kind === 'you' ? t('你说这句话之前', 'Before you said this') : atMoment(m)), h('small', { className: 'dim el' }, plain(m.text || ''))), h('span', { className: 'num dim' }, when(m.at)))); };
+  const d = dialog(t('退回到哪里？', 'Go back to where?'), [h('p', { className: 'dim', style: 'margin:0' }, t('整个团队一起回到那个时候，文件也是。先看清楚会变什么，再决定。', 'The whole team is as it was then, and so are the files. You see what changes before you decide.')), h('ol', { className: 'mos' }, list.map(row))], '', null, 'back2');
+}
+
+// backDialog goes back to before something the user has said or, with a mark, to
+// a moment in the work of a team. Without either it brings back what was put away.
 async function backDialog(talk, y) {
-  const { ws } = talk, at = y ? { terminal: y.terminal, turn: y.id } : {};
+  const { ws } = talk, at = y?.mark ? { mark: y.mark } : y ? { terminal: y.terminal, turn: y.id } : {};
   const v = await act(null, () => api('GET', `/workspaces/${ws}/back?${new URLSearchParams(at)}`));
   if (!v) return;
   const files = h('input', { type: 'checkbox', checked: !v.noFiles, disabled: !!v.noFiles || !y, onchange: () => draw() }), what = h('p', { style: 'margin:0' }), note = h('p', { className: 'dim', style: 'margin:0' });
   const undo = () => v.applied && files.checked;
   const go = (more) => api('POST', `/workspaces/${ws}/back`, { ...at, files: files.checked, stop: v.working, undo: undo(), ...more });
   const done = () => {
-    if (y) { const { box } = talk; box.value = v.ask + (box.value ? '\n\n' + box.value : ''); box.focus(); }
+    if (y && !y.mark) { const { box } = talk; box.value = v.ask + (box.value ? '\n\n' + box.value : ''); box.focus(); }
     talk.sent = null;
     talk.follow.back();
     talk.load();
     return true;
   };
   const why = /folder itself/.test(v.noFiles) ? t('它直接在你的文件夹里工作，所以文件不会动。', 'It works in your folder itself, so the files stay as they are.') : /did not go back/.test(v.noFiles) ? t('上次只退了对话，所以文件不会动。', 'Only the conversation went back, so the files stay as they are.') : t('这句话没有存文件，只能退对话。', 'The files were not kept before this message. Only the conversation can go back.');
-  const d = dialog(y ? t('回到这句话之前？', 'Go back to before this message?') : t('恢复退回前的样子？', 'Bring back what was put away?'), [what,
-    y ? h('label', { className: 'check1' }, files, t('文件也一起退回', 'The files go back as well')) : '', note],
+  const names = (l) => l.join(t('、', ', ')), fate = (label, l, more = '') => (l?.length ? [h('dt', {}, label), h('dd', {}, names(l), more ? h('span', { className: 'dim' }, more) : '')] : '');
+  const crew = v.team ? h('dl', { className: 'fate' }, fate(t('保留成果', 'Keep their results'), v.keep), fate(t('重做手上的活', 'Begin again'), v.again, v.spend ? t(`（上次用了约 ${short(v.spend)} token）`, ` (took about ${short(v.spend)} tokens)`) : ''), fate(t('回来', 'Come back'), v.return), fate(t('收起', 'Put away'), v.away)) : '';
+  const d = dialog(y?.mark ? t(`退回到“${atMoment(y)}”？`, `Go back to right a${atMoment(y).slice(1)}?`) : y ? t('回到这句话之前？', 'Go back to before this message?') : t('恢复退回前的样子？', 'Bring back what was put away?'), [what, crew,
+    y && !v.team ? h('label', { className: 'check1' }, files, t('文件也一起退回', 'The files go back as well')) : '', note],
   '…', async (b) => {
     b.disabled = true; b.textContent = t('正在退回…', 'Going back…');
     try { await go(); return done(); } catch (e) {
@@ -1003,9 +1022,9 @@ async function backDialog(talk, y) {
   const submit = d.querySelector('.btn.p');
   const draw = () => {
     const n = files.checked && v.files ? t(`（${v.files} 个文件会变）`, ` (${v.files} ${v.files > 1 ? 'files change' : 'file changes'})`) : '';
-    what.textContent = y ? t(`${v.turns > 1 ? `从这句话开始的 ${v.turns} 轮对话` : '这一轮对话'}会收起${files.checked ? `，文件回到当时的样子${n}` : ''}。这句话会放回输入框。`, `${v.turns > 1 ? `The ${v.turns} rounds from here on are` : 'This round is'} put away${files.checked ? `, and the files are as they were then${n}` : ''}. The message goes back into the box.`)
+    what.textContent = y?.mark ? t(`整个团队和文件回到当时的样子${n}。负责人从那一轮的开头重新来，但会知道当时已经做完了哪些。`, `The whole team and its files are as they were then${n}. The lead begins that round again, and is told what was done by then.`) : v.team && !y ? t(`对话、团队和文件${n}回到退回之前。${v.turns ? `现在新说的 ${v.turns} 轮会收起。` : ''}`, `The conversation, the team and the files${n} are as before you went back. ${v.turns ? `What was said since then (${v.turns}) is put away.` : ''}`) : y ? t(`${v.turns > 1 ? `从这句话开始的 ${v.turns} 轮对话` : '这一轮对话'}会收起${files.checked ? `，文件回到当时的样子${n}` : ''}。这句话会放回输入框。`, `${v.turns > 1 ? `The ${v.turns} rounds from here on are` : 'This round is'} put away${files.checked ? `, and the files are as they were then${n}` : ''}. The message goes back into the box.`)
       : t(`对话${files.checked ? `和文件${n}` : ''}回到退回之前。${v.turns ? `现在新说的 ${v.turns} 轮会收起。` : ''}`, `The conversation${files.checked ? ` and the files${n} are` : ' is'} as before you went back. ${v.turns ? `What was said since then (${v.turns}) is put away.` : ''}`);
-    note.textContent = [v.working ? t('它还在干活，会先停下。', 'It is still at work and will be stopped first.') : '', undo() ? t('这之后的改动已经采用，会先从项目里撤销。', 'What was applied since then is taken out of the project first.') : '',
+    note.textContent = [v.working ? v.team ? t('还有人在干活，会先停下。', 'Some are still at work and will be stopped first.') : t('它还在干活，会先停下。', 'It is still at work and will be stopped first.') : '', v.rests ? t('当时正在做的不会自动接着做，恢复后说一句“继续”就行。', 'Whoever was at work then does not go on by itself. Say “go on” afterwards.') : '', undo() ? t('这之后的改动已经采用，会先从项目里撤销。', 'What was applied since then is taken out of the project first.') : '',
       v.noFiles ? why : files.checked ? t('依赖包等被 Git 忽略的文件不会变。', 'Files that Git ignores, such as dependencies, stay.') : '', v.turns || y ? t('之后可以恢复。', 'You can undo this.') : ''].filter(Boolean).join(t('', ' '));
     const act1 = y ? t('退回', 'Go back') : t('恢复', 'Bring back');
     submit.textContent = undo() ? t(`撤销采用并${act1}`, `Undo and ${act1.toLowerCase()}`) : v.working ? t(`停下并${act1}`, `Stop and ${act1.toLowerCase()}`) : act1;
@@ -1102,7 +1121,7 @@ function story(steps, events) {
     else {
       const asked = !p.mine && ['reply', 'you-reply'].includes(p.kind) && rows.findLast((r) => r.kind === 'ask' && r.who[0] === p.helper && !r.reply);
       if (asked) Object.assign(asked, { reply: p.text, byUser: p.kind === 'you-reply' });
-      else rows.push({ id: 'e' + p.at + p.kind + p.helper, with: p.with, kind: p.kind, who: [p.helper], text: p.text, at: p.at, mine: p.mine });
+      else rows.push({ id: 'e' + p.at + p.kind + p.helper, node: p.mark, with: p.with, kind: p.kind, who: [p.helper], text: p.text, at: p.at, mine: p.mine });
     }
   }
   return rows;
@@ -1186,7 +1205,7 @@ class Round {
     if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
     const first = this.live === undefined;
     this.live = o.live;
-    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), y.back && !talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('回到说这句话之前，对话和文件一起', 'Back to before this message, the conversation and the files'), onclick: () => backDialog(talk, y) }, icon('undo'), t('回到这里', 'Go back here')) : y.back && talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('只让它重做这件活，其他帮手不受影响', 'Have only this helper do this again'), onclick: () => redoDialog(talk, y) }, icon('again'), t('重做', 'Do again')) : '', o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, wsOf(talk.ws)?.rewound?.team && Math.abs(ms(y.start) - ms(wsOf(talk.ws).rewound.at)) < 60e3 ? t('负责人从退回的地方接着做', 'The lead goes on from where it went back to') : /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), y.back && !talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('回到说这句话之前，对话和文件一起', 'Back to before this message, the conversation and the files'), onclick: () => backDialog(talk, y) }, icon('undo'), t('回到这里', 'Go back here')) : y.back && talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('只让它重做这件活，其他帮手不受影响', 'Have only this helper do this again'), onclick: () => redoDialog(talk, y) }, icon('again'), t('重做', 'Do again')) : '', o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
       o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '',
       o.recalled ? h('button', { type: 'button', className: 'recalled dim', title: t('查看项目记录', 'See the project record'), onclick: () => recordView(repoOf(wsOf(talk.ws))) }, icon('list'), t(`带上了项目记录（最近 ${o.recalled} 条）`, `Was told the project record (latest ${o.recalled})`)) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
@@ -1197,7 +1216,7 @@ class Round {
     const settled = rows.findLastIndex((r, n) => r.steps && n !== going);
     const added = keep(this.rows, rows.map((r, n) => {
       const age = n === going ? 'live' : o.live && n === settled ? 'recent' : 'past';
-      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed', 'redo', 'redo-undone'].includes(r.kind) && !r.mine || /^compact/.test(r.kind) && (r.mine || !r.who?.[0]) ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live))))];
+      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed', 'redo', 'redo-undone'].includes(r.kind) && !r.mine || /^compact/.test(r.kind) && (r.mine || !r.who?.[0]) ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live), r.node && !r.mine && !talk.child && !x.parent ? h('button', { type: 'button', className: 'bk bk2', title: t('整个团队退回到这一步', 'The whole team goes back to this moment'), onclick: () => backDialog(talk, { mark: r.node, kind: r.kind, helper: r.who[0] }) }, icon('undo'), t('退回到这里', 'Go back here')) : '')))];
     }));
     if (!first) talk.follow.news(added);
     const hide = o.live ? Math.max(0, rows.length - 8) : 0, early = hide > 1 ? hide : 0;
@@ -1269,7 +1288,7 @@ function eventRow(r, y, x, live) {
     case 'model': { const [name, why] = chosen(r.text); return line('', chips, t('换成 ', 'goes on with ') + name, h('span', { className: 'el dim' }, why)); }
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
-    case 'failed': return r.text === 'The user has stopped it' ? line('', t('你停止了', 'You stopped'), chips) : r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, r.with === 'limit' ? t('额度用完了，没有做完', 'ran out of its plan') : t('没有完成', 'did not finish'), text());
+    case 'failed': return r.text === 'The user has stopped it' ? line('', t('你停止了', 'You stopped'), chips) : r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : r.text === 'the user went back to an earlier moment' ? line('', chips, h('span', { className: 'dim' }, t('退回时停下了，还没有做完', 'was stopped when you went back, and is not finished'))) : line('bad1', chips, r.with === 'limit' ? t('额度用完了，没有做完', 'ran out of its plan') : t('没有完成', 'did not finish'), text());
     case 'tell': return line('', t('告诉', 'Told'), chips, colon, text());
     case 'stop': return line('', t('叫停了', 'Stopped'), chips, r.text ? colon : '', text('dim'));
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
@@ -1277,6 +1296,7 @@ function eventRow(r, y, x, live) {
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
     case 'you-more': return line('', t('你让', 'You gave'), chips, t('接着做', 'more to do') + colon, text());
     case 'redo': return line('', t('你让', 'You had'), chips, t('重做', 'begin again'), r.text ? colon : '', text());
+    case 'resume': return line('', chips, h('span', {}, t('从头重做手上的活', 'begins its task again')));
     case 'redo-undone': return line('', t('你恢复了', 'You brought back the earlier result of'), chips, t('重做之前的成果', ''));
     default: return line('', r.kind === 'more' ? t('追加给', 'Told') : t('回复', 'Answered'), chips, colon, text());
   }
@@ -1725,7 +1745,7 @@ class Talk {
     });
     // What the user went back behind, where it was.
     const back = (!this.child || w.parent) && w.rewound, redone = back && back.again, undoing = this.child ? redoDialog : backDialog;
-    if (back) entries.splice(entries.findLastIndex(([k]) => k === 't' + (turns.filter((y) => ms(y.start) < ms(back.at)).length - 1) || /^a/.test(k) && ms(k.slice(1)) < ms(back.at)) + 1, 0, ['back', back.at + back.turns + lang, () => h('p', { className: 'dim bk1' }, icon('undo'), redone ? t(`已重做，收起了${back.turns ? ` ${back.turns} 轮` : '之前的成果'}`, `Began again, ${back.turns ? `${back.turns} ${back.turns > 1 ? 'rounds' : 'round'}` : 'the earlier result'} put away`) : this.child ? t('已恢复之前的成果，收起了重做的部分', 'The earlier result is back, what came after it is put away') : back.turns ? t(`已退回，收起了 ${back.turns} 轮`, `Went back, ${back.turns} ${back.turns > 1 ? 'rounds' : 'round'} put away`) : t('已恢复，收起了几处文件改动', 'Brought back, some changes to files are put away'), ' · ', h('button', { type: 'button', className: 'link1', onclick: () => undoing(this) }, this.child && !redone ? t('换回来', 'Switch back') : t('恢复', 'Undo')))]);
+    if (back) entries.splice(entries.findLastIndex(([k]) => k === 't' + (turns.filter((y) => ms(y.start) < ms(back.at)).length - 1) || /^a/.test(k) && ms(k.slice(1)) < ms(back.at)) + 1, 0, ['back', back.at + back.turns + lang, () => h('p', { className: 'dim bk1' }, icon('undo'), redone ? t(`已重做，收起了${back.turns ? ` ${back.turns} 轮` : '之前的成果'}`, `Began again, ${back.turns ? `${back.turns} ${back.turns > 1 ? 'rounds' : 'round'}` : 'the earlier result'} put away`) : this.child ? t('已恢复之前的成果，收起了重做的部分', 'The earlier result is back, what came after it is put away') : back.team ? t('整个团队已退回，之后的成果收起来了', 'The whole team went back, and what came after is put away') : back.turns ? t(`已退回，收起了 ${back.turns} 轮`, `Went back, ${back.turns} ${back.turns > 1 ? 'rounds' : 'round'} put away`) : t('已恢复，中间的改动收起来了', 'Brought back, the changes in between are put away'), ' · ', h('button', { type: 'button', className: 'link1', onclick: () => undoing(this) }, this.child && !redone ? t('换回来', 'Switch back') : t('恢复', 'Undo')))]);
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
     if (this.turns && !turns.length && !back && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
@@ -2394,6 +2414,18 @@ class Lane {
   }
 }
 
+// nodes stands below the lanes, with the moments that the team can go back to.
+function nodes(node, x, r, sec) {
+  const at = (x.log || []).filter((e) => e.mark && ms(e.at) >= r.from - 1000 && ms(e.at) < r.next), key = JSON.stringify([at.map((e) => [e.mark, sec(ms(e.at)).toFixed(1)]), r.from, at.map((e) => state.terminals.find((z) => z.id === e.helper)?.name), lang]);
+  const el = node || h('div', { className: 'rail1' }), talk = () => talks.get(x.workspaceId);
+  el.hidden = !at.length;
+  if (el.key === key) return el;
+  el.key = key;
+  paint(el, icon('undo'), h('button', { type: 'button', className: 'lnm link1', title: t('列出整个团队可以退回的位置', 'All moments that the team can go back to'), onclick: () => momentsView(talk()) }, t('退回到…', 'Go back…')),
+    h('span', { className: 'dots' }, at.map((e, i) => { const m = { mark: e.mark, kind: e.kind, helper: e.helper }, who = state.terminals.find((z) => z.id === e.helper); return h('button', { type: 'button', className: `dot1 ${e.kind} ${who?.agent || ''}`, style: `left:max(${at.slice(Math.max(0, i - 5), i + 1).reverse().map((q, k) => `${sec(ms(q.at)).toFixed(1)} / var(--range) * 100% + ${k * 13}px`).join(',')})`, title: atMoment(m), 'aria-label': t('退回到', 'Go back to') + ' ' + atMoment(m), onclick: () => backDialog(talk(), m) }); })), h('span', { className: 'num' }), h('span', { className: 'full' }));
+  return el;
+}
+
 // Flow shows the members of a team round by round, and below the conversation
 // of the helper that is chosen.
 class Flow {
@@ -2482,7 +2514,7 @@ class Flow {
       const now = r.last || going ? atWork(y) : { s: 'done', text: gist(spans.at(-1)?.z.answer) || t('没有回答', 'No answer') };
       const took = going ? timer(new Date(spans.at(-1)?.a || ms(began(y))).toISOString()) : spans.length ? span(spans.reduce((n, z) => n + Math.max(0, z.b - z.a), 0)) : '';
       return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, tokens: tokensOf(spans.map(({ z }) => z)), on: el === this.now ? this.shows === y.id : null })];
-    }));
+    }).concat([['rail', {}, (node) => nodes(node, x, r, (at) => Math.min(total, sec(at)))]]));
     return { live, total };
   }
 

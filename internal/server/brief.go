@@ -493,7 +493,7 @@ func (h *Hub) stands(t store.Terminal) string {
 func (h *Hub) changedBrief(lead, t store.Terminal, before time.Time) string {
 	told := t.CreatedAt
 	for _, e := range lead.Log {
-		if e.Helper == t.ID && e.At.Before(before) && (e.Kind == "more" || e.Kind == "you-more" || e.Kind == "redo") {
+		if e.Helper == t.ID && e.At.Before(before) && (e.Kind == "more" || e.Kind == "you-more" || e.Kind == "redo" || e.Kind == "resume") {
 			told = e.At
 		}
 	}

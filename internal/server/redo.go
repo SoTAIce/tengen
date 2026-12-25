@@ -176,7 +176,7 @@ func (h *Hub) findPiece(r *redo, turns []result.Turn, turn string) error {
 		}
 	}
 	if i < 0 && (turn != "" || len(r.known.Marks) == 0) {
-		return errors.New("this message is not in the conversation any more")
+		return errGone
 	}
 	if i < 0 { // it has ended before it could begin
 		i, r.mark, r.view.Ask = 0, r.known.Marks[0], r.t.Prompt
@@ -359,7 +359,7 @@ func (h *Hub) Redo(id string, to RedoTo) error {
 	if err != nil {
 		h.release(id)
 		if worked {
-			h.tell(r.lead.ID, "The user has stopped helper "+label(r.t)+". Its files are as it left them. Let it go on with message, or give the part to another one.")
+			h.tell(r.lead.ID, stoppedNews(r.t))
 		}
 		return err
 	}
@@ -495,7 +495,7 @@ func (h *Hub) putAside(r *redo, to RedoTo) (err error) {
 		}
 	}
 
-	if err := h.marks.begin(id, going{s.ID, places, history}); err != nil {
+	if err := h.marks.begin(id, going{ID: s.ID, Before: places, Next: history}); err != nil {
 		return err
 	}
 	defer h.marks.end(id)
@@ -541,7 +541,7 @@ func (h *Hub) putAside(r *redo, to RedoTo) (err error) {
 	h.crew.mu.Lock()
 	h.setNews(next.ID, nil)
 	h.crew.mu.Unlock()
-	h.settle(id, history, old, s.ID, places)
+	h.settle(withHome(id, history, nil), s.ID, places)
 	h.freshen([]store.Terminal{was, next})
 	return nil
 }
@@ -549,19 +549,9 @@ func (h *Hub) putAside(r *redo, to RedoTo) (err error) {
 // earlier is the helper as it was when it began with a piece, but for its
 // conversation, which is a new one or a copy of that until there.
 func (h *Hub) earlier(r *redo) (store.Terminal, error) {
-	t, m := r.t, r.mark.Lead
-	t.Model, t.Why = m.Model, m.Why
-	t.Plan, t.PlanAt, t.PlanState, t.PlanNote, t.PlanReply, t.Parts, t.Proposal = m.Plan, m.PlanAt, m.PlanState, m.PlanNote, m.PlanReply, m.Parts, m.Proposal
-	t.Brief, t.BriefAt, t.DoneWhen, t.Record, t.RecordAt, t.Seen = m.Brief, m.BriefAt, m.DoneWhen, m.Record, m.RecordAt, m.Seen
-	t.Log = upTo(t.Log, r.since, func(e store.Event) time.Time { return e.At })
-	t.Asides = upTo(t.Asides, r.since, func(a store.Aside) time.Time { return a.At })
-	t.News, t.Queued = nil, nil
+	t := asIn(r.t, r.mark.Lead, r.since)
 	if r.turn == 0 {
-		t.StartedAt, t.SessionID, t.Until, t.Forks = time.Now(), "", "", nil
-		if h.agents.PicksSession(t.Agent) {
-			t.SessionID = agent.NewSession()
-		}
-		return t, nil
+		return h.anew(t), nil
 	}
 	ctx, cancel := context.WithTimeout(h.checks, 2*time.Minute)
 	defer cancel()
@@ -626,16 +616,13 @@ func (h *Hub) swapFiles(r *redo, to RedoTo, s *shelf, then place) error {
 // beginPiece gives a helper its request once more.
 func (h *Hub) beginPiece(r *redo, note string) error {
 	said := h.saidMeanwhile(r)
-	h.markPiece(r.t)
-	h.marks.edit(r.copied.ID, func(x *history) {
-		if n := len(x.Marks); n > 0 && len(said)+len(note) > 0 {
-			m := *x.Marks[n-1]
-			if m.Said = said; note != "" {
-				m.Said = append(slices.Clone(said), note)
-			}
-			x.Marks = append(slices.Clone(x.Marks[:n-1]), &m)
-		}
-	})
+	minds := said
+	if note != "" {
+		minds = append(slices.Clone(said), note)
+	}
+	h.teamMu.Lock()
+	h.markPiece(r.t, r.request, minds...)
+	h.teamMu.Unlock()
 	text := agent.DoAgain(r.request, note, said, len(r.view.Over) > 0)
 	if lead, err := h.terminal(r.lead.ID); err == nil && r.turn > 0 {
 		text += h.changedBrief(lead, r.t, r.since)
@@ -670,7 +657,7 @@ func (h *Hub) saidMeanwhile(r *redo) (out []string) {
 			continue
 		}
 		switch e.Kind {
-		case "start", "more", "you-more", "redo": // noted right after it has begun
+		case "start", "more", "you-more", "redo", "resume": // noted right after it has begun
 			if begun {
 				return
 			}
