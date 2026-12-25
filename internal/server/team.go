@@ -46,6 +46,8 @@ type crew struct {
 	said    map[string][]string // by the user to a helper at work, which it may not have read yet
 	guarded map[string]bool     // helpers whose lead decides
 	judging map[string]*pending // permissions that helpers ask for now
+	stopped map[string]bool     // helpers that their lead has stopped
+	spoken  map[string][]string // by the user to a lead that waits for its helpers
 	starts  map[string]bool     // leads to start again for news, because the user is involved
 }
 
@@ -55,7 +57,7 @@ type question struct {
 }
 
 func newCrew() *crew {
-	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, stopped: map[string]bool{}, spoken: map[string][]string{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
 }
 
 func (c *crew) question(id string) string {
@@ -433,6 +435,9 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 		return store.Terminal{}, err
 	}
 	x := store.Terminal{ID: id, WorkspaceID: copied.ID, Agent: m.Agent, Model: m.Model, Prompt: a.Task, Name: a.Name, Parent: lead.ID, After: after, Owes: true, Part: number, Why: shorten(a.Why, 80)}
+	if lead.CompactAt > 0 && h.agents.CanCompactAt(x.Agent) {
+		x.CompactAt = lead.CompactAt
+	}
 	if lead.Levels > 1 {
 		x.Team, x.Levels, x.Decides, x.AutoModel = slices.Clone(lead.Team), lead.Levels-1, lead.Decides, lead.AutoModel
 		for i := range x.Team {
@@ -488,8 +493,18 @@ func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 	if err != nil && closing {
 		return // it did not fail, see recallNews
 	}
+	h.crew.mu.Lock()
+	stopped := h.crew.stopped[t.ID] && err != nil
+	if stopped { // else stopHelper sees that it was too late
+		delete(h.crew.stopped, t.ID)
+	}
+	h.crew.mu.Unlock()
 	text := ""
-	if v, ok := h.view(t.ID); err != nil && ok && v.Halted {
+	if stopped { // the lead knows
+		h.stopCrew(t.ID)
+		h.tell(lead, "", t.ID)
+		return
+	} else if v, ok := h.view(t.ID); err != nil && ok && v.Halted {
 		text = fmt.Sprintf("The user has stopped helper %s. Its files are as it left them. Do not go on with this part unless the user wants it.", label(t))
 		h.note(lead, t.ID, "failed", stoppedByUser)
 		h.stopCrew(t.ID)
@@ -578,7 +593,7 @@ func (h *Hub) wake(lead string) {
 			return
 		}
 		c.mu.Unlock()
-		if stopped || idle && (x.Status.State == status.Done || x.Status.State == status.Idle || x.Status.State == status.Error) {
+		if stopped || idle && !x.Compacting && (x.Status.State == status.Done || x.Status.State == status.Idle || x.Status.State == status.Error) {
 			text := wakeText
 			if c.byUser(lead) {
 				text = userNewsText
@@ -619,7 +634,7 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 		}
 		c.mu.Unlock()
 	}()
-	var news, busy []string
+	var news, busy, said []string
 	err := h.until(ctx, func() bool {
 		all := h.helpers(lead.ID)
 		c.mu.Lock()
@@ -630,17 +645,21 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 				busy = append(busy, label(t))
 			}
 		}
-		news = c.news[lead.ID]
-		if len(news) == 0 && len(busy) > 0 || ctx.Err() != nil {
+		news, said = c.news[lead.ID], c.spoken[lead.ID]
+		if len(news) == 0 && len(said) == 0 && len(busy) > 0 || ctx.Err() != nil {
 			return false
 		}
 		if len(news) > 0 {
 			h.setNews(lead.ID, nil)
 		}
+		delete(c.spoken, lead.ID)
 		return true
 	})
 	if err != nil {
 		return "", err
+	}
+	if len(said) > 0 {
+		news = append([]string{"The user has written to you while you were waiting:\n" + strings.Join(said, "\n\n") + "\nYou get this as a message of its own as well; act on it once. If it changes what helpers at work should do, tell them (message) or stop them (stop)."}, news...)
 	}
 	text := strings.Join(news, "\n\n---\n\n")
 	if len(busy) > 0 {
@@ -666,7 +685,53 @@ func (h *Hub) wait(ctx context.Context, lead store.Terminal) (string, error) {
 	return text, nil
 }
 
-func (h *Hub) messageHelper(lead store.Terminal, a ToolArgs) (string, error) {
+// spoke lets a lead that waits read at once what the user has said to it.
+func (h *Hub) spoke(lead, text string) {
+	c := h.crew
+	c.mu.Lock()
+	if c.reading[lead] > 0 {
+		c.spoken[lead] = append(c.spoken[lead], text)
+	}
+	c.mu.Unlock()
+	h.changed()
+}
+
+// stopHelper ends the work of a helper because its lead wants that. It answers
+// nothing then, so there is no news about it.
+func (h *Hub) stopHelper(ctx context.Context, lead store.Terminal, id, why string) (string, error) {
+	t, err := h.helper(lead.ID, id)
+	if err != nil {
+		return "", err
+	}
+	c := h.crew
+	c.mu.Lock()
+	if !c.active[id] {
+		c.mu.Unlock()
+		return "", errors.New("this helper is not at work")
+	}
+	c.stopped[id] = true
+	c.mu.Unlock()
+	h.mu.Lock()
+	if stop := h.besides.compacting[id]; stop != nil {
+		stop()
+	}
+	h.mu.Unlock()
+	h.note(lead.ID, id, "stop", why)
+	h.stopSessions([]string{id})
+	if err := h.until(ctx, func() bool { return !h.isActive(id) }); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	_, late := c.stopped[id] // it had finished just before
+	delete(c.stopped, id)
+	c.mu.Unlock()
+	if late {
+		return "The helper " + label(t) + " had just finished. Call wait for its answer.", nil
+	}
+	return "The helper " + label(t) + " has stopped. Its files are as it left them: merge them, let it go on with message, or leave them.", nil
+}
+
+func (h *Hub) messageHelper(ctx context.Context, lead store.Terminal, a ToolArgs) (string, error) {
 	id, text := a.Helper, a.Message
 	t, err := h.helper(lead.ID, id)
 	if err != nil {
@@ -693,6 +758,30 @@ func (h *Hub) messageHelper(lead store.Terminal, a ToolArgs) (string, error) {
 		q.answer <- "The lead answers: " + text
 		h.note(lead.ID, id, "reply", text)
 		return "The helper has your answer and goes on. Call wait.", nil
+	}
+	if err := h.until(ctx, func() bool { return !h.compacts(id) }); err != nil {
+		return "", err
+	}
+	if h.isActive(id) {
+		x, _ := h.view(id)
+		switch {
+		case x.Running && x.Status.State == status.Blocked:
+			return "", errors.New("this helper waits for a permission or an answer first")
+		case x.Running && model != t.Model:
+			return "", errors.New("this helper is at work. Stop it before you give it another model")
+		case x.Running:
+			c.mu.Lock()
+			c.said[id] = append(c.said[id], text)
+			c.mu.Unlock()
+			if err := h.Send(id, text); err != nil {
+				return "", err
+			}
+			h.note(lead.ID, id, "tell", text)
+			return "The helper is at work and reads that after its present step. Call wait.", nil
+		}
+		if err := h.until(ctx, func() bool { return !h.isActive(id) }); err != nil { // it is just ending
+			return "", err
+		}
 	}
 	if err := h.claim(lead, id); err != nil {
 		return "", err
@@ -732,6 +821,9 @@ func (h *Hub) TellHelper(id, text string) error {
 	if x.Running && x.Status.State == status.Blocked {
 		return errors.New("the agent waits for an answer first")
 	}
+	if x.Compacting {
+		return errCompacting
+	}
 	inform := func(news string) {
 		if !isLead(lead) {
 			return // it called the other agent and gets nothing but the answer
@@ -761,6 +853,7 @@ func (h *Hub) TellHelper(id, text string) error {
 		if err := h.Send(id, text); err != nil {
 			return err
 		}
+		h.spoke(id, text)
 		h.note(lead.ID, id, "you", text)
 		inform("The user told helper " + label(t) + ", which is still at work: " + text + "\nTake this into account when you check its result.")
 		return nil

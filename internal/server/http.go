@@ -254,6 +254,15 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/terminals/{id}/interrupt", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Interrupt(r.PathValue("id"))
 	}))
+	api.HandleFunc("POST /api/terminals/{id}/aside", handle(func(r *http.Request, in struct{ Text string }) (any, error) {
+		return nil, h.Aside(r.PathValue("id"), in.Text)
+	}))
+	api.HandleFunc("POST /api/terminals/{id}/compact", handle(func(r *http.Request, in struct{ Keep string }) (any, error) {
+		return nil, h.Compact(r.PathValue("id"), in.Keep)
+	}))
+	api.HandleFunc("PUT /api/terminals/{id}/compact", handle(func(r *http.Request, in struct{ At int }) (any, error) {
+		return nil, h.SetCompactAt(r.PathValue("id"), in.At)
+	}))
 	api.HandleFunc("POST /api/terminals/{id}/seen", handle(func(r *http.Request, _ struct{}) (any, error) {
 		h.MarkSeen(r.PathValue("id"))
 		return nil, nil

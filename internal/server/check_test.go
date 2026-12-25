@@ -283,7 +283,9 @@ func TestStopTask(t *testing.T) {
 	defer func(d time.Duration) { answerGrace = d }(answerGrace)
 	answerGrace = 300 * time.Millisecond
 	h := e.begin(ToolArgs{Task: "long", Name: "x"})
-	e.until("work", func(s State) bool { return s.Terminals[1].Status.State == status.Working })
+	e.until("work", func(s State) bool {
+		return s.Terminals[1].Status.State == status.Working && s.Terminals[1].Status.Reported
+	})
 	os.Remove(filepath.Join(e.data, "told"))
 	e.must("POST", "/api/tasks/"+e.ws.TaskID+"/stop", nil, nil)
 	if e.call("POST", "/api/tasks/nobody/stop", nil, nil) == nil {

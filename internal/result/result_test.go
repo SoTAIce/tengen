@@ -325,3 +325,44 @@ func TestFailed(t *testing.T) {
 		t.Errorf("%+v", x)
 	}
 }
+
+func TestHolds(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("CODEX_HOME", dir)
+	check := func(agent string, holds, room, compacted int, unfinished bool) {
+		t.Helper()
+		turns, _, err := Read(Query{Agent: agent, Session: "S1", Dir: dir})
+		if err != nil || len(turns) == 0 {
+			t.Fatal(turns, err)
+		}
+		x := turns[len(turns)-1]
+		if x.Holds != holds || x.Room != room || x.Compacted != compacted || x.Unfinished != unfinished || x.Ask != "go" {
+			t.Errorf("%s: %+v", agent, x)
+		}
+	}
+	claude := []string{`{"type":"user","message":{"content":"go"}}`,
+		`{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"cache_creation_input_tokens":1000,"cache_read_input_tokens":60000,"output_tokens":5},"content":[{"type":"text","text":"Looking."}]}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"id":"m2","usage":{"input_tokens":7},"content":[{"type":"text","text":"beside"}]}}`,
+		`{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`}
+	write(t, dir+"/projects/-x/S1.jsonl", append(claude, "")...)
+	check("claude", 61015, 0, 0, true)
+	claude = append(claude, `{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":61577,"postTokens":3118}}`,
+		`{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}`,
+		`{"type":"user","message":{"content":"<command-name>/compact</command-name>"}}`)
+	write(t, dir+"/projects/-x/S1.jsonl", append(claude, "")...)
+	check("claude", 3118, 0, 1, true)
+	size := func(n string) string {
+		return `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":90000},"last_token_usage":{"total_tokens":` + n + `},"model_context_window":258400}}}`
+	}
+	codex := []string{`{"type":"session_meta","payload":{"id":"S1","cwd":"` + dir + `"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"go"}]}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"Looking."}]}}}`,
+		size("90321"), `{"type":"event_msg","payload":{"type":"turn_aborted"}}`}
+	write(t, dir+"/sessions/r.jsonl", append(codex, "")...)
+	check("codex", 90321, 258400, 0, true)
+	codex = append(codex, `{"type":"event_msg","payload":{"type":"task_started"}}`, `{"type":"compacted","payload":{"message":"x"}}`, size("6768"), `{"type":"event_msg","payload":{"type":"task_complete"}}`)
+	write(t, dir+"/sessions/r.jsonl", append(codex, "")...)
+	check("codex", 6768, 258400, 1, true) // which is no reason to take the work for done
+}

@@ -49,7 +49,8 @@ const teamUsage = `usage, for agents that work in a team:
   tengen team start --part N [--after H,H] "task"        as agreed in the plan
   tengen team start [--name N] [--model M --why W] [--after H,H] [--repo R] <agent> "task"
   tengen team wait                                       for news from helpers
-  tengen team message [--model M --why W] <helper> "text" answer it or ask for more
+  tengen team message [--model M --why W] <helper> "text" answer it, tell it something while it works, or ask for more
+  tengen team stop <helper> "why"                        end its work, its files stay
   tengen team merge <helper>                             take over its files
   tengen team decide <helper> allow|deny|user ["why"]    about a permission it asks for
   tengen team record "what later conversations need"     the entry about this task in the record of the project
@@ -110,6 +111,8 @@ func cmdTeam(c *client, args []string) error {
 			return usage
 		}
 		a.Helper, a.Message = fl.Arg(0), strings.Join(fl.Args()[1:], " ")
+	case name == "stop" && len(rest) > 0:
+		a.Helper, a.Reason = rest[0], strings.Join(rest[1:], " ")
 	case name == "merge" && len(rest) == 1:
 		a.Helper = rest[0]
 	case name == "decide" && len(rest) > 1:

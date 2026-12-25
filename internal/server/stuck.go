@@ -7,6 +7,7 @@ import (
 
 	"tengen/internal/result"
 	"tengen/internal/status"
+	"tengen/internal/store"
 )
 
 // Stuck tells that an agent says it works, but does not get on. It can be right
@@ -50,7 +51,7 @@ func (h *Hub) watchQuiet() {
 		}
 		here := map[string]bool{}
 		for _, t := range s.Terminals {
-			if !t.Running || t.Status.State != status.Working || waits[t.ID] || t.Question != "" || t.Status.Children > 0 || !result.Supported(t.Agent) {
+			if !t.Running || t.Status.State != status.Working || waits[t.ID] || t.Question != "" || t.Status.Children > 0 || t.Compacting || !result.Supported(t.Agent) {
 				continue
 			}
 			here[t.ID] = true
@@ -91,7 +92,11 @@ func (h *Hub) watchQuiet() {
 			if times == 0 {
 				about += x.mark
 			}
-			h.setStuck(t.ID, &Stuck{since, on, times}, x.told != about)
+			fresh := x.told != about
+			h.setStuck(t.ID, &Stuck{since, on, times}, fresh)
+			if fresh && h.isActive(t.ID) {
+				h.tellStuck(t.Terminal, on, times, x.ticks)
+			}
 			x.told = about
 		}
 		for id := range all {
@@ -101,6 +106,18 @@ func (h *Hub) watchQuiet() {
 			}
 		}
 	}
+}
+
+// tellStuck lets the lead decide as well, which knows what its helper is about.
+func (h *Hub) tellStuck(t store.Terminal, on string, times, ticks int) {
+	what := fmt.Sprintf("has shown nothing new for %d minutes", int(time.Duration(ticks)*quietTick/time.Minute))
+	if times > 0 {
+		what = fmt.Sprintf("has done the same thing %d times in a row", times)
+	}
+	if on != "" {
+		what += ": " + on
+	}
+	h.tell(t.Parent, fmt.Sprintf("Helper %s is still at work, but %s. That can be right, for example while something large is built. If it is not, tell it what to do instead (message) or stop it (stop). Otherwise call wait again.", label(t), what))
 }
 
 // repeated counts how often the last step was done in a row.

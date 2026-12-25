@@ -72,8 +72,15 @@ func antigravity(next lines) ([]Turn, error) {
 		t.now, open = l.CreatedAt, nil
 		switch {
 		case strings.HasPrefix(l.Source, "USER") && (l.Type == "USER_INPUT" || l.Type == "REQUEST"):
-			t.ask(userRequest(l.Content), l.CreatedAt)
-			between = false
+			said := strings.TrimSpace(userRequest(l.Content))
+			if rest, ok := strings.CutPrefix(said, "/compact"); ok && (rest == "" || strings.TrimSpace(rest) != rest) {
+				said = rest // which is what it goes on with
+			}
+			if t.ask(said, l.CreatedAt); strings.TrimSpace(said) != "" {
+				between = false
+			}
+		case l.Type == "CHECKPOINT":
+			t.compacted(0)
 		case l.Type == "ERROR_MESSAGE":
 			t.fail(l.Content, false)
 		case l.Source == "MODEL" && l.Type != "PLANNER_RESPONSE": // the result of a tool

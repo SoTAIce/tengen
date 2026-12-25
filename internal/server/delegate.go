@@ -109,7 +109,7 @@ func (h *Hub) finish(ctx context.Context, id string, seen int) (answer string, e
 		}
 		// A question or a sign-in is left to the user, however long that takes.
 		over := !x.Running || x.Status.State == status.Done || x.Status.State == status.Error || x.Status.State == status.Idle && x.Status.Reported
-		if !over || x.Running && (x.Question != "" || h.leading(id)) {
+		if !over || h.occupied(id) || x.Running && (x.Question != "" || h.leading(id)) {
 			ended = time.Time{}
 			return false
 		}

@@ -157,8 +157,8 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 		return err
 	}
 	dirs, about := h.more(place)
-	same := slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && (!x.Running || t.Account == h.agents.Account(t.Agent))
-	if !same && x.Running && x.Status.State == status.Working {
+	same := slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && t.CompactAt == t.CompactSet && (!x.Running || t.Account == h.agents.Account(t.Agent))
+	if !same && x.Running && x.Status.State == status.Working || x.Compacting {
 		m.Error = ""
 		defer h.changed()
 		return h.editTerminal(t.ID, func(t *store.Terminal) { t.Queued = &m })
@@ -171,7 +171,11 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	}
 	switch {
 	case same:
-		return h.Send(t.ID, m.Text)
+		err := h.Send(t.ID, m.Text)
+		if err == nil && x.Status.State == status.Working {
+			h.spoke(t.ID, m.Text)
+		}
+		return err
 	case m.Agent == t.Agent:
 		if err := h.canContinue(t); err != nil {
 			return err
@@ -255,7 +259,7 @@ func (h *Hub) sendQueued(id string) {
 	defer h.chatMu.Unlock()
 	t, err := h.terminal(id)
 	x, ok := h.view(id)
-	if err != nil || !ok || t.Queued == nil || t.Queued.Error != "" || x.Running && (x.Status.State == status.Working || x.Status.State == status.Blocked) {
+	if err != nil || !ok || t.Queued == nil || t.Queued.Error != "" || x.Compacting || x.Running && (x.Status.State == status.Working || x.Status.State == status.Blocked) {
 		return
 	}
 	m := *t.Queued
@@ -361,6 +365,9 @@ func (h *Hub) setHalted(id string, on bool) {
 	h.mu.Lock()
 	if on {
 		h.halted[id] = true
+		if stop := h.besides.compacting[id]; stop != nil {
+			stop()
+		}
 	} else {
 		delete(h.halted, id)
 		h.failed[id] = result.Turn{}

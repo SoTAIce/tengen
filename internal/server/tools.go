@@ -150,7 +150,9 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			tool("start", "Start a helper on a part of the task and return at once with its id. It works in its own copy of your files as they are now, and sees nothing of this conversation. Always use this instead of running claude, codex or agy in a shell, where the user cannot follow them.",
 				begin...),
 			tool("wait", "Wait until a helper has finished, failed or asks a question, and return that news. Can take many minutes."),
-			tool("message", "Answer the question of a helper, or give one that has finished more to do. It remembers what it did.", better...),
+			tool("message", "Answer the question of a helper, tell one at work something new, or give one that has finished more to do. It remembers what it did. One at work reads it between two steps and goes on; use that when something was decided or it is on a wrong way.", better...),
+			tool("stop", "Stop a helper that is at work, because its part is not needed any more or has to be done differently. Its files stay as they are: you can merge them, or let it go on with message.", helperParam,
+				param{name: "reason", about: "Why, in a few words in the language of the user, who sees it"}),
 			tool("merge", "Take over the files a finished helper has changed into your folder.", helperParam),
 			tool("decide", "Answer when a helper asks for permission to do something. Applies to this one time only.", helperParam,
 				param{name: "decision", about: "allow, deny, or user to leave it to the user", oneOf: []string{"allow", "deny", "user"}},
@@ -225,7 +227,9 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 	case "wait":
 		return h.wait(ctx, t)
 	case "message":
-		return h.messageHelper(t, a)
+		return h.messageHelper(ctx, t, a)
+	case "stop":
+		return h.stopHelper(ctx, t, a.Helper, a.Reason)
 	case "merge":
 		return h.mergeHelper(t, a.Helper)
 	case "decide":

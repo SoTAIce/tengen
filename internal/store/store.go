@@ -58,11 +58,22 @@ type Member struct {
 type Event struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"` // between a lead and a helper: start, ask, reply, more, done, failed,
-	// merge, model; what the user did: you, you-reply, you-more to a helper, or without
+	// merge, model, tell while it works, stop, compact (the text is the size before and
+	// after) and compact-failed; what the user did: you, you-reply, you-more to a helper, or without
 	// one allow, always, deny, answer to the agent itself
 	Helper string `json:"helper"`
 	Text   string `json:"text"`
 	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why; "limit" for one that failed because its plan is used up
+}
+
+// Aside is a question that an agent has answered beside its work. Its own
+// conversation knows nothing of that.
+type Aside struct {
+	At     time.Time `json:"at"`
+	Ask    string    `json:"ask"`
+	Answer string    `json:"answer,omitempty"`
+	Error  string    `json:"error,omitempty"`
+	Took   int       `json:"took,omitempty"` // seconds
 }
 
 // Message is one that waits until an agent has finished.
@@ -160,7 +171,10 @@ type Terminal struct {
 	Command     string     `json:"command,omitempty"`  // what our program was called when it was started, if it is told to run it
 	Recalled    int        `json:"recalled,omitempty"` // how many earlier results of the project it was told
 	Queued      *Message   `json:"queued,omitempty"`
-	Dirs        []string   `json:"dirs,omitempty"` // other folders it was started with
+	Asides      []Aside    `json:"asides,omitempty"`     // questions beside the work, the latest ones
+	CompactAt   int        `json:"compactAt,omitempty"`  // at how many tokens it makes a summary by itself, 0 for what its CLI does
+	CompactSet  int        `json:"compactSet,omitempty"` // the same, as it was started with
+	Dirs        []string   `json:"dirs,omitempty"`       // other folders it was started with
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	StartedAt   time.Time  `json:"startedAt"` // when its current conversation began

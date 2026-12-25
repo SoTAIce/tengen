@@ -77,6 +77,7 @@ type Hub struct {
 	halted   map[string]bool        // interrupted by the user, and not asked anything since
 	failed   map[string]result.Turn // the latest one, if the agent could not go on or is in the middle of it
 	stuck    map[string]*Stuck
+	besides  besides
 	closing  bool
 
 	subMu sync.Mutex
@@ -97,7 +98,7 @@ func NewHub(home string) (*Hub, error) {
 
 func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) {
 	h := &Hub{syncs: newSyncs(), downloads: newDownloads(home), gitHub: newGitHub(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
-		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, failed: map[string]result.Turn{}, stuck: map[string]*Stuck{}, subs: map[chan struct{}]struct{}{}}
+		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, failed: map[string]result.Turn{}, stuck: map[string]*Stuck{}, besides: newBesides(), subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
 	err := h.recallNews()
 	if err != nil {
@@ -180,9 +181,12 @@ type TerminalView struct {
 	Limit      bool         `json:"limit,omitempty"`      // because its plan is used up
 	Unfinished bool         `json:"unfinished,omitempty"` // Answer is what it said in the middle of the work
 	Stuck      *Stuck       `json:"stuck,omitempty"`
-	Question   string       `json:"question,omitempty"` // what a helper wants to know from its lead
-	Menu       *term.Prompt `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
-	Next       string       `json:"next,omitempty"`     // what it thinks the user may say next
+	Context    *Context     `json:"context,omitempty"`
+	Compacting bool         `json:"compacting,omitempty"` // its context is being summarized because the user wants that
+	Asking     *store.Aside `json:"asking,omitempty"`     // a question beside its work that has no answer yet
+	Question   string       `json:"question,omitempty"`   // what a helper wants to know from its lead
+	Menu       *term.Prompt `json:"menu,omitempty"`       // the menu it waits in, if it can be answered here
+	Next       string       `json:"next,omitempty"`       // what it thinks the user may say next
 	// Judge is "lead" while the lead decides on a permission. Otherwise it tells
 	// why the user has to: "risk", "late", or what the lead said about it.
 	Judge string `json:"judge,omitempty"`
@@ -246,6 +250,7 @@ func (h *Hub) Snapshot() State {
 				t.Status = exitStatus(info)
 			}
 		}
+		t.Context, t.Compacting, t.Asking = h.contextOf(t.Terminal), h.besides.compacting[t.ID] != nil, h.besides.asking[t.ID]
 		last := h.failed[t.ID]
 		t.Failed, t.Limit, t.Unfinished = last.Failed, last.Limit, last.Unfinished
 		switch s := &t.Status; {
@@ -898,6 +903,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
 	start.Extra = append(start.Extra, h.agents.AskFirst(t.Agent, ask)...)
+	start.Extra = append(start.Extra, h.agents.CompactArgs(t.Agent, t.CompactAt)...)
 	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
 	if start.Delegate && t.Prompt != "" && !t.Briefed {
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
@@ -975,7 +981,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	delete(h.lastSeen, t.ID)
 	return errors.Join(h.setReady(true, prepared...), h.store.Update(func(d *store.Data) error {
 		if x := store.Find(d.Terminals, func(x *store.Terminal) bool { return x.ID == t.ID }); x != nil {
-			x.Dirs = dirs
+			x.Dirs, x.CompactSet = dirs, t.CompactAt
 		}
 		return nil
 	}))
@@ -1019,8 +1025,9 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 		if st.State != h.lastSeen[id] {
 			h.lastSeen[id] = st.State
 			delete(h.stuck, id)
+			quiet := quiet || h.besides.compacting[id] != nil
 			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
-			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited {
+			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited && h.besides.compacting[id] == nil {
 				h.unread[id] = false // until it is sure
 				go h.checkEnd(id)
 			}
@@ -1133,6 +1140,10 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 	was := h.failed[id]
 	changed := h.answers[id] != answer || was.Failed != failed.Failed || was.Unfinished != failed.Unfinished
 	h.answers[id], h.failed[id] = answer, failed
+	now := result.Turn{Holds: last.Holds, Room: last.Room, Compacted: last.Compacted, Model: last.Model}
+	if before := h.besides.contexts[id]; now.Holds != before.Holds || now.Room != before.Room || now.Compacted != before.Compacted {
+		h.besides.contexts[id], changed = now, true
+	}
 	h.mu.Unlock()
 	if changed {
 		h.changed()
@@ -1146,13 +1157,14 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 		if rest, ok := strings.CutPrefix(t.Ask, "[Narwhal] "); ok { // our name in older conversations
 			t.Ask = "[Tengen] " + rest
 		}
-		if n := len(out); n > 0 && (t.Ask == wakeText || strings.HasPrefix(t.Ask, notYet)) {
+		if n := len(out); n > 0 && (t.Ask == wakeText || strings.HasPrefix(t.Ask, compactedText) || strings.HasPrefix(t.Ask, notYet)) {
 			if t.Answer != "" {
 				out[n-1].Answer = t.Answer
 			}
 			out[n-1].Failed, out[n-1].Limit, out[n-1].Unfinished, out[n-1].Open = t.Failed, t.Limit, t.Unfinished, t.Open
 			out[n-1].Steps, out[n-1].End = append(out[n-1].Steps, t.Steps...), t.End
 			out[n-1].Tokens, out[n-1].Requests = out[n-1].Tokens.Add(t.Tokens), append(out[n-1].Requests, t.Requests...)
+			out[n-1].Holds, out[n-1].Room, out[n-1].Compacted = t.Holds, t.Room, t.Compacted
 			continue
 		}
 		t.Ask = agent.WithoutNote(t.Ask)

@@ -39,6 +39,12 @@ type Turn struct {
 	Failed string  `json:"failed,omitempty"`
 	Limit  bool    `json:"limit,omitempty"`  // it failed because its plan is used up
 	Tokens *Tokens `json:"tokens,omitempty"` // nil if that is not known
+	// Holds is how many tokens of the conversation the model had before it at the
+	// end of the turn, out of Room if the CLI says that. Compacted counts how often
+	// the conversation was replaced by a summary until then.
+	Holds     int `json:"holds,omitempty"`
+	Room      int `json:"room,omitempty"`
+	Compacted int `json:"compacted,omitempty"`
 	// Requests are what Tokens is the sum of.
 	Requests []Request `json:"-"`
 }
@@ -178,7 +184,27 @@ type talk struct {
 
 func (t *talk) ask(s string, at time.Time) {
 	if s = strings.TrimSpace(s); s != "" {
-		t.turns = append(t.turns, Turn{Ask: s, Start: at, End: at})
+		next := Turn{Ask: s, Start: at, End: at}
+		if n := len(t.turns); n > 0 {
+			next.Holds, next.Room, next.Compacted = t.turns[n-1].Holds, t.turns[n-1].Room, t.turns[n-1].Compacted
+		}
+		t.turns = append(t.turns, next)
+	}
+}
+
+// holds notes how full the context is. A size of 0 is not known.
+func (t *talk) holds(n, room int) {
+	if len(t.turns) == 0 {
+		return
+	}
+	last := t.last()
+	last.Holds, last.Room = cmp.Or(n, last.Holds), cmp.Or(room, last.Room)
+}
+
+func (t *talk) compacted(holds int) {
+	if len(t.turns) > 0 {
+		t.last().Compacted++
+		t.last().Holds = holds
 	}
 }
 
@@ -347,7 +373,8 @@ func claude(next lines) ([]Turn, error) {
 	opened := "" // the message that these belong to
 	cut := false // by the user
 	err := each(next, func(l struct {
-		Type                                  string
+		Type, Subtype                         string
+		CompactMetadata                       struct{ PostTokens int }
 		IsMeta, IsSidechain, IsCompactSummary bool
 		IsAPIErrorMessage                     bool
 		APIError                              any
@@ -364,6 +391,13 @@ func claude(next lines) ([]Turn, error) {
 	}) {
 		if u := l.Message.Usage; u != nil {
 			t.took(seen.more(l.Message.ID, u.tokens()), l.Message.ID, l.Message.Model, l.Timestamp)
+		}
+		if l.Subtype == "compact_boundary" && !l.IsSidechain {
+			t.compacted(l.CompactMetadata.PostTokens)
+		}
+		if u := l.Message.Usage; u != nil && !l.IsSidechain {
+			n := u.tokens()
+			t.holds(n.In+n.Cached+n.Out, 0)
 		}
 		if l.IsMeta || l.IsSidechain || l.IsCompactSummary {
 			return
@@ -519,6 +553,10 @@ type codexLine struct {
 		Settings     struct{ Model string } `json:"thread_settings"`
 		Info         *struct {
 			Total codexUsage `json:"total_token_usage"`
+			Last  struct {
+				Total int `json:"total_tokens"`
+			} `json:"last_token_usage"`
+			Room int `json:"model_context_window"`
 		}
 		Item struct {
 			Type                string
@@ -535,16 +573,20 @@ func codex(next lines) ([]Turn, error) {
 	model := ""
 	var total Tokens
 	started, busy := false, false // a request, and whether what it is about is known
-	cut := false                  // it ended before it was done
+	cut, was := false, false      // it ended before it was done
 	err := each(next, func(l codexLine) {
 		p := l.Payload
+		if l.Type == "compacted" {
+			t.compacted(0) // how large it is comes next
+			cut = cut || was
+		}
 		if l.Type != "event_msg" {
 			return
 		}
 		t.now = l.Timestamp
 		switch p.Type {
 		case "task_started":
-			started, busy, cut = true, false, false
+			was, started, busy, cut = cut, true, false, false
 		case "user_message": // how older versions wrote it
 			t.ask(text(p.Message), l.Timestamp)
 		case "token_count":
@@ -552,6 +594,7 @@ func codex(next lines) ([]Turn, error) {
 				now := p.Info.Total.tokens()
 				t.took(now.since(total), "", model, l.Timestamp)
 				total = now
+				t.holds(p.Info.Last.Total, p.Info.Room)
 			}
 		case "thread_settings_applied":
 			model = p.Settings.Model
@@ -657,8 +700,8 @@ func geminiStart(_ Query, line []byte) start {
 }
 
 // discover finds the conversation of an agent that picks the id itself: the
-// first one with an answer that began in this folder after the terminal did.
-// Until there is an answer the id stays open, because agents may start another
+// first one in which a model has done something that began in this folder after
+// the terminal did. Until then the id stays open, because agents may start another
 // conversation, for example after a sign-in.
 func discover(q Query, dir string, parse parser, begin func(Query, []byte) start) ([]Turn, string, error) {
 	type found struct {
@@ -699,7 +742,7 @@ func discover(q Query, dir string, parse parser, begin func(Query, []byte) start
 		if q.Session == "" && q.Ask != "" && (len(turns) == 0 || !same(turns[0].Ask, q.Ask)) {
 			continue
 		}
-		if q.Session == "" && slices.ContainsFunc(turns, func(t Turn) bool { return t.Answer != "" }) {
+		if q.Session == "" && slices.ContainsFunc(turns, func(t Turn) bool { return t.Answer != "" || len(t.Steps) > 0 || t.Holds > 0 }) {
 			return turns, f.id, nil
 		}
 		last = turns

@@ -248,7 +248,7 @@ func (h *Hub) checkEnd(id string) {
 		h.changed()
 		return
 	}
-	if !ok || !x.Running || x.Status.State != status.Done && x.Status.State != status.Idle || x.Halted {
+	if !ok || !x.Running || x.Status.State != status.Done && x.Status.State != status.Idle || x.Halted || h.compacts(id) {
 		return
 	}
 	for _, t := range h.helpers(id) {
@@ -265,7 +265,7 @@ func (h *Hub) checkEnd(id string) {
 	asked := h.askedAt(id)
 	if h.checked(x.Terminal) {
 		fails, where := h.checkFails(x.Terminal, asked)
-		if now, ok := h.view(id); !ok || !now.Running || now.Halted || now.Status.State != status.Done && now.Status.State != status.Idle {
+		if now, ok := h.view(id); !ok || !now.Running || now.Halted || now.Compacting || now.Status.State != status.Done && now.Status.State != status.Idle {
 			return // the user has said something in the meantime
 		}
 		if fails != "" {

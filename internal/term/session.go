@@ -72,7 +72,8 @@ type Session struct {
 	pty  *process
 	done chan struct{}
 
-	inputMu sync.Mutex // keeps one Send from interleaving with another
+	inputMu  sync.Mutex // keeps one Send from interleaving with another
+	endAside func()     // gives up a question that is asked beside the work
 
 	mu         sync.Mutex
 	out        []byte
@@ -566,19 +567,28 @@ func (v *Viewer) Resize(cols, rows uint16) {
 		return
 	}
 	v.s.mu.Lock()
-	apply := v.s.owner == v.v && !v.s.exited && (cols != v.s.cols || rows != v.s.rows)
+	apply := v.s.owner == v.v
+	v.s.mu.Unlock()
 	if apply {
-		v.s.cols, v.s.rows = cols, rows
-		if v.s.screen != nil {
-			v.s.screen.resize(cols, rows)
-			if v.s.look != nil {
-				v.s.look.Reset(lookAfter)
+		v.s.resize(cols, rows)
+	}
+}
+
+func (s *Session) resize(cols, rows uint16) {
+	s.mu.Lock()
+	apply := !s.exited && (cols != s.cols || rows != s.rows)
+	if apply {
+		s.cols, s.rows = cols, rows
+		if s.screen != nil {
+			s.screen.resize(cols, rows)
+			if s.look != nil {
+				s.look.Reset(lookAfter)
 			}
 		}
 	}
-	v.s.mu.Unlock()
+	s.mu.Unlock()
 	if apply {
-		v.s.pty.resize(cols, rows)
+		s.pty.resize(cols, rows)
 	}
 }
 
@@ -616,6 +626,11 @@ func (s *Session) write(p []byte) error {
 
 // Interrupt presses Escape, with which all agents stop what they are doing.
 func (s *Session) Interrupt() error {
+	s.mu.Lock()
+	if s.endAside != nil { // or it would only close that
+		s.endAside()
+	}
+	s.mu.Unlock()
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	return s.write([]byte("\x1b"))
