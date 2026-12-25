@@ -84,7 +84,8 @@ type Aside struct {
 	Ask    string    `json:"ask"`
 	Answer string    `json:"answer,omitempty"`
 	Error  string    `json:"error,omitempty"`
-	Took   int       `json:"took,omitempty"` // seconds
+	Took   int       `json:"took,omitempty"`   // seconds
+	Closed bool      `json:"closed,omitempty"` // the user has read it and wants it out of sight
 }
 
 // Message is one that waits until an agent has finished.

@@ -140,6 +140,16 @@ func TestAside(t *testing.T) {
 	if s := string(raw); !strings.Contains(s, "exec fork "+h+" --ephemeral") || !strings.Contains(s, "what now?") || !strings.Contains(s, "--model small") {
 		t.Error(s)
 	}
+	at := must(e.hub.terminal(h)).Asides[0].At
+	for _, closed := range []bool{true, false} {
+		e.must("PUT", "/api/terminals/"+h+"/aside", map[string]any{"at": at, "closed": closed}, nil)
+		if a := must(e.hub.terminal(h)).Asides[0]; a.Closed != closed || a.Answer != "**42**" {
+			t.Errorf("%+v", a)
+		}
+	}
+	if err := e.hub.CloseAside(h, at.Add(time.Second), true); err == nil {
+		t.Error("closed one that is not there")
+	}
 	if a := ask("fail"); a.Error != "no luck" || a.Answer != "" {
 		t.Errorf("%+v", a)
 	}

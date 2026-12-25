@@ -272,6 +272,12 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/terminals/{id}/aside", handle(func(r *http.Request, in struct{ Text string }) (any, error) {
 		return nil, h.Aside(r.PathValue("id"), in.Text)
 	}))
+	api.HandleFunc("PUT /api/terminals/{id}/aside", handle(func(r *http.Request, in struct {
+		At     time.Time
+		Closed bool
+	}) (any, error) {
+		return nil, h.CloseAside(r.PathValue("id"), in.At, in.Closed)
+	}))
 	api.HandleFunc("POST /api/terminals/{id}/compact", handle(func(r *http.Request, in struct{ Keep string }) (any, error) {
 		return nil, h.Compact(r.PathValue("id"), in.Keep)
 	}))

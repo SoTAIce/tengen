@@ -1786,7 +1786,7 @@ class Talk {
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
     // What helpers used belongs to the request for which they worked.
     const helped = this.child ? [] : crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || []);
-    const beside1 = [...(x.asides || []), ...(x.asking ? [x.asking] : [])], entries = turns.flatMap((y, i) => {
+    const beside1 = [...(x.asides || []).filter((a) => !a.closed), ...(x.asking ? [x.asking] : [])], entries = turns.flatMap((y, i) => {
       const end = i === n, asides = beside1.filter((a) => turnAt(turns, a.at) === i).map((a) => ['a' + a.at, JSON.stringify([a, a === x.asking, lang]), () => asideCard(a, x)]), live = end && (fresh || s === 'working' || s === 'blocked');
       const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, tokens: tokensOf([y, ...helped.filter((z) => turnAt(turns, z.start) === i)]), byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return [['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x), x.compacting], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)], ...asides];
@@ -2427,8 +2427,12 @@ function ordersOf(x, talk) {
 const askBeside = (x, text) => api('POST', `/terminals/${x.id}/aside`, { text });
 const compact = (x, keep = '') => api('POST', `/terminals/${x.id}/compact`, { keep });
 
+async function closeAside(x, a, closed) {
+  await api('PUT', `/terminals/${x.id}/aside`, { at: a.at, closed });
+  if (closed) toast(t('已关掉这条顺便问', 'Closed'), false, [t('撤销', 'Undo'), () => act(null, () => closeAside(x, a, false))]);
+}
 // asideCard is a question on the side with its answer.
-const asideCard = (a, x) => h('div', { className: 'aside1' }, h('div', { className: 'aq' }, h('span', { className: 'dim' }, t('顺便问', 'On the side')), h('span', { className: 'aqt' }, a.ask)),
+const asideCard = (a, x) => h('div', { className: 'btw1' }, h('div', { className: 'aq' }, h('span', { className: 'dim' }, t('顺便问', 'On the side')), h('span', { className: 'aqt g1' }, a.ask), a.error || a.answer ? button('x', t('关掉', 'Close'), (e) => act(e.currentTarget, () => closeAside(x, a, true))) : ''),
   a.error ? h('p', { className: 'red' }, explain(a.error)) : a.answer ? [h('div', { className: 'an' }, markdown(a.answer, h)), h('div', { className: 'by' }, h('span', {}, agentName(x.agent)), h('span', {}, when(a.at)), button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(a.answer), t('已复制', 'Copied'))))] : h('div', { className: 'aw dim' }, mark('working', '', x.agent), t('正在回答，原来的工作不受影响', 'Answers while its work goes on')));
 
 // fullness is how much of its context an agent has filled, up to where it makes

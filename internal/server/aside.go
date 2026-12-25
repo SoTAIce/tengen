@@ -177,6 +177,27 @@ func (h *Hub) Aside(id, question string) error {
 	return nil
 }
 
+// CloseAside puts a question on the side out of sight, or shows it again.
+func (h *Hub) CloseAside(id string, at time.Time, closed bool) error {
+	found := false
+	err := h.editTerminal(id, func(t *store.Terminal) {
+		t.Asides = slices.Clone(t.Asides)
+		for i := range t.Asides {
+			if t.Asides[i].At.Equal(at) {
+				t.Asides[i].Closed, found = closed, true
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errNotFound
+	}
+	h.changed()
+	return nil
+}
+
 func (h *Hub) askAside(ctx context.Context, t store.Terminal, question string) (string, error) {
 	if t.Agent == "codex" {
 		if err := h.canContinue(t); err != nil {
