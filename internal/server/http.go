@@ -65,6 +65,14 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/repos/{id}/follow", handle(func(r *http.Request, in struct{ To string }) (any, error) {
 		return h.Follow(r.Context(), r.PathValue("id"), in.To)
 	}))
+	api.HandleFunc("POST /api/clone", handle(func(_ *http.Request, in Get) (any, error) { return h.Get(in) }))
+	api.HandleFunc("DELETE /api/clone/{id}", handle(func(r *http.Request, _ struct{}) (any, error) { h.Forget(r.PathValue("id")); return nil, nil }))
+	api.HandleFunc("PUT /api/downloads", handle(func(_ *http.Request, in struct{ Dir string }) (any, error) { return nil, h.DownloadTo(in.Dir) }))
+	api.HandleFunc("GET /api/github", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return h.GitHub(r.Context(), r.URL.Query().Has("fresh")), nil
+	}))
+	api.HandleFunc("POST /api/github", handle(func(r *http.Request, in struct{ Other bool }) (any, error) { return h.Connect(r.Context(), in.Other) }))
+	api.HandleFunc("DELETE /api/github", handle(func(*http.Request, struct{}) (any, error) { return nil, h.Disconnect() }))
 	api.HandleFunc("PUT /api/who", handle(func(_ *http.Request, in struct{ Name, Email string }) (any, error) {
 		return nil, gitx.SetName(in.Name, in.Email)
 	}))

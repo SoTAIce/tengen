@@ -28,6 +28,14 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 agent 不能上传靠的是 `gitx.Guard`：启动时写一份 Git 设置，用 `GIT_CONFIG_SYSTEM` 交给它，里面先引入电脑原有的系统设置，再用 `pushInsteadOf` 把这个仓库的远端和网络地址改成一个不存在的协议。读取和更新不受影响，项目自己的测试往临时目录或本机地址推送也照常。用户在命令行标签里开的终端没有这个限制。MinGit 带有 Git Credential Manager 但没有启用，所以没设置过 `credential.helper` 时，联网的命令会带上它（`signIn`）。错误归成几个代码（`SyncError`），文字在 `web/app.js` 的 `syncWords`，里面不用 Git 的术语。远端地址里的口令在读取时就去掉。
 
+## 下载仓库和 GitHub 账号
+
+`internal/gitx/clone.go`、`internal/server/clone.go` 和 `internal/server/github.go`。`ParseAddress` 把粘贴的东西变成地址，只接受 `https`、`http`、`ssh` 和 `git@` 的写法，去掉里面的口令；`Key` 让同一个仓库的不同写法相等。`Clone` 先下载到目标旁边的 `.tengen-download-*`，全部完成才改名，所以中断后不会留下半个仓库；进度从 `git clone --progress` 的输出里读。下载用 `h.checks` 这个 context，程序退出时一起取消并清理。`beside` 只看下载位置和已添加仓库的上一级，直接读 `.git/config`，不为每个文件夹启动 git。
+
+第一次下载不允许弹登录窗口，因为名字写错的仓库在没登录时，和私有仓库的回答一样；用户点“登录并下载”才带 `ask`。
+
+账号的登录来自 `git credential fill`，成功后 `approve`，GitHub 回答 401 时 `reject`，和 git 自己的做法相同。它只在内存里停留到名单读完，不进状态、日志和 `repos.json`；请求不跟随跳转。代理先看环境变量，再看 git 的 `http.proxy`。`repos.json` 里只有下载位置、是否连接和账号名。测试用 `TENGEN_GITHUB_API` 换掉接口地址，只接受 `http://127.0.0.1`。
+
 ## 几个仓库
 
 `internal/server/repos.go`。对话的工作区还是一个，agent 在那里运行；其他每个仓库另有一个工作区，`With` 指向它，没有 agent，但检查、采用、撤销、上传和批注都和普通工作区一样，所以这些代码不用知道有几个仓库。`places` 列出一个对话的全部工作区。

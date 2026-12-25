@@ -25,7 +25,7 @@ import (
 type SyncError struct {
 	// Code is offline, login, nologin, key, denied, protected, big, secret,
 	// missing, gone, nobase, timeout, behind, both, dirty, covers, elsewhere,
-	// merging, parts, who, empty or other.
+	// merging, parts, who, empty, full, names, address, limited or other.
 	Code   string `json:"code"`
 	Detail string `json:"detail,omitempty"`
 }
@@ -325,6 +325,16 @@ func far(ctx context.Context, repo string, mayAsk bool, args ...string) error {
 
 func farTo(ctx context.Context, out *bytes.Buffer, repo string, mayAsk bool, args ...string) error {
 	args, canSign := signIn(repo, args)
+	return talk(ctx, out, nil, repo, mayAsk, canSign, args)
+}
+
+// talk runs a command that needs the network. canSign tells how the user could
+// sign in for it, and seen gets each line about how far it is.
+func talk(ctx context.Context, out *bytes.Buffer, seen func(string), repo string, mayAsk bool, canSign string, args []string) error {
+	return talkWith(ctx, "", out, seen, repo, mayAsk, canSign, args)
+}
+
+func talkWith(ctx context.Context, in string, out *bytes.Buffer, seen func(string), repo string, mayAsk bool, canSign string, args []string) error {
 	cmd := exec.CommandContext(ctx, Program(), append([]string{"-c", "core.longpaths=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C.UTF-8", "LANGUAGE=en")
@@ -333,20 +343,31 @@ func farTo(ctx context.Context, out *bytes.Buffer, repo string, mayAsk bool, arg
 		if own, _ := git(repo, "config", "core.sshCommand"); own == "" && os.Getenv("GIT_SSH_COMMAND") == "" && os.Getenv("GIT_SSH") == "" {
 			cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 		}
+	} else {
+		cmd.Env = append(cmd.Env, "GCM_INTERACTIVE=auto") // also if it is off for all else: they have just clicked
 	}
 	sys.Group(cmd)
 	cmd.Cancel = func() error { sys.EndGroup(cmd); return nil }
 	cmd.WaitDelay = 3 * time.Second
+	if in != "" {
+		cmd.Stdin = strings.NewReader(in)
+	}
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	if out != nil {
 		cmd.Stdout = out
 	}
+	if seen != nil { // two writers cannot share said, and all that matters comes here
+		cmd.Stdout = nil
+		cmd.Stderr = &lines{to: &said, seen: seen}
+	}
 	err := cmd.Run()
 	if err == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	} else if ctx.Err() != nil {
 		return &SyncError{Code: "timeout"}
 	}
 	why := explain(said.String(), err)
@@ -365,6 +386,10 @@ func signIn(repo string, args []string) ([]string, string) {
 			at = u
 		}
 	}
+	return signInTo(repo, at, args)
+}
+
+func signInTo(repo, at string, args []string) ([]string, string) {
 	if !strings.HasPrefix(at, "http://") && !strings.HasPrefix(at, "https://") {
 		return args, "key"
 	}
@@ -402,11 +427,15 @@ func explain(said string, err error) *SyncError {
 		code = "denied"
 	case has("could not read username", "could not read password", "authentication failed", "permission denied (publickey", "error: 401", "terminal prompts disabled", "host key verification failed", "invalid username", "no anonymous write"):
 		code = "login"
+	case has("no space left on device", "not enough space on the disk"):
+		code = "full"
+	case has("invalid path '", "filename too long", "file name too long"):
+		code = "names"
 	case has("couldn't find remote ref"):
 		code = "nobranch"
 	case has("repository not found", "does not appear to be a git repository", "does not exist", "error: 404"):
 		code = "missing"
-	case has("could not resolve", "couldn't resolve", "failed to connect", "couldn't connect", "connection refused", "connection timed out", "network is unreachable", "operation timed out", "connection was reset", "connection reset", "proxy", "ssl", "tls", "early eof", "unable to access"):
+	case has("could not resolve", "couldn't resolve", "failed to connect", "couldn't connect", "connection refused", "connection timed out", "network is unreachable", "operation timed out", "connection was reset", "connection reset", "proxy", "ssl", "tls", "early eof", "operation too slow", "unable to access"):
 		code = "offline"
 	}
 	lines := strings.Split(strings.TrimSpace(hidePassword(said)), "\n")

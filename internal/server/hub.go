@@ -64,6 +64,10 @@ type Hub struct {
 	push  atomic.Pointer[push]
 	syncs *syncs
 
+	cloneMu   sync.Mutex // nothing is downloaded twice
+	downloads *downloads
+	gitHub    *gitHub
+
 	mu       sync.Mutex
 	logins   map[string]Login // by agent
 	sessions map[string]*term.Session
@@ -90,7 +94,7 @@ func NewHub(home string) (*Hub, error) {
 }
 
 func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) {
-	h := &Hub{syncs: newSyncs(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
+	h := &Hub{syncs: newSyncs(), downloads: newDownloads(home), gitHub: newGitHub(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
 	err := h.recallNews()
@@ -189,6 +193,9 @@ type State struct {
 	Accounts   []AgentAccounts   `json:"accounts"`
 	Checking   []string          `json:"checking,omitempty"` // workspaces whose check runs now
 	Sync       map[string]Sync   `json:"sync"`               // of repositories, as far as somebody has looked
+	Downloads  []Download        `json:"downloads,omitempty"`
+	DownloadTo string            `json:"downloadTo"`       // the folder for them
+	GitHub     string            `json:"github,omitempty"` // the account whose repositories can be chosen
 }
 
 func (h *Hub) Snapshot() State {
@@ -211,6 +218,7 @@ func (h *Hub) Snapshot() State {
 	st.Preparing, st.PrepError = h.prep.state()
 	st.Accounts = h.accounts()
 	st.Sync = h.syncs.all()
+	st.Downloads, st.DownloadTo, st.GitHub = h.downloads.all(), h.downloads.dir(), h.downloads.get().Login
 	h.checkMu.Lock()
 	for id := range h.checking {
 		st.Checking = append(st.Checking, id)

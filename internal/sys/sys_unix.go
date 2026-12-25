@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -79,4 +80,17 @@ func EndGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+// Documents is the folder in which the user keeps files.
+func Documents() (string, error) {
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(user, "Documents")
+	if _, err := os.Stat(dir); err != nil {
+		return user, nil
+	}
+	return dir, nil
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -193,4 +194,24 @@ func EndGroup(cmd *exec.Cmd) {
 		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		kill.Run()
 	}
+}
+
+// Documents is the folder in which the user keeps files. If all in it goes to
+// OneDrive, it is the one above: a repository there would be uploaded with
+// every change, and its files are often locked.
+func Documents() (string, error) {
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_Documents, 0)
+	if err != nil {
+		return user, nil
+	}
+	for _, name := range []string{"OneDrive", "OneDriveCommercial", "OneDriveConsumer"} {
+		if cloud := os.Getenv(name); cloud != "" && strings.HasPrefix(strings.ToLower(dir)+`\`, strings.ToLower(filepath.Clean(cloud))+`\`) {
+			return user, nil
+		}
+	}
+	return dir, nil
 }
