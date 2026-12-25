@@ -43,6 +43,7 @@ const DRAWINGS = {
   term: '<path d="m3.500 5 3 3-3 3M8 11.500h4.500"/>',
   more: '<path d="M3.500 8h.01M8 8h.01M12.500 8h.01" stroke-width="2.200"/>',
   trash: '<path d="M3 4.500h10M6.500 4.500v-2h3v2M4.500 4.500l.5 9h6l.5-9"/>',
+  redo: '<path d="M13 8a5 5 0 1 1-1.500-3.570M11.800 1.900V4.700H9"/>',
   again: '<path d="M12.800 6.500A5 5 0 0 0 3.600 6M3.200 9.500a5 5 0 0 0 9.200.500M3.500 3.300V6.200h2.900M12.500 12.700V9.800H9.600"/>',
   gauge: '<path d="M3 11.500a5.500 5.500 0 1 1 10 0M8 10l2.300-3.300"/>',
   plan: '<rect x="3" y="2.500" width="10" height="11" rx="1.500"/><path d="M5.500 6l1 1 1.500-1.700M9.700 6.300h1M5.500 10l1 1 1.500-1.700M9.700 10.300h1"/>',
@@ -812,8 +813,8 @@ function popup(anchor, cls, ...kids) {
   (anchor.closest('dialog') || document.body).append(el); // everything outside of an open dialog cannot be clicked
   el.showPopover();
   const a = anchor.getBoundingClientRect(), box = el.getBoundingClientRect();
-  el.style.left = Math.max(8, Math.min(cls.includes('repop') && a.left + box.width < innerWidth - 8 ? a.left : a.right - box.width, innerWidth - box.width - 8)) + 'px';
-  if (a.top > innerHeight - a.bottom && !(cls === 'optm' && box.height < innerHeight - a.bottom - 14)) el.style.bottom = innerHeight - a.top + 6 + 'px'; else el.style.top = a.bottom + 6 + 'px';
+  el.style.left = Math.max(8, Math.min(cls.includes('repop') && a.left + box.width < innerWidth - 8 ? a.left : cls.includes('mid1') ? (a.left + a.right - box.width) / 2 : a.right - box.width, innerWidth - box.width - 8)) + 'px';
+  if (a.top > innerHeight - a.bottom && !(/^(optm|redo1)/.test(cls) && box.height < innerHeight - a.bottom - 14)) el.style.bottom = innerHeight - a.top + 6 + 'px'; else el.style.top = a.bottom + 6 + 'px';
   el.style.maxHeight = Math.max(a.top, innerHeight - a.bottom) - 16 + 'px';
   return el;
 }
@@ -1058,38 +1059,40 @@ async function backDialog(talk, y) {
     t('用文字接上', 'Go on in words'), async (b) => !!await act(b, () => go({ text: true })) && done());
 }
 
-// redoDialog has a helper do something again, or without that brings back what
-// it had done before.
-async function redoDialog(talk, y) {
+// redoCard has a helper do something again, or without y brings back what it had
+// done before. It stands next to what was pressed, and only says what is not
+// as one would expect.
+async function redoCard(talk, y, anchor) {
   const id = talk.child, at = y ? { turn: y.id } : { back: true };
   const v = await act(null, () => api('GET', `/terminals/${id}/redo?${new URLSearchParams(at)}`));
-  if (!v) return;
-  const files = v.files ? t(`（${v.files} 个文件会变）`, ` (${v.files} ${v.files > 1 ? 'files change' : 'file changes'})`) : '', names = (l) => l.join(t('、', ', '));
-  const over = v.over?.length ? names(v.over.slice(0, 4)) + (v.over.length > 4 ? t(` 等 ${v.over.length} 个文件`, ` and others, ${v.over.length} in all`) : '') : '';
-  const box = y && h('textarea', { rows: 2, placeholder: t('这次要注意什么（可不填）', 'What to mind this time (optional)') });
-  const what = y ? t(`它会回到接到这件活的时候${over ? '' : files}，按原来的要求重新做一次。${v.turns > 1 ? `从这里开始的 ${v.turns} 轮` : '这次的成果和对话'}会收起。其他帮手不受影响。`, `It goes back to when it got this${over ? '' : files}, and does it again as it was asked. ${v.turns > 1 ? `The ${v.turns} rounds from here on are` : 'This result and its conversation are'} put away. Other helpers go on as they are.`)
-    : t(`它的文件${files}和对话回到重做之前。${v.turns ? `重做的 ${v.turns} 轮会收起。` : ''}`, `Its files${files} and its conversation are as before it began again. ${v.turns ? `What it has done since then (${v.turns}) is put away.` : ''}`);
-  const notes = [
-    v.working && t('它还在干活，会先停下。', 'It is still at work and will be stopped first.'),
-    v.lead && t('负责人也正在干活，会先停下，再告诉它这件事。', 'The lead is at work too. It is stopped first and then told about this.'),
-    over ? t(`负责人已经合并了它的成果，之后同一处又有改动（${over}），取不出来。所以它会在现有文件上重改。`, `The lead has merged its result, and the same places were changed since then (${over}), so it cannot be taken out. It works on top of what is there now.`)
-      : v.merged && y && t('负责人已经合并了它的成果，会先取出来，别人的改动会留着。', 'The lead has merged its result. That is taken out first, and the changes of others stay.'),
-    v.merged && !y && t('负责人那里的文件也会跟着换回来。', 'The files of the lead change with it.'),
-    v.others?.length && t(`${names(v.others)} 开工时用到了它的旧成果，负责人会检查是否还对得上。`, `${names(v.others)} began with its earlier result. The lead checks whether that still fits.`),
-    v.crew?.length && t(`它自己的帮手（${names(v.crew)}）也会一起收起。`, `Its own helpers (${names(v.crew)}) are put away with it.`),
-    v.applied && t('项目里已经采用的还是旧的，之后要再采用一次。', 'The project keeps what was applied until you apply again.'),
-    t('之后可以恢复。', 'You can undo this.')].filter(Boolean);
-  const stops = v.working || v.lead, verb = y ? t('重做', 'do it again') : t('恢复', 'bring back');
-  dialog(y ? t('让它重做这件活？', 'Have it do this again?') : t('恢复重做之前的成果？', 'Bring back the earlier result?'), [h('p', { style: 'margin:0' }, what), box ? h('div', { className: 'field' }, box) : '', h('p', { className: 'dim', style: 'margin:0' }, notes.join(t('', ' ')))],
-    stops ? t(`停下并${verb}`, `Stop and ${verb}`) : y ? t('重做', 'Do it again') : t('恢复', 'Bring back'), async (b) => {
-      const was = b.textContent;
-      b.disabled = true; b.textContent = t('正在准备…', 'Preparing…');
-      try { await api('POST', `/terminals/${id}/redo`, { ...at, note: box ? box.value : '', stop: v.lead }); } catch (e) { b.disabled = false; b.textContent = was; toast(explain(e.message), true); return false; }
-      talk.sent = null;
-      talk.follow.back();
-      talk.load();
-      return true;
-    });
+  if (!v || !anchor.isConnected) return;
+  const names = (l) => l.join(t('、', ', ')), over = v.over?.length ? names(v.over.slice(0, 3)) + (v.over.length > 3 ? t(` 等 ${v.over.length} 个文件`, ` and others, ${v.over.length} in all`) : '') : '';
+  const first = y ? (v.turns > 1 ? t(`从这里开始的 ${v.turns} 轮会收起，可以恢复。`, `The ${v.turns} rounds from here on are put away. You can undo this.`) : t('现在的成果会收起，可以恢复。', 'The present result is put away. You can undo this.')) : t('换回之前的成果，还能再换回来。', 'The result from before is back. You can switch again.');
+  const more = [
+    v.lead && (v.working ? t('它和负责人都会先停下。', 'It and the lead are stopped first.') : t('负责人会先停下，再接着做。', 'The lead is stopped first, and goes on after.')),
+    over && t(`${over} 后来又改过，会在现有内容上改。`, `${over} changed since then, so it works on top of what is there now.`),
+    v.others?.length && t(`${names(v.others)} 用过它的旧成果，负责人会再核对。`, `${names(v.others)} began with its earlier result. The lead checks that again.`),
+    v.crew?.length && t(`它自己的帮手（${names(v.crew)}）也会收起。`, `Its own helpers (${names(v.crew)}) are put away too.`),
+    v.applied && t('项目里已采用的不变，之后要再采用一次。', 'The project keeps what was applied until you apply again.')].filter(Boolean);
+  const verb = y ? t('重做', 'Do it again') : t('恢复', 'Bring back'), send = h('button', { className: 'btn p' }, v.working || v.lead ? t(`停下并${verb}`, y ? 'Stop and redo' : 'Stop and bring back') : verb);
+  const box = y && h('textarea', { rows: 2, placeholder: t('这次要注意什么？可以不写', 'What to mind this time? Optional'), 'aria-label': t('这次要注意什么', 'What to mind this time'), onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); form.requestSubmit(); } } });
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault();
+    if (send.disabled) return;
+    const was = send.textContent;
+    send.disabled = true; send.textContent = t('正在准备…', 'Preparing…');
+    try { await api('POST', `/terminals/${id}/redo`, { ...at, note: box ? box.value : '', stop: v.lead }); } catch (e) { send.disabled = false; send.textContent = was; return toast(explain(e.message), true); }
+    el.hidePopover();
+    talk.sent = null;
+    talk.follow.back();
+    talk.load();
+  } }, box || '', h('footer', {}, h('div', {}, [first, ...more].map((x) => h('p', {}, x))), send));
+  const el = popup(anchor, y ? 'redo1' : 'redo1 mid1', form);
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', y ? t('重做这件活', 'Do this again') : t('恢复重做之前的成果', 'Bring back the earlier result'));
+  anchor.classList.add('on');
+  el.addEventListener('toggle', (e) => { if (e.newState === 'closed') anchor.classList.remove('on'); });
+  (box || send).focus();
 }
 
 // tokenView shows what a conversation has used, by agent and by request.
@@ -1228,7 +1231,7 @@ class Round {
     if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
     const first = this.live === undefined;
     this.live = o.live;
-    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, wsOf(talk.ws)?.rewound?.team && Math.abs(ms(y.start) - ms(wsOf(talk.ws).rewound.at)) < 60e3 ? t('负责人从退回的地方接着做', 'The lead goes on from where it went back to') : /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), y.back && !talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('回到说这句话之前，对话和文件一起', 'Back to before this message, the conversation and the files'), onclick: () => backDialog(talk, y) }, icon('undo'), t('回到这里', 'Go back here')) : y.back && talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('只让它重做这件活，其他帮手不受影响', 'Have only this helper do this again'), onclick: () => redoDialog(talk, y) }, icon('again'), t('重做', 'Do again')) : '', o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, wsOf(talk.ws)?.rewound?.team && Math.abs(ms(y.start) - ms(wsOf(talk.ws).rewound.at)) < 60e3 ? t('负责人从退回的地方接着做', 'The lead goes on from where it went back to') : /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), y.back && !talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('回到这里：对话和文件一起回到说这句话之前', 'Go back here: the conversation and the files, to before this message'), 'aria-label': t('回到这里', 'Go back here'), onclick: () => backDialog(talk, y) }, icon('undo')) : y.back && talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('重做这件活', 'Do this again'), 'aria-label': t('重做', 'Do again'), onclick: (e) => redoCard(talk, y, e.currentTarget) }, icon('redo')) : '', o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
       o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '',
       o.recalled ? h('button', { type: 'button', className: 'recalled dim', title: t('查看项目记录', 'See the project record'), onclick: () => recordView(repoOf(wsOf(talk.ws))) }, icon('list'), t(`带上了项目记录（最近 ${o.recalled} 条）`, `Was told the project record (latest ${o.recalled})`)) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
@@ -1239,7 +1242,7 @@ class Round {
     const settled = rows.findLastIndex((r, n) => r.steps && n !== going);
     const added = keep(this.rows, rows.map((r, n) => {
       const age = n === going ? 'live' : o.live && n === settled ? 'recent' : 'past';
-      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed', 'redo', 'redo-undone'].includes(r.kind) && !r.mine || /^compact/.test(r.kind) && (r.mine || !r.who?.[0]) ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live), r.node && !r.mine && !talk.child && !x.parent ? h('button', { type: 'button', className: 'bk bk2', title: t('整个团队退回到这一步', 'The whole team goes back to this moment'), onclick: () => backDialog(talk, { mark: r.node, kind: r.kind, helper: r.who[0] }) }, icon('undo'), t('退回到这里', 'Go back here')) : '')))];
+      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed', 'redo', 'redo-undone'].includes(r.kind) && !r.mine || /^compact/.test(r.kind) && (r.mine || !r.who?.[0]) ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live), r.node && !r.mine && !talk.child && !x.parent ? h('button', { type: 'button', className: 'bk bk2', title: t('整个团队退回到这一步', 'The whole team goes back to this moment'), 'aria-label': t('退回到这里', 'Go back here'), onclick: () => backDialog(talk, { mark: r.node, kind: r.kind, helper: r.who[0] }) }, icon('undo')) : '')))];
     }));
     if (!first) talk.follow.news(added);
     const hide = o.live ? Math.max(0, rows.length - 8) : 0, early = hide > 1 ? hide : 0;
@@ -1773,8 +1776,8 @@ class Talk {
       return [['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x), x.compacting], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)], ...asides];
     });
     // What the user went back behind, where it was.
-    const back = (!this.child || w.parent) && w.rewound, redone = back && back.again, undoing = this.child ? redoDialog : backDialog;
-    if (back) entries.splice(entries.findLastIndex(([k]) => k === 't' + (turns.filter((y) => ms(y.start) < ms(back.at)).length - 1) || /^a/.test(k) && ms(k.slice(1)) < ms(back.at)) + 1, 0, ['back', back.at + back.turns + lang, () => h('p', { className: 'dim bk1' }, icon('undo'), redone ? t(`已重做，收起了${back.turns ? ` ${back.turns} 轮` : '之前的成果'}`, `Began again, ${back.turns ? `${back.turns} ${back.turns > 1 ? 'rounds' : 'round'}` : 'the earlier result'} put away`) : this.child ? t('已恢复之前的成果，收起了重做的部分', 'The earlier result is back, what came after it is put away') : back.team ? t('整个团队已退回，之后的成果收起来了', 'The whole team went back, and what came after is put away') : back.turns ? t(`已退回，收起了 ${back.turns} 轮`, `Went back, ${back.turns} ${back.turns > 1 ? 'rounds' : 'round'} put away`) : t('已恢复，中间的改动收起来了', 'Brought back, the changes in between are put away'), ' · ', h('button', { type: 'button', className: 'link1', onclick: () => undoing(this) }, this.child && !redone ? t('换回来', 'Switch back') : t('恢复', 'Undo')))]);
+    const back = (!this.child || w.parent) && w.rewound, redone = back && back.again, undoing = this.child ? redoCard : backDialog;
+    if (back) entries.splice(entries.findLastIndex(([k]) => k === 't' + (turns.filter((y) => ms(y.start) < ms(back.at)).length - 1) || /^a/.test(k) && ms(k.slice(1)) < ms(back.at)) + 1, 0, ['back', back.at + back.turns + lang, () => h('p', { className: 'dim bk1' }, h('span', {}, redone ? t('已重做', 'Done again') : this.child ? t('已换回之前的成果', 'The earlier result is back') : back.team ? t('整个团队已退回，之后的成果收起来了', 'The whole team went back, and what came after is put away') : back.turns ? t(`已退回，收起了 ${back.turns} 轮`, `Went back, ${back.turns} ${back.turns > 1 ? 'rounds' : 'round'} put away`) : t('已恢复，中间的改动收起来了', 'Brought back, the changes in between are put away')), h('button', { type: 'button', onclick: (e) => undoing(this, null, e.currentTarget) }, this.child && !redone ? t('换回来', 'Switch back') : t('恢复', 'Undo')))]);
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
     if (this.turns && !turns.length && !back && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
