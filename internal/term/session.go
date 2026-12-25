@@ -86,6 +86,7 @@ type Session struct {
 	quiet      *time.Timer
 	titled     status.State // from the window title, empty if it says nothing
 	asking     bool         // it rests though its last request has no answer
+	stopped    bool         // the user has stopped it, and typed nothing since: no answer is missing
 	checking   bool
 	began      bool
 	started    time.Time
@@ -464,8 +465,8 @@ func (s *Session) wentQuiet() {
 
 func (s *Session) statusLocked() Status {
 	st := s.reportedLocked()
-	if st.Reported && (st.State == status.Working || st.State == status.Done || st.State == status.Error) {
-		s.began = true
+	if st.Reported && (st.State == status.Working || st.State == status.Done || st.State == status.Error) || !st.Reported && st.Kind == "permission" {
+		s.began = true // it asks to be allowed something, so it has got its task; Codex reports its question about trust like this
 	}
 	if s.opts.Task && !s.began && !s.exited && st.State != status.Blocked {
 		if time.Since(s.started) < s.graceFor {
@@ -543,7 +544,7 @@ func (s *Session) checkAnswer() {
 		answered := s.opts.Answered()
 		s.mu.Lock()
 		st := s.restLocked()
-		over := answered || s.exited || s.reportsLocked() || st == status.Working || st == status.Blocked
+		over := answered || s.exited || s.stopped || s.reportsLocked() || st == status.Working || st == status.Blocked
 		s.asking = !over && try >= 3
 		s.checking = !over
 		s.mu.Unlock()
@@ -698,6 +699,7 @@ func (v *Viewer) Input(p []byte) error {
 func (s *Session) write(p []byte) error {
 	s.mu.Lock()
 	s.lastInput = time.Now()
+	s.stopped = false
 	exited := s.exited
 	s.mu.Unlock()
 	if exited {
@@ -717,7 +719,11 @@ func (s *Session) Interrupt() error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	s.spend()
-	return s.write([]byte("\x1b"))
+	err := s.write([]byte("\x1b"))
+	s.mu.Lock()
+	s.stopped, s.asking = err == nil, false
+	s.mu.Unlock()
+	return err
 }
 
 // Settle waits until the program has drawn its screen and stopped changing it.

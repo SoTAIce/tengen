@@ -589,3 +589,25 @@ func TestAskedAgain(t *testing.T) {
 		}
 	})
 }
+
+// One that was stopped while it asked in its first turn has given no answer,
+// but nobody has to do anything for it.
+func TestStoppedWhileItAsks(t *testing.T) {
+	menu := `printf 'one\ntwo\nthree\n Bash command\n\n   rm x\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n'; `
+	s, err := Start(Options{Argv: []string{"bash", "-c", "stty -icanon -echo min 1; " + menu + `read -r -n1 -d '' c; printf '\033[2J\033[HInterrupted\n> '; exec cat`},
+		Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LANG=C.UTF-8"}, Agent: true, Task: true, Answered: func() bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stop)
+	eventually(t, "it asks", func() bool { i := s.Info(); return i.Prompt != nil && i.Status.Kind == "permission" })
+	if err := s.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it rests", func() bool { return s.Info().Status.State == status.Done })
+	for end := time.Now().Add(8 * answerDelay); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if st := s.Info().Status; st.State == status.Blocked {
+			t.Fatalf("waits for somebody: %+v", st)
+		}
+	}
+}
