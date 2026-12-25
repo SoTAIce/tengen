@@ -324,6 +324,11 @@ func (h *Hub) refreshModels() {
 //
 // verdict and about are for the record: what the user decided on what.
 func (h *Hub) Answer(id, menu string, c term.Choice, verdict, about string) error {
+	return h.answerFrom("", id, menu, c, verdict, about)
+}
+
+// answerFrom is Answer. from is "phone" if the user did it there.
+func (h *Hub) answerFrom(from, id, menu string, c term.Choice, verdict, about string) error {
 	s, err := h.session(id)
 	if err != nil {
 		return err
@@ -332,7 +337,7 @@ func (h *Hub) Answer(id, menu string, c term.Choice, verdict, about string) erro
 		return err
 	}
 	if slices.Contains([]string{"allow", "always", "deny", "answer"}, verdict) {
-		h.note(id, "", verdict, about)
+		h.noteWith(id, "", verdict, about, from)
 	}
 	if verdict == "deny" {
 		go h.afterDenial(id, "[Tengen] The user does not allow that. Go on without it, or say in your answer what is missing.")

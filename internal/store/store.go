@@ -74,7 +74,7 @@ type Event struct {
 	// one allow, always, deny, answer to the agent itself
 	Helper string `json:"helper"`
 	Text   string `json:"text"`
-	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why; "limit" for one that failed because its plan is used up
+	With   string `json:"with,omitempty"` // for a start, the model that the lead has chosen, and why; "limit" for one that failed because its plan is used up; "phone" for what the user did there
 	Mark   string `json:"mark,omitempty"` // with which the user can go back to right after this
 }
 

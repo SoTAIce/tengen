@@ -1303,7 +1303,7 @@ function eventRow(r, y, x, live) {
   if (r.kind === 'heard' && boss?.log?.some((e) => e.kind === 'tell' && e.helper === x.id && sameText(e.text, r.text))) return bubble(r.text, boss);
   if (r.kind === 'heard') return bubble(r.text, '', x.parent ? t('已送达', 'Delivered') : '');
   const ruled = { allow: t('你允许了', 'You allowed'), always: t('你以后都允许', 'You always allow'), deny: t('你拒绝了', 'You denied'), answer: t('你回答了', 'You answered'), auto: t('自动允许了', 'Allowed by itself'), 'lead-allow': t('负责人允许了', 'The lead allowed'), 'lead-deny': t('负责人拒绝了', 'The lead denied') }[r.kind];
-  if (ruled) return line('rc1', icon(/deny$/.test(r.kind) ? 'x' : 'kept'), h('span', { className: 'dim' }, ruled), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
+  if (ruled) return line('rc1', icon(/deny$/.test(r.kind) ? 'x' : 'kept'), h('span', { className: 'dim' }, ruled + (r.with === 'phone' ? t('（手机）', ' on the phone') : '')), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
   if (r.kind === 'compact') {
     const [from, to] = r.text.split(' ').map(Number);
     return line('', who.length && !r.mine ? who.map(chip) : '', h('span', { className: 'dim' }, t('上下文压缩好了', 'Context summarized') + (from && to && to < from ? ` ${short(from)} → ${short(to)}` : '')));
@@ -2104,6 +2104,7 @@ const plainNote = () => h('p', { className: 'amb' }, t('这个地址没有加密
 
 // phoneSettings pairs the app of the dashboard with this computer. What it shows
 // in full is encrypted on the way.
+const PHONE_DID = () => ({ allow: t('允许了', 'Allowed'), deny: t('拒绝了', 'Denied'), answer: t('回答了', 'Answered'), agree: t('同意了分工', 'Agreed to the plan'), return: t('退回了分工', 'Sent back the plan'), stop: t('停止了', 'Stopped') });
 function phoneSettings(d, box) {
   let now = null, quiet = true, drawn = '', timer = 0;
   const top = h('header', {}), info = h('div', { className: 'board' }), part = h('section', { hidden: true, 'aria-label': t('手机 App', 'The app on the phone') }, top, info);
@@ -2138,7 +2139,11 @@ function phoneSettings(d, box) {
       v.over === 'expired' ? h('p', { className: 'amb' }, t('没有在时间内完成，请重新配对。', 'That took too long. Pair again.')) : '',
       f ? h('p', {}, f.name, h('span', { className: 'dim' }, ' · ', f.watching ? t('正在看', 'looking now') : +new Date(f.seenAt || 0) > 0 ? t(`上次打开 ${clock(f.seenAt)}`, `last opened at ${clock(f.seenAt)}`) : t('还没打开过', 'not opened yet'))) : '',
       f?.moved ? h('p', { className: 'amb' }, t('看板地址换过了，这部手机是通过原来的看板配对的，请重新配对。', 'The dashboard has another address now. This phone was paired through the old one, so pair it again.')) : '',
-      bad, h('p', { className: 'dim' }, t('在看板 App 里看等你处理的完整命令、改动和分工。内容在电脑和手机之间加密，看板服务器看不懂。这一版只能看，回应仍要回电脑上。', 'Shows whole commands, changes and plans that wait for you in the app of the dashboard, encrypted between computer and phone. It only shows them so far: answer on the computer.'))].filter(Boolean));
+      f && !f.lock ? h('p', { className: 'amb' }, t('这部手机配对时没有设锁屏，只能看、拒绝和停止。设好锁屏后重新配对，才能批准。', 'This phone had no screen lock when it was paired. It can only look, deny and stop. Set one and pair it again to allow things.')) : '',
+      bad,
+      f ? h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: !f.off, onchange: (e) => did(e.target, 'PUT', '/remote', { off: !e.target.checked }) }), h('span', {}, t('允许手机回应', 'The phone may answer'), h('span', { className: 'dim' }, t('批准一次、拒绝、回答提问、确认分工和停止。批准要先在手机上验证指纹或锁屏密码；删除文件、改系统设置这类有风险的，仍只能在电脑上允许。关掉后只能看。', 'Allow once, deny, answer questions, decide on plans, and stop. To allow something takes a finger or the code of the screen lock. What can do harm, such as deleting files, can still only be allowed here. Without this it only shows them.')))) : '',
+      f?.log?.length ? h('div', { className: 'acts1' }, h('p', { className: 'dim' }, t('最近在手机上做的', 'Done on the phone lately')), f.log.toReversed().map((l) => h('p', {}, h('time', { className: 'dim' }, clock(l.at)), ' ', PHONE_DID()[l.do] || l.do, l.why ? h('span', { className: 'dim' }, t('（没有执行）', ' (not done)')) : '', l.about ? h('span', { className: 'dim el', title: l.about }, ' ' + l.about) : ''))) : '',
+      h('p', { className: 'dim' }, t('在看板 App 里看等你处理的完整命令、改动、提问和分工，并直接回应。内容在电脑和手机之间加密，看板服务器看不懂，也造不出你的回应。', 'Shows whole commands, changes, questions and plans that wait for you in the app of the dashboard, and lets you answer them. All of it is encrypted between computer and phone: the server of the dashboard can neither read it nor make up an answer.'))].filter(Boolean));
   }
   const load = async () => { try { now = await api('GET', '/remote'); if (d.open) draw(); } catch { /* as above */ } again(); };
   function again() { clearTimeout(timer); if (d.open) timer = setTimeout(load, now?.pair ? 700 : 3000); }

@@ -40,7 +40,9 @@ type paired struct {
 	Name   string    `json:"name"`
 	Server string    `json:"server"` // through which it was paired
 	Keys   keys      `json:"keys"`
-	Seq    uint64    `json:"seq"` // no message had this number yet
+	Sign   string    `json:"sign,omitempty"` // see note.Sign
+	Off    bool      `json:"off,omitempty"`  // it may only look
+	Seq    uint64    `json:"seq"`            // no message had this number yet
 	At     time.Time `json:"at"`
 }
 
@@ -71,6 +73,9 @@ type remote struct {
 	problem       *PushError
 	failed        int
 	retryAt       time.Time
+	acting        sync.Mutex // one after the other
+	did           []remoteDid
+	log           []remoteLog
 	over          string // what became of the last try to pair: "expired" or "cancelled"
 }
 
@@ -87,6 +92,7 @@ func newRemote(home string, h *Hub) *remote {
 		fmt.Fprintln(os.Stderr, "tengen: the paired phone cannot be read:", filepath.Base(r.file))
 	}
 	r.renew()
+	r.log = r.readLog()
 	return r
 }
 
@@ -125,11 +131,14 @@ type RemoteView struct {
 }
 
 type RemotePhone struct {
-	Name     string    `json:"name"`
-	At       time.Time `json:"at"`
-	SeenAt   time.Time `json:"seenAt,omitzero"`
-	Watching bool      `json:"watching"`
-	Moved    bool      `json:"moved,omitempty"` // it was paired through another dashboard
+	Off      bool        `json:"off"`
+	Lock     bool        `json:"lock"`
+	Log      []remoteLog `json:"log,omitempty"`
+	Name     string      `json:"name"`
+	At       time.Time   `json:"at"`
+	SeenAt   time.Time   `json:"seenAt,omitzero"`
+	Watching bool        `json:"watching"`
+	Moved    bool        `json:"moved,omitempty"` // it was paired through another dashboard
 }
 
 // RemotePair has the address that the phone scans, or the digits once it did.
@@ -146,7 +155,7 @@ func (r *remote) view() RemoteView {
 	defer r.mu.Unlock()
 	v := RemoteView{Ready: ready, Over: r.over, Error: r.problem, Device: cmp.Or(c.Device, thisDevice())}
 	if p := r.phone; p != nil {
-		v.Phone = &RemotePhone{Name: p.Name, At: p.At, SeenAt: r.seenAt, Watching: r.now().Before(r.watched), Moved: ready && p.Server != c.Server}
+		v.Phone = &RemotePhone{Off: p.Off, Lock: p.Sign != "", Log: r.log, Name: p.Name, At: p.At, SeenAt: r.seenAt, Watching: r.now().Before(r.watched), Moved: ready && p.Server != c.Server}
 	}
 	if x := r.shake; x != nil {
 		v.Pair = &RemotePair{Until: r.until, Code: x.code, Name: x.name}
@@ -197,7 +206,7 @@ func (r *remote) confirm(code string) error {
 		return errors.New("these are not the digits that were shown")
 	}
 	was := r.phone
-	r.phone = &paired{ID: x.id, Name: cmp.Or(x.name, "手机"), Server: c.Server, Keys: x.keys, Seq: 1, At: r.now()}
+	r.phone = &paired{ID: x.id, Name: cmp.Or(x.name, "手机"), Server: c.Server, Keys: x.keys, Sign: x.sign, Seq: 1, At: r.now()}
 	r.seq, r.seqTop = 1, 1
 	if err := r.keep(); err != nil {
 		r.phone = was
@@ -282,17 +291,22 @@ func (r *remote) keep() error {
 // ---- the network ----
 
 type remoteState struct {
-	Type    string       `json:"t"` // state or removed
-	Mark    string       `json:"mark,omitempty"`
-	At      int64        `json:"at,omitempty"`
-	Device  string       `json:"device,omitempty"`
-	Watched bool         `json:"watched"` // Items says something
-	Items   []remoteItem `json:"items"`
+	Type    string      `json:"t"` // state or removed
+	Mark    string      `json:"mark,omitempty"`
+	At      int64       `json:"at,omitempty"`
+	Device  string      `json:"device,omitempty"`
+	Watched bool        `json:"watched"` // Items says something
+	Items   []string    `json:"items"`   // each is a remoteItem; the phone sends back a hash of what it was shown
+	Acts    bool        `json:"acts"`    // the phone may answer
+	Lock    bool        `json:"lock"`    // and allow things: it had a screen lock when it was paired
+	Did     []remoteDid `json:"did,omitempty"`
 }
 
 type remoteSays struct {
-	Type string `json:"t"` // watch
-	Mark string `json:"mark"`
+	Type string `json:"t"` // watch or act
+	Mark string `json:"mark,omitempty"`
+	Body string `json:"body,omitempty"` // of an act: a remoteAct, as it was signed
+	Sig  string `json:"sig,omitempty"`
 }
 
 func relayPath(pair string, more url.Values) string {
@@ -416,10 +430,16 @@ func (r *remote) tell(ctx context.Context) {
 	watched := r.now().Before(r.watched)
 	r.mu.Unlock()
 
-	s := remoteState{Type: "state", Device: cmp.Or(c.Device, thisDevice()), Watched: watched, Items: []remoteItem{}}
+	s := remoteState{Type: "state", Device: cmp.Or(c.Device, thisDevice()), Watched: watched, Items: []string{}}
 	if watched {
-		s.Items = r.h.remoteItems()
+		s.Items, _ = r.shownItems()
 	}
+	r.mu.Lock()
+	if p := r.phone; p != nil {
+		s.Acts, s.Lock = !p.Off, p.Sign != ""
+	}
+	s.Did = r.results()
+	r.mu.Unlock()
 	raw, err := encode(s)
 	if err != nil {
 		return
@@ -547,7 +567,7 @@ func (r *remote) again(pair string) {
 		if r.answer == nil && x.pub == "" {
 			n := x.offer()
 			if x.commit != "" {
-				n = note{Kind: "nonce", Nonce: x.nonce, Mac: sign(x.secret, "nonce", x.id, x.commit, x.nonce)}
+				n = note{Kind: "nonce", Nonce: x.nonce, Mac: macOf(x.secret, "nonce", x.id, x.commit, x.nonce)}
 			}
 			r.answer = &n
 		}
@@ -590,6 +610,10 @@ func (r *remote) hear(pair string, n note) {
 		return
 	}
 	r.heard = n.Seq
+	if says.Type == "act" {
+		go r.act(*p, says)
+		return
+	}
 	if r.renew(); says.Mark == "" || says.Mark != r.mark && says.Mark != r.markWas {
 		return // from before, or somebody has held it back
 	}
@@ -635,6 +659,12 @@ func (h *Hub) remoteRoutes(api *http.ServeMux) {
 			if err := p.edit(PushEdit{On: c.On, Server: c.Server, Device: c.Device, Level: levelState}); err != nil {
 				return nil, err
 			}
+		}
+		return view()
+	}))
+	api.HandleFunc("PUT /api/remote", handle(func(_ *http.Request, in struct{ Off bool }) (any, error) {
+		if err := h.remote.onlyLook(in.Off); err != nil {
+			return nil, err
 		}
 		return view()
 	}))

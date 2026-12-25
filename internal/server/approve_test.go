@@ -118,7 +118,7 @@ exec 3>/dev/tty 4</dev/tty
 at=1; old=$(stty -g <&4); stty raw -echo <&4
 draw() { printf '\033[H\033[2J────────────────────\r\nRequesting permission for:\r\n   %s\r\n\r\nRun this command?\r\n' "$1" >&3; n=0; for o in 'Yes, run command' 'No, cancel'; do n=$((n+1)); [ $n = $at ] && printf '> ' >&3 || printf '  ' >&3; printf '%s. %s\r\n' $n "$o" >&3; done; }
 draw "$1"; printf '\033]7501;state=blocked:kind=permission:msg=%s\033\\' "$(printf 'Approve Bash: %s' "${2-$1}" | base64 -w0)" >&3
-while IFS= read -rsn1 k <&4; do case "$k" in $'\e') read -rsn2 k <&4; [ "$k" = '[B' ] && at=2; [ "$k" = '[A' ] && at=1; draw "$1";; $'\r'|'') break;; esac; done
+while IFS= read -rsn1 k <&4; do case "$k" in $'\e') read -rsn2 -t 0.3 k <&4 || { at=0; break; }; [ "$k" = '[B' ] && at=2; [ "$k" = '[A' ] && at=1; draw "$1";; $'\r'|'') break;; esac; done
 stty "$old" <&4; printf '\033[H\033[2J\033]7501;state=working\033\\' >&3
 [ $at = 1 ] && echo "allowed $1" || echo "denied $1"
 `

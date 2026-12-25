@@ -3,7 +3,9 @@ package server
 import (
 	"cmp"
 	"path"
+	"slices"
 	"strings"
+	"time"
 
 	"tengen/internal/store"
 	"tengen/internal/term"
@@ -32,6 +34,15 @@ type remoteItem struct {
 	Options []remoteOption `json:"options,omitempty"`
 	Parts   []remotePart   `json:"parts,omitempty"` // of a plan
 	More    bool           `json:"more,omitempty"`  // helpers are to be added to those there are
+	Can     []string       `json:"can,omitempty"`   // what the phone may do: allow, deny, answer, agree, return
+	Warn    []string       `json:"warn,omitempty"`  // of what, see phoneRisk
+	Never   string         `json:"never,omitempty"` // why it cannot be allowed there, see phoneRisk; also cut, lasting, reading or here
+
+	// What is needed to do it. The phone does not get this.
+	terminal string
+	menu     string
+	yes, no  int
+	plan     time.Time
 }
 
 type remoteOption struct {
@@ -89,42 +100,80 @@ func (h *Hub) remoteItems() []remoteItem {
 		if t.Parent != "" {
 			x.Who = t.Name
 		}
-		x.about(t)
+		x.terminal = t.ID
+		x.about(t, places[t.WorkspaceID].Path)
 		out = append(out, x)
 	}
 	return fitting(out)
 }
 
 // about fills in what is asked.
-func (x *remoteItem) about(t TerminalView) {
+func (x *remoteItem) about(t TerminalView, dir string) {
 	switch {
 	case t.Status.Kind == "plan" && t.Proposal != nil:
 		x.Kind, x.ID, x.Text, x.More = "plan", t.ID+"."+t.Proposal.At.UTC().Format("20060102T150405.000000000"), t.Proposal.Text, len(t.Parts) > 0
+		x.plan, x.Can = t.Proposal.At, []string{"agree", "return"}
 		for _, p := range t.Proposal.Parts {
 			x.Parts = append(x.Parts, remotePart{p.Name, p.What, p.Why, sources[p.Agent], p.Model})
 		}
 	case t.Menu == nil:
-		x.Kind, x.ID, x.Text, x.Cut = "other", t.ID+"."+t.Status.Kind, t.Status.Msg, true
+		x.Kind, x.ID, x.Text, x.Never = "other", t.ID+"."+t.Status.Kind, t.Status.Msg, "here"
+		if t.Status.Kind == "permission" || t.Status.Kind == "question" { // what it asks is read a moment later
+			x.Never = "reading"
+		}
 	case t.Status.Kind == "permission":
-		x.ID, x.Why = t.Menu.ID, t.Menu.Why
-		x.permission(t.Menu, t.Status.Msg)
+		x.ID, x.menu, x.Why = t.Menu.ID, t.Menu.ID, t.Menu.Why
+		x.permission(t.Menu, t.Status.Msg, dir)
 	default:
 		x.ID, x.Kind, x.Text, x.Cut, x.Multi = t.Menu.ID, "question", t.Menu.Text, t.Menu.Cut, t.Menu.Multi
+		x.menu, x.Can = t.Menu.ID, []string{"answer"}
+		if t.Status.Kind != "question" { // to sign in, or whether a folder is trusted
+			x.Can, x.Never = nil, "here"
+		}
+		all := t.Menu.Text
 		for _, o := range t.Menu.Options {
 			x.Options = append(x.Options, remoteOption{o.Label, o.More, o.Write})
+			all += "\n" + o.Label + " " + o.More
 		}
+		if x.Never == "" && (lasting.MatchString(all) || permitWords.MatchString(t.Menu.Text)) {
+			x.Can, x.Never = nil, "lasting"
+		}
+	}
+	if x.Cut {
+		x.unseen()
 	}
 }
 
-func (x *remoteItem) permission(m *term.Prompt, msg string) {
+// unseen takes back what nobody may agree to who has not seen all of it.
+func (x *remoteItem) unseen() {
+	x.Cut = true
+	x.Can = slices.DeleteFunc(slices.Clone(x.Can), func(s string) bool { return s != "deny" && s != "return" })
+	x.Never = cmp.Or(x.Never, "cut")
+}
+
+func (x *remoteItem) permission(m *term.Prompt, msg, dir string) {
 	r, err := readRequest(m, msg)
+	x.yes, x.no = r.once, noIn(m)
+	if x.no >= 0 {
+		x.Can = []string{"deny"}
+	}
 	switch {
 	case err != nil: // whatever it is, this is what stands on the screen
-		x.Kind, x.Text, x.Cut = "tool", m.Text, true
+		x.Kind, x.Text, x.Never = "tool", m.Text, "unsure"
+		if x.Cut = m.Cut; m.Cut {
+			x.Never = "cut"
+		}
 	case r.file:
-		x.Kind, x.File, x.Text = "file", r.what, m.Text
+		x.Kind, x.File, x.Text, x.Never = "file", r.what, m.Text, phoneFile(r.what, dir)
 	default:
 		x.Kind, x.Text = "command", cmp.Or(r.whole, r.what)
+		x.Warn, x.Never = phoneRisk(r.what, dir)
+		if x.Never == "" && r.whole != "" {
+			x.Warn, x.Never = phoneRisk(r.whole, dir)
+		}
+	}
+	if x.Never == "" && x.yes >= 0 {
+		x.Can = append(x.Can, "allow")
 	}
 }
 
@@ -135,11 +184,13 @@ func fitting(list []remoteItem) []remoteItem {
 	for i := range list {
 		x := &list[i]
 		if s := cutAt(x.Text, mostText); s != x.Text {
-			x.Text, x.Cut = s, true
+			x.Text = s
+			x.unseen()
 		}
 		raw, _ := encode(x)
 		if len(raw) > left {
-			x.Text, x.Options, x.Parts, x.Cut = "", nil, nil, true
+			x.Text, x.Options, x.Parts = "", nil, nil
+			x.unseen()
 			raw, _ = encode(x)
 		}
 		left = max(left-len(raw), 0)
@@ -148,4 +199,21 @@ func fitting(list []remoteItem) []remoteItem {
 		}
 	}
 	return list
+}
+
+// noIn is the option of a menu that says no, or -1 if that is not certain.
+func noIn(m *term.Prompt) int {
+	at := -1
+	for i, o := range m.Options {
+		if noOption.MatchString(o.Label) && !o.Write {
+			if at >= 0 {
+				return -1
+			}
+			at = i
+		}
+	}
+	if m.Multi {
+		return -1
+	}
+	return at
 }

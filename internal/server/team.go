@@ -73,7 +73,9 @@ func (c *crew) question(id string) string {
 }
 
 // note keeps what happens in a team, for the user to follow.
-func (h *Hub) note(lead, helper, kind, text string) {
+func (h *Hub) note(lead, helper, kind, text string) { h.noteWith(lead, helper, kind, text, "") }
+
+func (h *Hub) noteWith(lead, helper, kind, text, with string) {
 	h.mu.Lock()
 	closing := h.closing
 	h.mu.Unlock()
@@ -87,7 +89,7 @@ func (h *Hub) note(lead, helper, kind, text string) {
 		text = shorten(strings.Join(strings.Fields(text), " "), 400)
 	}
 	h.editTerminal(lead, func(t *store.Terminal) {
-		t.Log = append(t.Log, store.Event{At: time.Now(), Kind: kind, Helper: helper, Text: text})
+		t.Log = append(t.Log, store.Event{At: time.Now(), Kind: kind, Helper: helper, Text: text, With: with})
 		if n := len(t.Log) - 300; n > 0 {
 			t.Log = t.Log[n:]
 		}

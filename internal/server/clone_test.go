@@ -54,11 +54,13 @@ func (e *env) ended(id string) (out Download) {
 
 // Unless the user says otherwise, downloads go where the folders of the user are.
 func TestDownloadNextToOthers(t *testing.T) {
+	me := must(filepath.EvalSymlinks(t.TempDir()))
+	t.Setenv("HOME", me)
+	t.Setenv("USERPROFILE", me)
+	usual := filepath.Join(me, "Tengen")
 	e := setup(t)
 	_, put := farAway(t, e)
 	put("octo/app", "a.txt")
-	usual := filepath.Join(must(filepath.EvalSymlinks(t.TempDir())), "Tengen")
-	e.hub.downloads.usual = usual
 	place := func(want string) {
 		t.Helper()
 		if got := e.hub.Snapshot().DownloadTo; got != want {

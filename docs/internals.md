@@ -148,15 +148,19 @@ token 数来自别处（`internal/result/tokens.go`）：Claude Code 的会话�
 
 添加的账号各有一个配置文件夹，在 `~/.tengen/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
 
-## 手机上看完整内容
+## 手机上看完整内容并回应
 
-`internal/server/remote.go`（收发）、`remotecrypt.go`（配对和加密）、`remoteitems.go`（给手机看什么）。另一半在 ai-dashboard：`server/relay.mjs` 转交，App 里的 `RemoteCrypto.java`、`RemoteSession.java`。两边的加密用 `testdata/remote.json` 里的同一组数据核对，改了协议要用 `TENGEN_WRITE=1 go test -run TestRemoteVectors ./internal/server` 重新生成，并复制到 ai-dashboard 的 `test/remote-vectors.json`。
+`internal/server/remote.go`（收发）、`remotecrypt.go`（配对和加密）、`remoteitems.go`（给手机看什么、能做什么）、`remoterisk.go`（哪些命令只能在电脑上允许）、`remoteact.go`（核对并执行）。另一半在 ai-dashboard：`server/relay.mjs` 转交，App 里的 `RemoteCrypto.java`、`RemoteSession.java`。两边的加密用 `testdata/remote.json` 里的同一组数据核对，改了协议要用 `TENGEN_WRITE=1 go test -run TestRemoteVectors ./internal/server` 重新生成，并复制到 ai-dashboard 的 `test/remote-vectors.json`。
 
 配对有四步：电脑给出公钥（offer），手机给出自己公钥和随机数的摘要（join），电脑给出随机数（nonce），手机公开摘要里的内容（reveal）。每一步都用二维码里的 32 字节随机数签名。双方先承诺、后公开，所以拿到二维码的人也没法试出一样的 6 位数字。密钥由 P-256 交换的结果和二维码里的随机数经 HKDF-SHA256 得出，两个方向各一把，存在 `~/.tengen/remote.json`。
 
 消息用 AES-256-GCM 加密，nonce 每次取 12 字节随机数；附加数据绑定协议版本、配对编号、方向和序号。序号只增不减，先在文件里占一段再用，重启后不会重复。电脑每 2 分钟换一次随机的标记（`mark`），手机的消息要带最近两个之一；电脑休眠超过 4 分钟后，之前的全部作废。
 
 电脑用长轮询取消息，不开端口、不走系统代理、不跟随跳转，`http://` 和 `https://` 都可以，口令只放请求头。手机每 30 秒说一次“在看”，75 秒没听到就不再上传内容。太长的内容会截断并标上“没有显示完整”。
+
+手机还有一把签名用的 P-256 密钥，由安卓系统密钥库保管，验证指纹或锁屏密码后 10 分钟内才能用；公钥在配对时给电脑，并算进 6 位数字。手机的每个回应都带自己的编号、当前的标记、要做的事，以及所看内容原文的摘要。电脑依次核对：能解密且序号更新；这个编号没有做过；标记没有过期；这件事还在等；摘要和电脑上现在的一样；这一类允许在手机上做。除了拒绝和停止，还要核对签名。都通过才执行，回应一个接一个地做。结果随下一次状态发回，同一个编号再发一次只会再得到同样的结果。
+
+规则按文字判断，不能当作隔离：真正的边界是 CLI 自己的权限和这里的“认不准就回电脑”。
 
 ## 委托是怎么做的
 
