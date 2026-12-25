@@ -35,7 +35,7 @@ func TestFailureIsNoAnswer(t *testing.T) {
 	e := team(t, true, true)
 	e.hub.editTerminal(e.lead, func(x *store.Terminal) { x.Team = append(x.Team, store.Member{Agent: "claude"}) })
 	go func() {
-		for e.hub.DecidePlan(e.lead, true, "", nil) != nil {
+		for e.hub.DecidePlan(e.lead, true, "", nil, time.Time{}) != nil {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()

@@ -384,6 +384,7 @@ func TestTeamBackBeforeRedo(t *testing.T) {
 	e.mustRedo(mid, 0, RedoTo{})
 	e.rests(mid, "new")
 	e.ok("deep.txt", "merge", ToolArgs{Helper: mid})
+	e.answers(2) // the lead was told that something was done again
 	was := e.whole()
 
 	e.mustGo(BackTo{Mark: at})
@@ -474,7 +475,14 @@ func TestTeamBackToAnotherLead(t *testing.T) {
 	e.mustGo(BackTo{Mark: at})
 	e.lead = before
 	e.same("crew", e.crew(), "one")
-	if x := e.hub.talkers(e.ws.ID); len(x) != 1 || !isLead(x[0]) || len(x[0].Log) != 2 {
+	what := ""
+	for _, e := range must(e.hub.terminal(before)).Log {
+		if e.Kind != "gate" { // which depends on who of them is done first
+			what += e.Kind + " "
+		}
+	}
+	e.same("what is known of it", what, "start done ")
+	if x := e.hub.talkers(e.ws.ID); len(x) != 1 || !isLead(x[0]) {
 		t.Errorf("%+v", x)
 	}
 	has(t, e.ok("old", "wait", ToolArgs{}), "one.txt (")

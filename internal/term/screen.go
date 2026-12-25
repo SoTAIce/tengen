@@ -168,13 +168,14 @@ var hints = regexp.MustCompile(`^(Try "|Press |Type |Use )`)
 
 // Prompt is a menu in which an agent waits for a choice.
 type Prompt struct {
-	ID      string   `json:"id"` // changes with everything that is shown
+	ID      string   `json:"id"` // of this one time that it is asked, see Session.stamp
 	Text    string   `json:"text"`
 	Cut     bool     `json:"cut,omitempty"` // it began above the top of the screen
 	Why     string   `json:"why,omitempty"` // what the agent says a command is for
 	Options []Option `json:"options"`
 	Multi   bool     `json:"multi,omitempty"` // several options can be ticked
-	loose   string   // the ID without the last option, which changes while an answer is written there
+	key     string   // changes with everything that is shown
+	loose   string   // the key without the last option, which changes while an answer is written there
 	own     *string  // what stands where an own answer goes, nil if there is no place for it yet
 	at      int      // the option that is marked now, or len(Options) for the submit row
 	submit  bool     // there is such a row
@@ -396,7 +397,8 @@ func menuEndingAt(lines []string, end int) *Prompt {
 	if o := p.Options[last-1]; !o.Write {
 		id = append(id, o.Label, o.More)
 	}
-	p.ID = hash(id)
+	p.key = hash(id)
+	p.ID = p.key
 	return p
 }
 
@@ -462,7 +464,7 @@ const dimmed = 800 * time.Millisecond
 // wait looks until the menu is as it should be. While it is drawn again it can
 // be gone for a moment.
 func (m *menu) wait(limit time.Duration, ok func(*Prompt) bool) error {
-	id, loose := m.p.ID, m.p.loose
+	key, loose := m.p.key, m.p.loose
 	begun := time.Now()
 	for end := begun.Add(limit); ; time.Sleep(20 * time.Millisecond) {
 		m.s.mu.Lock()
@@ -471,7 +473,7 @@ func (m *menu) wait(limit time.Duration, ok func(*Prompt) bool) error {
 			now = m.s.screen.prompt()
 		}
 		m.s.mu.Unlock()
-		same := now != nil && (now.ID == id || m.written && now.loose == loose)
+		same := now != nil && (now.key == key || m.written && now.loose == loose)
 		if same && ok(now) {
 			m.p = now
 			return nil
@@ -568,7 +570,11 @@ func (m *menu) fill(text string) error {
 func (s *Session) Answer(id string, c Choice) error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
-	m := &menu{s: s, p: &Prompt{ID: id}}
+	key, _, _ := strings.Cut(id, ".")
+	if !s.isOpen(id, false) {
+		return errPromptGone
+	}
+	m := &menu{s: s, p: &Prompt{key: key}}
 	// Whoever clicks on an answer has left the terminal, and Claude Code takes no
 	// keys without the focus.
 	s.mu.Lock()
@@ -627,6 +633,9 @@ func (s *Session) Answer(id string, c Choice) error {
 	at := m.p.at
 	if err := m.wait(0, func(p *Prompt) bool { return p.at == at }); err != nil {
 		return err
+	}
+	if !s.isOpen(id, true) { // somebody was faster, and it asks for the same thing again
+		return errPromptGone
 	}
 	return s.write([]byte("\r"))
 }

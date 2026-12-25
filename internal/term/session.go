@@ -3,6 +3,8 @@
 package term
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"strconv"
@@ -98,9 +100,12 @@ type Session struct {
 	exited     bool
 	exitCode   int
 	reply      []byte
-	screen     *screen // nil for a plain shell
-	prompt     *Prompt // the menu an agent waits in
-	found      *Status // that menu, if only the screen tells that it waits
+	screen     *screen   // nil for a plain shell
+	prompt     *Prompt   // the menu an agent waits in
+	key, loose string    // of that menu
+	nonce      string    // of this one time that it is asked
+	spent      time.Time // when it was answered, zero if it was not
+	found      *Status   // that menu, if only the screen tells that it waits
 	foundID    string
 	asked      askedFor
 	gone       int       // how often it was not there any more
@@ -125,6 +130,9 @@ func Start(o Options) (*Session, error) {
 	s.scan.Events = status.Events{
 		Report: func(r status.Report) {
 			s.records.Apply(r)
+			if s.reportedLocked().State != status.Blocked || !s.spent.IsZero() {
+				s.nonce = "" // what it asks after this is another question, even in the same words
+			}
 			if r.Clear && r.ID == "" { // the installer hands over to the agent
 				s.began, s.started = false, time.Now()
 				if s.grace != nil {
@@ -246,6 +254,11 @@ func (s *Session) handleOutput(p []byte) {
 	s.drewAt = time.Now()
 	if s.screen != nil {
 		s.screen.write(p)
+		if !s.spent.IsZero() {
+			if now := s.screen.prompt(); now == nil || now.loose != s.loose {
+				s.nonce = ""
+			}
+		}
 		if s.look == nil {
 			s.look = time.AfterFunc(lookAfter, s.lookForPrompt)
 		} else if s.found == nil { // else soon, or it would seem to wait while it draws all the time
@@ -305,7 +318,7 @@ func (s *Session) findWait() {
 		s.found, s.foundID, s.gone = nil, "", 0
 		s.mu.Unlock()
 		return
-	case s.foundID == p.ID:
+	case s.foundID == p.key:
 		s.gone = 0
 		s.mu.Unlock()
 		return
@@ -317,7 +330,7 @@ func (s *Session) findWait() {
 	case !s.began && setups.MatchString(p.Text):
 		now.Kind = "setup"
 	}
-	s.found, s.foundID, s.gone = now, p.ID, 0
+	s.found, s.foundID, s.gone = now, p.key, 0
 	s.mu.Unlock()
 }
 
@@ -336,7 +349,7 @@ func (s *Session) readMenu() *Prompt {
 		if p == nil || s.opts.Asked == nil || st.Kind != "permission" || s.screen.clipped {
 			return p
 		}
-		if s.asked.id == p.ID {
+		if s.asked.id == p.key {
 			p.Why = s.asked.why
 			if s.asked.text != "" {
 				p.Text, p.Cut = s.asked.text, false
@@ -346,7 +359,7 @@ func (s *Session) readMenu() *Prompt {
 		s.mu.Unlock()
 		text, msg, why := s.opts.Asked(p, st.Msg)
 		s.mu.Lock()
-		s.asked = askedFor{p.ID, text, msg, why} // and look again, for time has passed
+		s.asked = askedFor{p.key, text, msg, why} // and look again, for time has passed
 	}
 	return nil
 }
@@ -367,7 +380,7 @@ func (s *Session) lookForPrompt() {
 		menu = before
 		s.look.Reset(lookAfter)
 	}
-	s.prompt, s.next = menu, ""
+	s.prompt, s.next = s.stamp(menu), ""
 	if s.screen != nil && s.opts.Suggests && s.statusLocked().State == status.Done {
 		s.next = s.screen.suggestion()
 	}
@@ -377,6 +390,63 @@ func (s *Session) lookForPrompt() {
 		s.notify()
 	}
 }
+
+// stays is how long a menu may still stand there after it was answered. After
+// that the answer was lost, or it asks for the same thing again.
+const stays = 3 * time.Second
+
+// stamp gives a menu the ID for this one time that it is asked. An answer can
+// come late, from a phone for example, and must not count for the next question
+// in the same words. While an answer is written into its last line it is still
+// the same question. Others may hold p by now, so it is not changed. It is
+// called with mu held.
+func (s *Session) stamp(p *Prompt) *Prompt {
+	if p == nil {
+		s.nonce = ""
+		return nil
+	}
+	if s.nonce == "" || s.loose != p.loose || !s.spent.IsZero() && time.Since(s.spent) >= stays {
+		var b [8]byte
+		rand.Read(b[:])
+		s.nonce, s.spent = hex.EncodeToString(b[:]), time.Time{}
+	}
+	s.key, s.loose = p.key, p.loose
+	now := *p
+	now.ID = p.key + "." + s.nonce
+	return &now
+}
+
+// spend makes the ID of the menu useless, since it is being answered.
+func (s *Session) spend() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spendLocked()
+}
+
+func (s *Session) spendLocked() {
+	if s.nonce != "" && s.spent.IsZero() {
+		s.spent = time.Now()
+		time.AfterFunc(stays+lookAfter, s.lookForPrompt)
+	}
+}
+
+// isOpen tells whether the question with this ID still waits for its answer. It
+// is taken at once if that is about to be given; what is on the screen has been
+// compared by then.
+func (s *Session) isOpen(id string, take bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nonce == "" || !s.spent.IsZero() || !strings.HasSuffix(id, "."+s.nonce) || !take && id != s.key+"."+s.nonce {
+		return false
+	}
+	if take {
+		s.spendLocked()
+	}
+	return true
+}
+
+// answers finds keys that can answer a menu.
+var answers = regexp.MustCompile(`^(?i:[1-9yn]|\x1b)$|[\r\n\x03]`)
 
 func (s *Session) wentQuiet() {
 	s.mu.Lock()
@@ -449,7 +519,7 @@ func (s *Session) notifyIfChanged() {
 			s.look.Reset(lookAfter)
 		}
 		if st.State != status.Blocked {
-			s.prompt = nil
+			s.prompt, s.nonce = nil, ""
 		}
 	}
 	s.last, s.lastTitle = st, s.title
@@ -512,7 +582,7 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.statusLocked()
-	if s.prompt != nil && st.Kind == "permission" && s.asked.id == s.prompt.ID && s.asked.msg != "" {
+	if s.prompt != nil && st.Kind == "permission" && s.asked.id == s.prompt.key && s.asked.msg != "" {
 		st.Msg = s.asked.msg
 	}
 	return Info{st, s.title, s.exited, s.exitCode, s.prompt, s.next}
@@ -619,6 +689,9 @@ func (v *Viewer) Input(p []byte) error {
 		_, err := v.s.pty.Write(p)
 		return err
 	}
+	if answers.Match(p) {
+		v.s.spend()
+	}
 	return v.s.write(p)
 }
 
@@ -643,6 +716,7 @@ func (s *Session) Interrupt() error {
 	s.mu.Unlock()
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
+	s.spend()
 	return s.write([]byte("\x1b"))
 }
 
@@ -749,6 +823,7 @@ func (s *Session) enterLater() {
 }
 
 func (s *Session) enter() error {
+	s.spend()
 	err := s.write([]byte("\r"))
 	// What follows Enter is work, not echo.
 	s.mu.Lock()

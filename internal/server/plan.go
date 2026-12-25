@@ -157,7 +157,7 @@ func dropProposal(t *store.Terminal) {
 
 // DecidePlan is the user's answer to a plan. They may have changed who does the
 // parts; nil leaves them as they were proposed.
-func (h *Hub) DecidePlan(id string, approve bool, note string, edited []store.Part) error {
+func (h *Hub) DecidePlan(id string, approve bool, note string, edited []store.Part, at time.Time) error {
 	note = strings.TrimSpace(note)
 	lead, err := h.terminal(id)
 	if err != nil {
@@ -166,6 +166,9 @@ func (h *Hub) DecidePlan(id string, approve bool, note string, edited []store.Pa
 	p := lead.Proposal
 	if lead.PlanState != "pending" || p == nil {
 		return errors.New("there is no plan to decide on")
+	}
+	if !at.IsZero() && !at.Equal(p.At) {
+		return errors.New("the plan has changed meanwhile, look at it again")
 	}
 	more := len(lead.Parts) > 0 // whom to add
 	parts := slices.Clone(p.Parts)

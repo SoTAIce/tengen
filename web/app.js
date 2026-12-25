@@ -148,6 +148,7 @@ function explain(s) {
     [/^this folder is inside of a repository/, () => t('这个文件夹在一个 Git 仓库里面，请换一个。', 'This folder is inside of a Git repository. Choose another one.')],
     [/^resolve the conflict markers in (.*) first/, (m) => t(`${m[1]} 里还有没解决的合并冲突，所以没有采用。让 AI 解决冲突再采用。`, `${m[1]} still has conflict markers from a merge, so nothing was applied. Let the agent resolve them first.`)],
     [/^the agent asks something else by now/, () => t('提示已经变了，看一眼现在的内容再选一次。', 'It asks something else by now. Look again, then answer.')],
+    [/^the plan has changed meanwhile|^there is no plan to decide on/, () => t('分工已经变了，或者已经确认过。看一眼现在的内容。', 'The plan has changed, or it was decided on already. Look at it again.')],
     [/^the menu does not react/, () => t('它没有反应，请在命令行里回答这个提示。', 'It does not react. Answer this in the command line.')],
     [/^the agent waits for an answer first|^this helper waits for a permission/, () => t('它在等你回答，先处理那个提示。', 'It waits for your answer. Deal with that first.')],
     [/^it waits for the answer of its lead/, () => t('它在等负责人回答，稍后再压缩。', 'It waits for the answer of its lead. Try again later.')],
@@ -1909,7 +1910,7 @@ class Talk {
     const note = h('textarea', { rows: 1, oninput: () => draw() });
     note.placeholder = more ? t('想说明一下就写在这里', 'Anything to say about it') : t('还想调整什么，写在这里', 'Anything else to change');
     note.setAttribute('aria-label', t('对分工的意见', 'Your remarks on the plan'));
-    const answer = (approve) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/plan`, { approve, note: note.value, parts }));
+    const answer = (approve) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/plan`, { approve, note: note.value, parts, at: p.at }));
     const yes = h('button', { type: 'button', className: 'btn p', onclick: answer(true) }), no = h('button', { type: 'button', className: 'btn', onclick: answer(false) }, more ? t('不用加', 'Do without') : t('让它重新分', 'Have it plan again'));
     const own = (i) => !parts[i].by;
     const set = (i, by, to) => {

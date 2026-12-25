@@ -461,3 +461,131 @@ func TestMenuWithoutReports(t *testing.T) {
 		})
 	}
 }
+
+// An agent that asks for the same thing again and again. How one question
+// follows the other differs: with work in between that it reports, with an empty
+// screen, or at once.
+const againMenu = `
+n=0
+draw() { printf '\033[H\033[2Jdelete it?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
+ask() { printf '\033]7501;state=blocked:kind=permission\033\\'; draw; }
+stty raw -echo; ask
+while IFS= read -rsn1 k; do
+  case "$k" in
+  r) draw;;
+  b) printf '\033[H\033[2J'; sleep 0.3; draw;;
+  $'\r'|'') n=$((n + 1)); printf '\033]2;%s\007' "answered $n"
+    case "$1" in
+    works) printf '\033]7501;state=working\033\\'; ask;;
+    blank) printf '\033[H\033[2J'; sleep 0.05; draw;;
+    at-once) draw;;
+    deaf) ;;
+    esac;;
+  esac
+done
+`
+
+func TestAskedAgain(t *testing.T) {
+	start := func(t *testing.T, how string) (*Session, func(string, func(Info) bool) Info) {
+		s, err := Start(Options{Argv: []string{"bash", "-c", againMenu, "menu", how}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LANG=C.UTF-8"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Stop() })
+		return s, func(what string, ok func(Info) bool) Info {
+			t.Helper()
+			for end := time.Now().Add(7 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				if i := s.Info(); ok(i) {
+					return i
+				}
+			}
+			t.Fatalf("no %s: %+v", what, s.Info())
+			return Info{}
+		}
+	}
+	for _, how := range []string{"works", "blank", "at-once"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			s, wait := start(t, how)
+			old := wait("menu", func(i Info) bool { return i.Prompt != nil }).Prompt.ID
+			if err := s.Answer(old, Choice{}); err != nil {
+				t.Fatal(err)
+			}
+			// The same words are on the screen again, soon or already.
+			for range 20 {
+				if s.Answer(old, Choice{}) == nil {
+					t.Fatal("an old answer counts for the next question")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			next := wait("the next question", func(i Info) bool { return i.Prompt != nil && i.Prompt.ID != old })
+			if next.Title != "answered 1" || next.Prompt.Text != "delete it?" {
+				t.Errorf("%+v", next)
+			}
+			if s.Answer(old, Choice{}) == nil {
+				t.Error("an old answer counts for the next question")
+			}
+			if err := s.Answer(next.Prompt.ID, Choice{}); err != nil {
+				t.Error(err)
+			}
+			wait("the second answer", func(i Info) bool { return i.Title == "answered 2" })
+		})
+	}
+	t.Run("only drawn again", func(t *testing.T) {
+		t.Parallel()
+		s, wait := start(t, "works")
+		id := wait("menu", func(i Info) bool { return i.Prompt != nil }).Prompt.ID
+		v := s.Attach()
+		defer v.Close()
+		for i, key := range []string{"r", "b", "r", "\x1b[I", "b"} {
+			v.Resize(uint16(80+i), 30)
+			v.Input([]byte(key))
+			for range 30 {
+				if p := s.Info().Prompt; p == nil || p.ID != id {
+					t.Fatalf("another question after %q: %+v", key, p)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		if err := s.Answer(id, Choice{}); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("lost", func(t *testing.T) { // an answer that did nothing can be given again
+		t.Parallel()
+		s, wait := start(t, "deaf")
+		old := wait("menu", func(i Info) bool { return i.Prompt != nil }).Prompt.ID
+		if err := s.Answer(old, Choice{}); err != nil {
+			t.Fatal(err)
+		}
+		next := wait("it again", func(i Info) bool { return i.Prompt != nil && i.Prompt.ID != old }).Prompt.ID
+		if s.Answer(old, Choice{}) == nil {
+			t.Error("the old one counts")
+		}
+		if err := s.Answer(next, Choice{}); err != nil {
+			t.Error(err)
+		}
+		wait("the second answer", func(i Info) bool { return i.Title == "answered 2" })
+	})
+	t.Run("in the terminal", func(t *testing.T) { // the user was faster there
+		t.Parallel()
+		s, wait := start(t, "works")
+		old := wait("menu", func(i Info) bool { return i.Prompt != nil }).Prompt.ID
+		v := s.Attach()
+		defer v.Close()
+		v.Input([]byte("\r"))
+		if s.Answer(old, Choice{}) == nil {
+			t.Error("answered twice")
+		}
+		wait("the next question", func(i Info) bool { return i.Prompt != nil && i.Prompt.ID != old && i.Title == "answered 1" })
+	})
+	t.Run("begun anew", func(t *testing.T) {
+		t.Parallel()
+		_, one := start(t, "works")
+		s, two := start(t, "works")
+		old := one("menu", func(i Info) bool { return i.Prompt != nil }).Prompt.ID
+		if two("menu", func(i Info) bool { return i.Prompt != nil }); s.Answer(old, Choice{}) == nil {
+			t.Error("an answer from before counts")
+		}
+	})
+}

@@ -181,8 +181,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		Approve bool
 		Note    string
 		Parts   []store.Part
+		At      time.Time // of the plan that the user has seen
 	}) (any, error) {
-		return nil, h.DecidePlan(r.PathValue("id"), in.Approve, in.Note, in.Parts)
+		return nil, h.DecidePlan(r.PathValue("id"), in.Approve, in.Note, in.Parts, in.At)
 	}))
 	api.HandleFunc("PATCH /api/tasks/{id}", handle(func(r *http.Request, in TaskEdit) (any, error) {
 		return nil, h.EditTask(r.PathValue("id"), in)

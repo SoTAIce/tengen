@@ -53,6 +53,20 @@ func TestPlan(t *testing.T) {
 		t.Error("decided twice")
 	}
 
+	// The answer to a plan does not count for another one, even in the same words.
+	same := "a :: codex :: one :: w"
+	old := propose(same)
+	e.must("POST", path, map[string]any{"approve": false, "note": "again", "at": old.At}, nil)
+	told("wants changes: again")
+	now := propose(same)
+	for _, approve := range []bool{true, false} {
+		if err := e.call("POST", path, map[string]any{"approve": approve, "note": "late", "at": old.At}, nil); err == nil || !strings.Contains(err.Error(), "has changed meanwhile") {
+			t.Error("a late answer counts:", err)
+		}
+	}
+	e.must("POST", path, map[string]any{"approve": false, "note": "in time", "at": now.At}, nil)
+	told("wants changes: in time")
+
 	// The user moves parts around.
 	p = propose("a :: codex :: one :: w\nb :: codex :: two :: w\nc :: codex :: three :: w\nd :: codex :: four :: w\ne :: codex :: five :: w")
 	edit := func(f func(q []store.Part)) []store.Part {
