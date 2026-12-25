@@ -90,6 +90,7 @@ type Workspace struct {
 	Accepted   bool       `json:"accepted"`             // its changes were merged at least once
 	AcceptedAt *time.Time `json:"acceptedAt,omitempty"` // the last time
 	Applied    []Applied  `json:"applied,omitempty"`    // what was accepted and not taken back
+	Undone     string     `json:"undone,omitempty"`     // the commit that took back something others have already
 	Check      *Check     `json:"check,omitempty"`
 	Archived   bool       `json:"archived,omitempty"` // put away by the user, with everything in it
 	Pinned     bool       `json:"pinned,omitempty"`
@@ -177,6 +178,7 @@ type Data struct {
 	Workspaces []*Workspace `json:"workspaces"`
 	Terminals  []*Terminal  `json:"terminals"`
 	Notes      []*Note      `json:"notes"`
+	Removed    []*Repo      `json:"removed,omitempty"` // from the list, with what was set for them
 }
 
 type Store struct {

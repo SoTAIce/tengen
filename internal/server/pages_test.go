@@ -11,7 +11,7 @@ import (
 
 func TestPages(t *testing.T) {
 	e := setup(t)
-	if _, err := e.hub.AddRepo(e.repo); err != nil {
+	if _, err := e.hub.AddRepo(e.repo, false); err != nil {
 		t.Fatal(err)
 	}
 	ws := e.hub.Snapshot().Workspaces[0]

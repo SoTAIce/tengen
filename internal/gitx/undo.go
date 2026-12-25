@@ -91,8 +91,7 @@ func Undo(repo, base, before, after, message, name string) (again string, err er
 	if again, err = git(repo, "commit-tree", "HEAD^{tree}", "-p", undone, "-m", name); err != nil {
 		return "", err
 	}
-	_, err = git(repo, "merge", "-q", "--ff-only", undone)
-	return again, err
+	return again, advance(repo, undone)
 }
 
 // Follow brings a commit into a worktree. If that does not work out, the
@@ -103,47 +102,6 @@ func Follow(dir, commit string) error {
 		_, abortErr := git(dir, "merge", "--abort")
 		return errors.Join(err, abortErr)
 	}
-	return err
-}
-
-// Tidy makes one commit of the many small ones that a team has passed around,
-// before others see them. What was pushed before stays part of the history.
-func Tidy(dir, base, message string) error {
-	if err := Save(dir); err != nil {
-		return err
-	}
-	from, err := git(dir, "merge-base", "HEAD", "refs/heads/"+base)
-	if err != nil {
-		return err
-	}
-	pushed := ""
-	if ref := "refs/remotes/" + remoteOf(dir) + "/" + CurrentBranch(dir); refExists(dir, ref) {
-		pushed, _ = git(dir, "rev-parse", ref)
-	}
-	parents := []string{"-p", from}
-	start := from
-	switch {
-	case pushed == "" || pushed == from:
-	case isAncestor(dir, pushed, "HEAD"):
-		start, parents = pushed, []string{"-p", pushed}
-		if !isAncestor(dir, from, pushed) { // base was brought in since then
-			parents = append(parents, "-p", from)
-		}
-	default: // the branch was moved since then, when its work was applied
-		parents = append(parents, "-p", pushed)
-	}
-	who, err := git(dir, "log", "--format=%ae", start+"..HEAD")
-	if err != nil {
-		return err
-	}
-	if len(parents) == 2 && !strings.Contains(who, "@localhost") {
-		return nil // only commits that the user has made
-	}
-	commit, err := git(dir, append([]string{"commit-tree", "HEAD^{tree}", "-m", message}, parents...)...)
-	if err != nil {
-		return err
-	}
-	_, err = git(dir, "reset", "-q", commit)
 	return err
 }
 

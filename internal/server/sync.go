@@ -19,8 +19,9 @@ import (
 
 const (
 	lookAgain   = time.Minute // not more often than that, unless the user asks
-	lookFor     = 20 * time.Second
-	waitForUser = 3 * time.Minute // a sign-in can come up
+	lookFor     = time.Minute
+	waitForUser = 5 * time.Minute // a sign-in can come up
+	uploadFor   = 30 * time.Minute
 )
 
 // Sync is what clients see of it.
@@ -28,6 +29,8 @@ type Sync struct {
 	Name    string          `json:"name,omitempty"` // such as owner/name; empty if there is no other place
 	Page    string          `json:"page,omitempty"` // of the repository, if it is on GitHub
 	Branch  string          `json:"branch,omitempty"`
+	Here    string          `json:"here,omitempty"` // the branch on this computer, if it has another name
+	To      string          `json:"to,omitempty"`   // where an upload goes, if that is another repository
 	Head    string          `json:"head,omitempty"`
 	Up      int             `json:"up,omitempty"`   // commits that are only here
 	Down    int             `json:"down,omitempty"` // and only there
@@ -35,6 +38,7 @@ type Sync struct {
 	Downs   []gitx.Change   `json:"downs,omitempty"`
 	Files   int             `json:"files,omitempty"`
 	Secrets []string        `json:"secrets,omitempty"`
+	Buried  []string        `json:"buried,omitempty"`  // files like those that are only in the history
 	Aside   string          `json:"aside,omitempty"`   // the branch there that has all of it
 	Unsaved int             `json:"unsaved,omitempty"` // files that no commit has, and so no copy either
 	At      time.Time       `json:"at,omitzero"`       // when it was last asked
@@ -47,6 +51,7 @@ type syncs struct {
 	by    map[string]*Sync
 	tried map[string]time.Time
 	busy  map[string]*sync.Mutex // two at a time get in each other's way
+	soon  sync.WaitGroup         // what the program must not end in the middle of
 }
 
 func newSyncs() *syncs {
@@ -99,6 +104,11 @@ func (h *Hub) syncable(id string) (store.Repo, error) {
 
 // compare looks at what is known here, without asking anybody.
 func (h *Hub) compare(repo store.Repo) (Sync, error) {
+	if !gitx.BranchExists(repo.Path, repo.BaseBranch) {
+		bad := &gitx.SyncError{Code: "nobase", Detail: gitx.CurrentBranch(repo.Path)}
+		defer h.changed()
+		return h.syncs.set(repo.ID, func(x *Sync) { *x = Sync{Here: repo.BaseBranch, Error: bad} }), bad
+	}
 	r := gitx.RemoteOf(repo.Path, repo.BaseBranch)
 	d, err := gitx.Compare(repo.Path, repo.BaseBranch, r)
 	if err != nil {
@@ -108,13 +118,22 @@ func (h *Hub) compare(repo store.Repo) (Sync, error) {
 	if gitx.CurrentBranch(repo.Path) == repo.BaseBranch {
 		unsaved, _ = gitx.Unsaved(repo.Path)
 	}
-	name, page := "", ""
+	name, page, to, here := "", "", "", ""
 	if r.Name != "" {
 		name, page = r.Place()
 	}
+	if r.To != "" {
+		to, _ = gitx.Remote{URL: r.To}.Place()
+	}
+	if r.Branch != repo.BaseBranch {
+		here = repo.BaseBranch
+	}
 	defer h.changed()
 	return h.syncs.set(repo.ID, func(x *Sync) {
-		*x = Sync{Name: name, Page: page, Branch: r.Branch, Head: d.Head, Up: d.Up, Down: d.Down, Ups: d.Ups, Downs: d.Downs, Files: d.Files, Secrets: d.LikeSecrets, Aside: d.OnABranch, Unsaved: unsaved,
+		if x.Error != nil && x.Error.Code == "nobase" {
+			x.Error = nil
+		}
+		*x = Sync{Name: name, Page: page, Branch: r.Branch, Here: here, To: to, Buried: d.Buried, Head: d.Head, Up: d.Up, Down: d.Down, Ups: d.Ups, Downs: d.Downs, Files: d.Files, Secrets: d.LikeSecrets, Aside: d.OnABranch, Unsaved: unsaved,
 			At: x.At, Error: x.Error, Looking: x.Looking}
 	}), nil
 }
@@ -142,16 +161,23 @@ func (h *Hub) Look(ctx context.Context, id string, ask bool) (Sync, error) {
 	if recent && !ask {
 		return now, nil
 	}
-	h.syncs.set(id, func(x *Sync) { x.Looking = true })
+	h.fetch(ctx, repo, ask)
+	return h.compare(repo)
+}
+
+// fetch asks the remote and keeps what came of it. Whoever calls it has the
+// turn of the repository.
+func (h *Hub) fetch(ctx context.Context, repo store.Repo, ask bool) error {
+	h.syncs.set(repo.ID, func(x *Sync) { x.Looking = true })
 	h.changed()
 	limit := lookFor
 	if ask {
 		limit = waitForUser
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit) // also if the page is closed
 	defer cancel()
-	err = gitx.Fetch(ctx, repo.Path, gitx.RemoteOf(repo.Path, repo.BaseBranch), ask)
-	h.syncs.set(id, func(x *Sync) {
+	err := gitx.Fetch(ctx, repo.Path, gitx.RemoteOf(repo.Path, repo.BaseBranch), ask)
+	h.syncs.set(repo.ID, func(x *Sync) {
 		x.Looking, x.Error = false, nil
 		if bad := (*gitx.SyncError)(nil); errors.As(err, &bad) {
 			x.Error = bad
@@ -161,7 +187,44 @@ func (h *Hub) Look(ctx context.Context, id string, ask bool) (Sync, error) {
 			x.At = time.Now()
 		}
 	})
-	return h.compare(repo)
+	return err
+}
+
+// Follow puts right that a branch has got another name, here or there. to is
+// the name that the user was shown.
+func (h *Hub) Follow(ctx context.Context, id, to string) (Sync, error) {
+	repo, err := h.syncable(id)
+	if err != nil {
+		return Sync{}, err
+	}
+	turn := h.syncs.turn(id)
+	turn.Lock()
+	if !gitx.BranchExists(repo.Path, repo.BaseBranch) {
+		err = gitx.CheckBranch(repo.Path, to)
+		if err == nil {
+			err = h.store.Update(func(d *store.Data) error {
+				for _, r := range d.Repos {
+					if r.ID == id {
+						r.BaseBranch = to
+					}
+				}
+				for _, w := range d.Workspaces { // what is under way ends up there as well
+					if w.RepoID == id && w.Base == repo.BaseBranch {
+						w.Base = to
+					}
+				}
+				return nil
+			})
+			h.changed()
+		}
+	} else {
+		err = gitx.Track(repo.Path, repo.BaseBranch, gitx.RemoteOf(repo.Path, repo.BaseBranch), to)
+	}
+	turn.Unlock()
+	if err != nil {
+		return Sync{}, err
+	}
+	return h.Look(ctx, id, true)
 }
 
 // Update brings what is new there into the folder of the user.
@@ -212,10 +275,23 @@ func (h *Hub) Upload(ctx context.Context, id string, to UploadTo) (Sync, error) 
 	case now.Down > 0 && !to.Aside:
 		return now, &gitx.SyncError{Code: "both"}
 	}
+	// What is there may be new, or gone, since somebody has looked.
+	if err := h.fetch(ctx, repo, true); err != nil {
+		if bad := (*gitx.SyncError)(nil); !to.Aside || !errors.As(err, &bad) || bad.Code != "gone" {
+			return now, err
+		}
+	}
+	if now, err = h.compare(repo); err != nil {
+		return now, err
+	} else if now.Head != to.Head || now.Up == 0 {
+		return now, &gitx.SyncError{Code: "changed"}
+	} else if now.Down > 0 && !to.Aside {
+		return now, &gitx.SyncError{Code: "behind"}
+	}
 	if to.Aside {
 		r.Branch = fmt.Sprintf("tengen/%s-%.7s", time.Now().Format("0102"), now.Head)
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), waitForUser) // also if the page is closed
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadFor) // also if the page is closed
 	defer cancel()
 	if err := gitx.Upload(ctx, repo.Path, now.Head, r); err != nil {
 		if bad := (*gitx.SyncError)(nil); errors.As(err, &bad) && bad.Code == "behind" { // somebody was faster
@@ -229,7 +305,29 @@ func (h *Hub) Upload(ctx context.Context, id string, to UploadTo) (Sync, error) 
 	return h.compare(repo)
 }
 
-// lookAfter is for when the base branch has changed here.
+// compareAll finds out what is only here as far as it is known without asking
+// anybody, so that it is not forgotten after a restart.
+func (h *Hub) compareAll() {
+	var repos []store.Repo
+	h.store.View(func(d *store.Data) {
+		for _, r := range d.Repos {
+			repos = append(repos, *r)
+		}
+	})
+	for _, r := range repos {
+		h.lookSoon(r)
+	}
+}
+
+// lookSoon is for when the base branch has changed here.
+func (h *Hub) lookSoon(repo store.Repo) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closing {
+		h.syncs.soon.Go(func() { h.lookAfter(repo) })
+	}
+}
+
 func (h *Hub) lookAfter(repo store.Repo) {
 	if repo.Folder || repo.Scratch {
 		return

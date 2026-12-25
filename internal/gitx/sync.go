@@ -23,8 +23,9 @@ import (
 
 // SyncError says what stands in the way. The page has the words for each code.
 type SyncError struct {
-	// Code is offline, login, denied, missing, timeout, behind, both, dirty,
-	// covers, elsewhere, merging, parts or other.
+	// Code is offline, login, nologin, key, denied, protected, big, secret,
+	// missing, gone, nobase, timeout, behind, both, dirty, covers, elsewhere,
+	// merging, parts, who, empty or other.
 	Code   string `json:"code"`
 	Detail string `json:"detail,omitempty"`
 }
@@ -35,6 +36,7 @@ func (e *SyncError) Error() string { return strings.TrimSpace(e.Code + " " + e.D
 type Remote struct {
 	Name, Branch string
 	URL          string // never with a password in it
+	To           string // where it goes, if that is another place
 }
 
 // Ref is what is known here about it.
@@ -65,8 +67,80 @@ func RemoteOf(repo, branch string) Remote {
 	if r.Name != "" {
 		r.URL, _ = git(repo, "config", "remote."+r.Name+".url") // as the user knows it, also if it is fetched by way of a mirror
 		r.URL = hidePassword(r.URL)
+		if to, _ := git(repo, "config", "remote."+r.Name+".pushurl"); to != "" && hidePassword(to) != r.URL {
+			r.To = hidePassword(to)
+		}
 	}
 	return r
+}
+
+// Track makes a branch here follow another one of its remote.
+func Track(repo, branch string, r Remote, there string) error {
+	if _, err := git(repo, "check-ref-format", "--branch", there); err != nil {
+		return err
+	}
+	if _, err := git(repo, "config", "branch."+branch+".remote", r.Name); err != nil {
+		return err
+	}
+	_, err := git(repo, "config", "branch."+branch+".merge", "refs/heads/"+there)
+	return err
+}
+
+const nobody = "only-the-user-uploads-in-tengen://"
+
+// Guard writes settings for git with which nothing can be uploaded by mistake,
+// neither to the remotes of a repository nor to an address in the network. They
+// come on top of those of the computer, for an agent and all that it starts.
+// This is no wall against somebody who wants to get around it.
+func Guard(repo, file string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	done, err := os.CreateTemp(filepath.Dir(file), "new-*") // others may be reading the one that is there
+	if err != nil {
+		return err
+	}
+	done.Close()
+	defer os.Remove(done.Name())
+	set := func(key, value string) error {
+		_, err := git(repo, "config", "--file", done.Name(), "--add", key, value)
+		return err
+	}
+	if all, _ := run(repo, nil, "git", "config", "--system", "--list", "--show-origin", "-z"); all != "" {
+		if from, _, _ := strings.Cut(all, "\x00"); strings.HasPrefix(from, "file:") {
+			if err := set("include.path", strings.TrimPrefix(from, "file:")); err != nil {
+				return err
+			}
+		}
+	}
+	push := []string{"https://", "http://", "ssh://", "git://", "git@"}
+	remotes, _ := git(repo, "remote")
+	for _, name := range strings.Fields(remotes) {
+		at, _ := git(repo, "config", "--get-all", "remote."+name+".url")
+		to, _ := git(repo, "config", "--get-all", "remote."+name+".pushurl")
+		urls := strings.Split(at, "\n")
+		push = append(push, urls...)
+		for _, u := range strings.Split(to, "\n") { // git takes these as they are
+			if u != "" && !contains(urls, u) {
+				if err := set("url."+nobody+".insteadOf", u); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, u := range push {
+		if u != "" {
+			if err := set("url."+nobody+".pushInsteadOf", u); err != nil {
+				return err
+			}
+		}
+	}
+	for _, own := range []string{"http://127.0.0.1", "http://localhost"} { // the tests of a project may need it
+		if err := set("url."+own+".pushInsteadOf", own); err != nil {
+			return err
+		}
+	}
+	return os.Rename(done.Name(), file)
 }
 
 // Place is what people call the repository, and its page if it is on GitHub.
@@ -102,6 +176,7 @@ type Distance struct {
 	OnABranch   string   // of the remote, that has all of Up already
 	Files       int      // that are different in Up
 	LikeSecrets []string // files among them that may have passwords in them
+	Buried      []string // such files that are gone again, but not from the history
 }
 
 const mostChanges = 5
@@ -128,9 +203,13 @@ func Compare(repo, base string, r Remote) (d Distance, err error) {
 	if d.Up, d.Ups, err = changes(repo, up...); err != nil || d.Up == 0 {
 		return d, err
 	}
-	refs, _ := git(repo, "for-each-ref", "--contains", d.Head, "--format=%(refname)", "refs/remotes/"+r.Name+"/")
+	if d.Down > 0 && nothingNew(repo, here, r.Ref()) { // for example squashed there
+		d.Up, d.Ups = 0, nil
+		return d, nil
+	}
+	refs, _ := git(repo, "for-each-ref", "--contains", d.Head, "--format=%(refname)", "refs/remotes/"+r.Name+"/"+ours)
 	for _, ref := range strings.Split(refs, "\n") {
-		if ref = strings.TrimSpace(ref); ref != "" && ref != r.Ref() && !strings.HasSuffix(ref, "/HEAD") {
+		if ref = strings.TrimSpace(ref); ref != "" && ref != r.Ref() {
 			d.OnABranch = strings.TrimPrefix(ref, "refs/remotes/"+r.Name+"/")
 		}
 	}
@@ -140,14 +219,63 @@ func Compare(repo, base string, r Remote) (d Distance, err error) {
 			return d, nil // they have nothing in common
 		}
 	}
+	all, err := list(repo, "diff", "--name-only", "--no-renames", "-z", from, here)
+	if err != nil {
+		return d, err
+	}
+	d.Files = len(all)
 	files, err := list(repo, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", from, here)
-	d.Files = len(files)
+	d.LikeSecrets = likeSecrets(files)
+	if err != nil {
+		return d, err
+	}
+	d.Buried, err = buried(repo, here, up...)
+	return d, err
+}
+
+const ours = "tengen/" // how the branches begin that Tengen makes there
+
+func likeSecrets(files []string) (out []string) {
 	for _, f := range files {
-		if secrets.MatchString(f) && !examples.MatchString(f) && len(d.LikeSecrets) < 3 {
-			d.LikeSecrets = append(d.LikeSecrets, f)
+		if secrets.MatchString(f) && !examples.MatchString(f) && len(out) < 3 && !contains(out, f) {
+			out = append(out, f)
 		}
 	}
-	return d, err
+	return
+}
+
+// buried finds files that may have passwords in them and came with some commits,
+// but are not in the last one any more. Everybody with the history can read them.
+func buried(repo, head string, which ...string) ([]string, error) {
+	files, err := list(repo, append([]string{"log", "-c", "--name-only", "--no-renames", "--diff-filter=d", "--format=", "-z"}, which...)...)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for _, f := range files {
+		if f = strings.TrimSpace(f); secrets.MatchString(f) && !contains(gone, f) {
+			if _, err := git(repo, "cat-file", "-e", head+":"+f); err != nil {
+				gone = append(gone, f)
+			}
+		}
+	}
+	return likeSecrets(gone), nil
+}
+
+// Buried finds such files in what a worktree has on top of base.
+func Buried(dir, base string) ([]string, error) {
+	return buried(dir, "HEAD", "refs/heads/"+base+"..HEAD")
+}
+
+// nothingNew tells whether all that a branch has on top of another one is in
+// there as well, only in other commits.
+func nothingNew(repo, branch, in string) bool {
+	both, err := git(repo, "merge-tree", "--write-tree", branch, in)
+	if err != nil { // they do not fit, or git is older than this
+		return false
+	}
+	tree, err := git(repo, "rev-parse", in+"^{tree}")
+	return err == nil && both == tree
 }
 
 func changes(repo string, which ...string) (n int, out []Change, err error) {
@@ -179,6 +307,11 @@ func Unsaved(repo string) (int, error) {
 // far runs git for something that talks to the remote. Unless the user waits
 // for it, nothing may pop up and ask them to sign in.
 func far(ctx context.Context, repo string, mayAsk bool, args ...string) error {
+	return farTo(ctx, nil, repo, mayAsk, args...)
+}
+
+func farTo(ctx context.Context, out *bytes.Buffer, repo string, mayAsk bool, args ...string) error {
+	args, canSign := signIn(repo, args)
 	cmd := exec.CommandContext(ctx, Program(), append([]string{"-c", "core.longpaths=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C.UTF-8", "LANGUAGE=en")
@@ -193,6 +326,9 @@ func far(ctx context.Context, repo string, mayAsk bool, args ...string) error {
 	cmd.WaitDelay = 3 * time.Second
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
+	if out != nil {
+		cmd.Stdout = out
+	}
 	err := cmd.Run()
 	if err == nil {
 		return nil
@@ -200,7 +336,37 @@ func far(ctx context.Context, repo string, mayAsk bool, args ...string) error {
 	if ctx.Err() != nil {
 		return &SyncError{Code: "timeout"}
 	}
-	return explain(said.String(), err)
+	why := explain(said.String(), err)
+	if why.Code == "login" {
+		why.Code = canSign
+	}
+	return why
+}
+
+// signIn finds out how the user can sign in for a command: with a window, which
+// is login; not at all, because nothing here can open one; or with a key.
+func signIn(repo string, args []string) ([]string, string) {
+	at := ""
+	for _, a := range args {
+		if u, _ := git(repo, "config", "remote."+a+".url"); u != "" {
+			at = u
+		}
+	}
+	if !strings.HasPrefix(at, "http://") && !strings.HasPrefix(at, "https://") {
+		return args, "key"
+	}
+	if set, _ := git(repo, "config", "--get-urlmatch", "credential.helper", at); set != "" || os.Getenv("GIT_ASKPASS") != "" {
+		return args, "login"
+	}
+	if where, err := git(repo, "--exec-path"); err == nil {
+		top := filepath.Join(where, "..", "..", "..") // the small Git has it in mingw64, and all else in ucrt64
+		for _, dir := range []string{where, filepath.Join(where, "..", "..", "bin"), filepath.Join(top, "mingw64", "bin"), filepath.Join(top, "clangarm64", "bin")} {
+			if _, err := exec.LookPath(filepath.Join(dir, "git-credential-manager")); err == nil {
+				return append([]string{"-c", "credential.helper=manager"}, args...), "login" // it is there, but not in use
+			}
+		}
+	}
+	return args, "nologin"
 }
 
 // explain finds out what went wrong from what git says about it.
@@ -213,7 +379,13 @@ func explain(said string, err error) *SyncError {
 	switch {
 	case has("[rejected]", "non-fast-forward", "fetch first"):
 		code = "behind"
-	case has("protected branch", "gh006", "gh013", "pre-receive hook declined", "permission to", "error: 403", "write access", "not allowed to push"):
+	case has("gh001", "exceeds github's file size limit", "large files detected"):
+		code = "big"
+	case has("push protection", "push cannot contain secrets", "secret-scanning"):
+		code = "secret"
+	case has("protected branch", "gh006", "gh013", "pre-receive hook declined"):
+		code = "protected"
+	case has("permission to", "error: 403", "write access", "not allowed to push", "without `workflow` scope"):
 		code = "denied"
 	case has("could not read username", "could not read password", "authentication failed", "permission denied (publickey", "error: 401", "terminal prompts disabled", "host key verification failed", "invalid username", "no anonymous write"):
 		code = "login"
@@ -237,11 +409,31 @@ func explain(said string, err error) *SyncError {
 
 // Fetch finds out what there is on the remote. It changes no branch and no file.
 func Fetch(ctx context.Context, repo string, r Remote, mayAsk bool) error {
-	err := far(ctx, repo, mayAsk, "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", r.Name, "+refs/heads/"+r.Branch+":"+r.Ref())
-	if s := (*SyncError)(nil); errors.As(err, &s) && s.Code == "nobranch" { // a new repository
-		_, err = git(repo, "update-ref", "-d", r.Ref())
+	err := far(ctx, repo, mayAsk, "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--prune", r.Name,
+		"+refs/heads/"+r.Branch+":"+r.Ref(), "+refs/heads/"+ours+"*:refs/remotes/"+r.Name+"/"+ours+"*")
+	if s := (*SyncError)(nil); errors.As(err, &s) && s.Code == "nobranch" {
+		if now, err := mainOf(ctx, repo, r, mayAsk); err != nil {
+			return err
+		} else if now != "" && refExists(repo, r.Ref()) { // it was there, so it has got another name
+			return &SyncError{"gone", now}
+		}
+		_, err = git(repo, "update-ref", "-d", r.Ref()) // a new repository, or a branch that is only here yet
 	}
 	return err
+}
+
+// mainOf asks for the main branch of a remote. It is empty if there is none yet.
+func mainOf(ctx context.Context, repo string, r Remote, mayAsk bool) (string, error) {
+	var said bytes.Buffer
+	if err := farTo(ctx, &said, repo, mayAsk, "ls-remote", "--symref", r.Name, "HEAD"); err != nil {
+		return "", err
+	}
+	_, after, _ := strings.Cut(said.String(), "ref: refs/heads/")
+	name, _, _ := strings.Cut(after, "\t")
+	if !strings.Contains(said.String(), "\tHEAD") {
+		return "", nil
+	}
+	return strings.TrimSpace(name), nil
 }
 
 // Upload puts a commit of the base branch into a branch of the remote. It
@@ -268,7 +460,8 @@ func Forward(repo, base string, r Remote) error {
 	if old == new || isAncestor(repo, new, old) {
 		return nil
 	}
-	if !isAncestor(repo, old, new) {
+	moved := !isAncestor(repo, old, new)
+	if moved && !nothingNew(repo, old, new) {
 		return &SyncError{Code: "both"}
 	}
 	places, err := git(repo, "worktree", "list", "--porcelain")
@@ -304,7 +497,11 @@ func Forward(repo, base string, r Remote) error {
 	if s, _ := git(repo, "grep", "-l", "filter=", new, "--", ":(glob)**/.gitattributes"); s != "" {
 		return &SyncError{Code: "parts"}
 	}
-	_, err = quiet(repo, "merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", new)
+	if moved { // all of it is there in other commits, so nothing gets lost
+		_, err = quiet(repo, "checkout", "-q", "--no-track", "--no-overwrite-ignore", "-B", base, new)
+	} else {
+		_, err = quiet(repo, "merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", new)
+	}
 	if err == nil {
 		return nil
 	}
@@ -364,4 +561,11 @@ func putBack(repo, old, new string) {
 			git(repo, "checkout", "-q", old, "--", name)
 		}
 	}
+}
+
+// IsUploaded tells whether the remote of a branch has a commit, as far as it is
+// known here.
+func IsUploaded(repo, branch, commit string) bool {
+	r := RemoteOf(repo, branch)
+	return r.Name != "" && refExists(repo, r.Ref()) && isAncestor(repo, commit, r.Ref())
 }

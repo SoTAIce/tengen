@@ -71,7 +71,7 @@ func team(t *testing.T, folder, planFirst bool) *teamEnv {
 		c.Dir = dir
 		c.Run()
 	}
-	repo, err := e.hub.AddRepo(dir)
+	repo, err := e.hub.AddRepo(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

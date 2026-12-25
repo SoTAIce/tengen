@@ -140,7 +140,16 @@ function syncWords(e) {
     offline: t('没连上，检查网络或代理。', 'Not reachable. Check the network or the proxy.'),
     timeout: t('等了太久没有回应，稍后再试。', 'No answer for too long. Try again later.'),
     login: t('需要登录。点“登录”，在弹出的窗口里完成。', 'You have to sign in. Click “Sign in” and use the window that comes up.'),
-    denied: t('没有权限写入这个仓库或分支。可以先放到新分支，或请仓库的主人给你权限。', 'You may not write to this repository or branch. Use a new branch, or ask its owner.'),
+    nologin: t('这台电脑的 Git 不能打开登录窗口。安装 Git for Windows（git-scm.com）后重开 Tengen，再点“登录”。', 'Git on this computer cannot open a window to sign in. Install Git for Windows (git-scm.com), start Tengen again and click “Sign in”.'),
+    key: t('这个仓库用 SSH 密钥连接，但密钥没有通过。检查密钥，或把仓库地址换成 https 开头的。', 'This repository uses an SSH key, which was not accepted. Check the key, or use an address that begins with https.'),
+    denied: t('登录的账号没有权限写入这个仓库。换一个账号，或请仓库的主人给你权限。', 'The account you use may not write to this repository. Use another one, or ask its owner.'),
+    protected: t('这个分支不让直接上传。请点“先放到新分支”，再去 GitHub 上合并。', 'This branch does not take uploads directly. Use “To a new branch” and merge it on GitHub.'),
+    big: t('里面有超过 100 MB 的文件，GitHub 不收，所以没有上传。放到新分支也一样，要先把它从提交里去掉。', 'It has a file of more than 100 MB, which GitHub does not take. A new branch does not help: the file has to go from the commits first.'),
+    secret: t('GitHub 在里面发现了密码或密钥，拦下了这次上传。放到新分支也一样，要先把它从提交里去掉。如果它曾经公开过，请换一个新的。', 'GitHub has found a password or a key in it and stopped this. A new branch does not help: it has to go from the commits first. If it was ever public, get a new one.'),
+    gone: t(`GitHub 上已经没有这个分支了${e.detail ? `，现在的主分支是 ${e.detail}` : ''}。`, `This branch is not on GitHub any more${e.detail ? `. The main one is ${e.detail} now` : ''}.`),
+    nobase: t(`电脑上原来的分支不见了${e.detail ? `，现在的分支是 ${e.detail}` : ''}。`, `The branch that was used on this computer is gone${e.detail ? `. It is on ${e.detail} now` : ''}.`),
+    who: t('Git 还不知道你的名字和邮箱。', 'Git does not know your name and email address yet.'),
+    empty: t('这个仓库还是空的，里面没有任何提交。', 'This repository is empty. There is no commit in it yet.'),
     missing: t('找不到这个仓库。可能改了名、被删了，或你没有权限看它。', 'This repository was not found. It may be renamed or gone, or you may not see it.'),
     behind: t('刚刚有人上传了新的内容，这次没有上传。请再看一下最新情况。', 'Somebody has just uploaded something, so this was not. Look at the newest state.'),
     both: t('你的电脑和 GitHub 上都有新的提交，不能直接合在一起。', 'Both your computer and GitHub have new commits, so they cannot simply be put together.'),
@@ -166,12 +175,22 @@ async function act(button, work, doneText) {
     if (doneText) toast(doneText);
     return out ?? true;
   } catch (e) {
+    if (e.code === 'who' && await askWho()) return act(button, work, doneText);
     toast(e.code ? syncWords(e) : explain(e.message), true);
     return null;
   } finally {
     if (button) button.disabled = false;
   }
 }
+
+// askWho asks once for what git writes into every commit.
+const askWho = () => new Promise((done) => {
+  const name = h('input', { required: true, autocomplete: 'name' }), mail = h('input', { inputMode: 'email', required: true, autocomplete: 'email' });
+  let ok = false;
+  dialog(t('你叫什么？', 'Who are you?'), [h('p', { className: 'dim', style: 'margin:0' }, t('Git 会把名字和邮箱写进每次提交，上传后别人也看得到。只用填一次。', 'Git writes a name and an email address into every commit. Others see them after an upload. You are asked only once.')),
+    field(t('名字', 'Name'), name), field(t('邮箱', 'Email'), mail, t('不想公开邮箱，可以用 GitHub 给你的 noreply 地址（GitHub 设置 → Emails）。', 'To keep yours private, use the noreply address that GitHub gives you (GitHub settings → Emails).'))],
+  t('保存并继续', 'Save and go on'), async (b) => { ok = !!await act(b, () => api('PUT', '/who', { name: name.value, email: mail.value })); return ok; }).addEventListener('close', () => done(ok));
+});
 
 function socket(path) {
   const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api' + path, ['tengen', 'auth.' + localStorage.token]);
@@ -1131,10 +1150,14 @@ const commits = (n) => t(`${n} 个提交`, `${n} commit${n > 1 ? 's' : ''}`);
 const signIn = (r) => h('button', { type: 'button', className: 'link1', onclick: (e) => act(e.currentTarget, async () => { const s = await api('POST', `/repos/${r.id}/look`, { ask: true }); if (s.error) throw s.error; }) }, t('登录', 'Sign in'));
 const updateIt = (r, cls) => h('button', { type: 'button', className: cls, onclick: (e) => act(e.currentTarget, () => api('POST', `/repos/${r.id}/update`), t('已更新到最新', 'Up to date now')) }, t('更新', 'Update'));
 
+// followIt goes on with the name that a branch has now, here or there.
+const followIt = (r, e, cls) => (e.detail ? h('button', { type: 'button', className: cls, onclick: (ev) => act(ev.currentTarget, async () => { const s = await api('POST', `/repos/${r.id}/follow`, { to: e.detail }); if (s.error) throw s.error; }, t(`以后用 ${e.detail}`, `Uses ${e.detail} from now on`)) }, t(`改用 ${e.detail}`, `Use ${e.detail}`)) : '');
+
 // syncLines say on the page for a new conversation what an agent would not know.
 function syncLines(r) {
   const s = syncOf(r), out = [];
   if (!s) return out;
+  if (['gone', 'nobase'].includes(s.error?.code)) return [h('p', {}, h('span', {}, syncWords(s.error)), followIt(r, s.error, 'link1'))];
   const latest = (s.downs || []).map((c) => c.subject).join('\n');
   if (s.down && s.up) out.push(h('p', { title: latest }, h('span', {}, t(`${hosted(s)} 和你的电脑上都有新的提交（${s.down} 个和 ${s.up} 个），这次先用电脑上的。`, `Both ${hosted(s)} and your computer have new commits (${s.down} and ${s.up}). This uses those on your computer.`))));
   else if (s.down) out.push(h('p', { title: latest }, h('span', {}, t(`${hosted(s)} 上有 ${s.down} 个新提交。不更新就用电脑上的开始。`, `${s.down} new commit${s.down > 1 ? 's' : ''} on ${hosted(s)}. Without an update this starts from what is on your computer.`)), updateIt(r, 'link1')));
@@ -1149,7 +1172,7 @@ const notNow = (id, head) => { const all = JSON.parse(localStorage.later || '{}'
 // uploadCard asks whether to upload what was applied. w is the conversation it
 // came from, if it is asked there.
 function uploadCard(r, w, done) {
-  const s = syncOf(r), n = s.up, main = s.branch, over = hosted(s);
+  const s = syncOf(r), n = s.up, main = s.branch, over = hosted(s), undone = w?.undone === s.head;
   const say = h('p', { className: 'amb', hidden: true });
   const send = (aside) => async (e) => {
     const b = e.currentTarget, all = [...b.closest('.ops').querySelectorAll('button')], was = b.textContent;
@@ -1162,15 +1185,20 @@ function uploadCard(r, w, done) {
       say.hidden = false;
       say.replaceChildren(x.code ? syncWords(x) : explain(x.message));
       if (x.code === 'behind') { looked.delete(r.id); lookAt(r); }
+      if (x.code === 'login') say.append(' ', signIn(r));
+      if (x.code === 'gone') say.append(' ', followIt(r, x, 'link1'));
     }
     all.forEach((x) => { x.disabled = false; }); b.textContent = was;
   };
-  const facts = [t(`改了 ${s.files} 个文件`, `${s.files} file${s.files > 1 ? 's' : ''} changed`), w?.check?.ok ? t('检查通过', 'check passed') : ''].filter(Boolean).join(t('，', ', '));
+  const facts = [s.files ? t(`改了 ${s.files} 个文件`, `${s.files} file${s.files > 1 ? 's' : ''} changed`) : t('文件没有变化', 'No file is different'), w?.check?.ok ? t('检查通过', 'check passed') : ''].filter(Boolean).join(t('，', ', '));
   return h('div', { className: 'share up1' },
-    h('header', {}, h('b', {}, t(`上传到 ${over}`, `Upload to ${over}`)), s.page ? h('a', { className: 'dim', href: s.page, target: '_blank', rel: 'noopener' }, s.name) : ''),
+    h('header', {}, h('b', {}, t(`上传到 ${over}`, `Upload to ${over}`)), s.to ? h('span', { className: 'dim' }, s.to) : s.page ? h('a', { className: 'dim', href: s.page, target: '_blank', rel: 'noopener' }, s.name) : ''),
+    undone ? h('p', {}, t(`已经撤销，但 ${over} 上还是撤销前的内容。上传后那里也会撤销。`, `It is taken back here, but ${over} still has it. Upload this to take it back there too.`)) : '',
     h('ul', {}, (s.ups || []).map((c) => h('li', {}, h('span', { className: 'el g1' }, c.subject), h('time', { className: 'dim' }, when(c.at)))), n > (s.ups || []).length ? h('li', { className: 'dim' }, t(`还有 ${n - s.ups.length} 个更早的`, `and ${n - s.ups.length} earlier`)) : ''),
     h('p', { className: 'dim' }, facts + t('。如果仓库是公开的，上传后谁都能看到。', '. In a public repository anybody can see it.')),
     s.secrets ? h('p', { className: 'amb' }, t(`里面有可能放着密码的文件：${s.secrets.join('、')}。先确认能不能公开。`, `Some files may have passwords in them: ${s.secrets.join(', ')}. Make sure that others may see them.`)) : '',
+    s.buried ? h('p', { className: 'amb' }, t(`这些文件可能放着密码，后来删掉了，但上传后别人仍能在历史里看到：${s.buried.join('、')}。`, `These files may have passwords in them. They were deleted, but anybody can still read them in the history once this is uploaded: ${s.buried.join(', ')}.`)) : '',
+    s.here ? h('p', { className: 'dim' }, t(`电脑上的 ${s.here} 对应那里的 ${main}。`, `${s.here} on this computer goes to ${main} there.`)) : '',
     s.down ? h('p', { className: 'amb' }, t(`${over} 上也有 ${s.down} 个新提交，两边都改过，不能直接上传到 ${main}。可以先放到新分支，两边都不会丢。`, `${over} has ${s.down} new commits too, so this cannot go to ${main} directly. On a branch of its own nothing is lost on either side.`)) : '',
     say,
     h('footer', {}, h('span', { className: 'g1' }), h('div', { className: 'ops' },
@@ -1184,17 +1212,18 @@ const asideLine = (s) => h('p', { className: 'dim aside1' }, t(`已放到 ${host
 // syncDialog shows the same for a folder, at any time.
 function syncDialog(r) {
   const body = h('div', { className: 'sync1' }), d = dialog(r.name, [body], '', null, 'wide');
-  let key;
+  let key, direct;
   const draw = () => {
-    const s = syncOf(r), now = JSON.stringify([s, lang]);
+    const s = syncOf(r), now = JSON.stringify([s, lang, direct]);
     if (!d.open || key === now) return;
     key = now;
+    if (s?.error?.code === 'nobase') return body.replaceChildren(h('p', {}, syncWords(s.error)), h('div', { className: 'ops' }, followIt(r, s.error, 'btn p')));
     if (!s || !s.name) return body.replaceChildren(h('p', { className: 'dim' }, s ? t('这个仓库只在你的电脑上，没有对应的 GitHub 仓库。', 'This repository is only on your computer.') : t('正在检查…', 'Looking…')));
     const again = h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, async () => { const x = await api('POST', `/repos/${r.id}/look`, { ask: true }); if (x.error) throw x.error; }) }, s.error?.code === 'login' ? t('登录', 'Sign in') : t('检查更新', 'Check for updates'));
     body.replaceChildren(...[
       s.down && !s.up ? h('div', { className: 'share up1' }, h('header', {}, h('b', {}, t(`${hosted(s)} 上有 ${s.down} 个新提交`, `${s.down} new on ${hosted(s)}`))), h('ul', {}, s.downs.map((c) => h('li', {}, h('span', { className: 'el g1' }, c.subject), h('time', { className: 'dim' }, when(c.at))))), h('footer', {}, h('span', { className: 'g1 dim' }, t('只会加上新的内容，不会动你没提交的修改。', 'Adds what is new. Changes that are not committed stay as they are.')), updateIt(r, 'btn p'))) : '',
-      s.up && s.aside ? asideLine(s) : s.up ? uploadCard(r, null, () => {}) : '',
-      !s.up && !s.down ? h('p', {}, s.error ? syncWords(s.error) : t('电脑上的和 ' + hosted(s) + ' 上的一样。', 'Your computer and ' + hosted(s) + ' have the same.')) : s.error ? h('p', { className: 'dim' }, syncWords(s.error)) : '',
+      s.up && s.aside && !direct ? h('div', {}, asideLine(s), s.down ? '' : h('button', { type: 'button', className: 'link1', onclick: () => { direct = true; draw(); } }, t(`直接上传到 ${s.branch}`, `Upload to ${s.branch} directly`))) : s.up ? uploadCard(r, null, () => {}) : '',
+      !s.up && !s.down ? h('p', {}, s.error ? [syncWords(s.error), s.error.code === 'gone' ? [' ', followIt(r, s.error, 'link1')] : ''] : t('电脑上的和 ' + hosted(s) + ' 上的一样。', 'Your computer and ' + hosted(s) + ' have the same.')) : s.error ? h('p', { className: 'dim' }, syncWords(s.error), s.error.code === 'gone' ? [' ', followIt(r, s.error, 'link1')] : '') : '',
       h('div', { className: 'ops' }, again, s.at ? h('span', { className: 'dim' }, t(`${when(s.at)} 检查过`, `Checked ${when(s.at)}`)) : ''),
     ].filter(Boolean));
   };
@@ -1464,9 +1493,9 @@ class Talk {
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
     const sync = this.child ? null : syncOf(repoOf(w));
-    if (w.accepted && sync?.name && sync.up && s !== 'working' && s !== 'blocked' && w.applied?.at(-1)?.after === sync.head && notNow(w.repoId) !== sync.head) {
+    if (sync?.name && sync.up && s !== 'working' && s !== 'blocked' && (w.accepted && w.applied?.at(-1)?.after === sync.head || w.undone === sync.head) && notNow(w.repoId) !== sync.head) {
       lookAt(repoOf(w));
-      entries.push(['upload', JSON.stringify([sync.head, sync.up, sync.down, sync.aside, w.check?.ok]) + lang, () => (sync.aside ? asideLine(sync) : uploadCard(repoOf(w), w))]);
+      entries.push(['upload', JSON.stringify([sync.head, sync.up, sync.down, sync.aside, sync.branch, sync.to, sync.buried, w.undone, w.check?.ok]) + lang, () => (sync.aside ? asideLine(sync) : uploadCard(repoOf(w), w))]);
     }
     if (planning) entries.push(['plan', x.proposal?.at + lang, () => this.decide(x)]);
     else if (s === 'blocked' && !menu) say('stuck', x.status.msg || (x.status.kind === 'setup' ? t('它在等你登录或确认，在' + place + '操作即可。登录只需要一次。', `It waits for a sign-in or a confirmation. Answer it ${place}. You sign in only once.`) : t('它在等你回答，在' + place + '操作即可。', `It waits for your answer ${place}.`)), 'amb');
@@ -2487,8 +2516,7 @@ class Diff {
       msg,
       h('button', { className: 'btn' + (d.dirty ? ' p' : ''), disabled: !d.dirty, onclick: run('commit', () => ({ message: this.message }), t('已提交', 'Committed')) }, t('提交全部改动', 'Commit all changes')),
       h('div', { className: 'btns' },
-        h('button', { className: 'btn', onclick: run('push', null, t('已推送', 'Pushed')) }, t('推送', 'Push')),
-        w.main ? '' : h('button', { className: 'btn', disabled: d.dirty || !d.commits, onclick: () => prDialog(w) }, t('创建 PR', 'Create PR')),
+        w.main && syncOf(repoOf(w))?.name ? h('button', { className: 'btn', onclick: () => syncDialog(repoOf(w)) }, t('和 GitHub 同步…', 'GitHub…')) : '',
         w.main ? '' : h('button', { className: 'btn', onclick: async (e) => { const talk = talks.get(w.id); if (talk && await accept(w, e.currentTarget, talk)) this.load(); } }, t(`合并到 ${w.base}`, `Merge into ${w.base}`))));
   }
 }
@@ -2506,6 +2534,11 @@ function dialog(title, fields, submitText, onSubmit, className) {
   d.showModal();
   return d;
 }
+// sure asks something that is answered with one button.
+const sure = (title, text, yes) => new Promise((done) => {
+  let ok = false;
+  dialog(title, [h('p', { style: 'margin:0' }, text)], yes, () => (ok = true)).addEventListener('close', () => done(ok));
+});
 const field = (label, input, hint) => h('label', { className: 'field' }, h('span', {}, label), input, hint ? h('small', { className: 'dim' }, hint) : '');
 
 function repoDialog() {
@@ -2540,7 +2573,13 @@ function repoDialog() {
   const d = dialog(t('添加文件夹', 'Add a folder'), [
     h('div', { className: 'field' }, h('div', { className: 'pathrow' }, up, path), list, note),
     h('small', { className: 'dim' }, t('普通文件夹和 Git 仓库都可以。agent 在副本里工作，你点“采用”之前，原来的文件不会变。请只添加内容可信的文件夹：agent 会读取里面的文件，也可能运行里面的代码。', 'A plain folder or a Git repository. Agents work on a copy, and your files stay as they are until you apply a result. Only add folders whose content you trust: agents read the files and may run code in them.')),
-  ], t('添加', 'Add'), (b) => act(b, () => api('POST', '/repos', { path: path.value.trim() })));
+  ], t('添加', 'Add'), (b) => act(b, async () => {
+    const add = (begin) => api('POST', '/repos', { path: path.value.trim(), begin });
+    try { return await add(false); } catch (e) {
+      if (e.code !== 'empty' || !await sure(t('这个仓库还是空的', 'This repository is empty'), t('Tengen 要先放一个空的提交，才能从它开始工作。里面的文件不会变。', 'Tengen needs a first commit to begin from. It will make an empty one. Files in there stay as they are.'), t('放一个，并添加', 'Make it and add'))) throw e;
+      return add(true);
+    }
+  }));
   show('');
 }
 function repoSettings(r) {
@@ -2590,16 +2629,6 @@ async function recordView(r) {
   dialog(t(`${r.name} 的项目记录`, `Record of ${r.name}`), [h('p', { className: 'dim' }, t('由负责人在做完任务时写好，采用结果后自动记在这里，不用你动手。新对话会带上最近几条，所以会发给你选的 AI。只存在这台电脑上，不会放进项目。', 'The lead writes it when a task is done, and it is added here when you apply the result. New conversations get the latest entries, so they are sent to the agent you choose. It stays on this computer and out of the project.')), body, foot], '', null, 'wide');
 }
 
-function prDialog(w) {
-  const title = h('input', { value: w.name, required: true, autofocus: true });
-  const body = h('textarea', { rows: 6 });
-  dialog(t('创建 PR', 'Create a pull request'), [field(t('标题', 'Title'), title), field(t('说明', 'Description'), body, t(`会先推送 ${w.branch}，再用 gh 向 ${w.base} 开 PR。`, `Pushes ${w.branch}, then opens a pull request against ${w.base} with gh.`))],
-    t('推送并创建', 'Push and create'), async (b) => {
-      const out = await act(b, () => api('POST', `/workspaces/${w.id}/pr`, { title: title.value, body: body.value }));
-      if (out) toast(t('PR 已创建：', 'Created: ') + out.url);
-      return out;
-    });
-}
 function removeTask(task) {
   const remove = async (list, force) => {
     const dirty = [], lost = [];

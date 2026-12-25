@@ -126,22 +126,6 @@ func TestMergeAndConflict(t *testing.T) {
 	}
 }
 
-func TestPush(t *testing.T) {
-	repo := newRepo(t)
-	if err := Push(repo); err == nil {
-		t.Fatal("pushed without a remote")
-	}
-	bare := t.TempDir()
-	must(t, bare, "init", "-q", "--bare")
-	must(t, repo, "remote", "add", "origin", bare)
-	if err := Push(repo); err != nil {
-		t.Fatal(err)
-	}
-	if must(t, bare, "rev-parse", "main") != must(t, repo, "rev-parse", "main") {
-		t.Fatal("not pushed")
-	}
-}
-
 func TestParseDiffDetails(t *testing.T) {
 	d := ParseDiff("diff --git a/x b/y\nsimilarity index 90%\nrename from x\nrename to y\n--- a/x\n+++ b/y\n@@ -1,2 +1,2 @@ fn\n a\n--- b\n+++ c\n\\ No newline at end of file\ndiff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n")
 	if len(d.Files) != 2 {
@@ -156,29 +140,5 @@ func TestParseDiffDetails(t *testing.T) {
 	}
 	if g := d.Files[1]; g.Path != "i.png" || !g.Binary {
 		t.Fatalf("%+v", g)
-	}
-}
-
-func TestCreatePR(t *testing.T) {
-	repo := newRepo(t)
-	bare, bin := t.TempDir(), t.TempDir()
-	must(t, bare, "init", "-q", "--bare")
-	must(t, repo, "remote", "add", "origin", bare)
-	must(t, repo, "switch", "-qc", "nw/x")
-	gh := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + bin + "/args'\necho https://example.com/pr/1\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	url, err := CreatePR(repo, "main", "--title $(x)", "")
-	if err != nil || url != "https://example.com/pr/1" {
-		t.Fatalf("%q %v", url, err)
-	}
-	args, _ := os.ReadFile(filepath.Join(bin, "args"))
-	if string(args) != "pr\ncreate\n--base=main\n--head=nw/x\n--title=--title $(x)\n--body=\n" {
-		t.Fatalf("%q", args)
-	}
-	if must(t, bare, "rev-parse", "nw/x") != must(t, repo, "rev-parse", "HEAD") {
-		t.Fatal("branch was not pushed")
 	}
 }

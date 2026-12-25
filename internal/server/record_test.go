@@ -94,15 +94,15 @@ func testRecord(t *testing.T, folder bool) {
 		t.Error("written though it is off", err)
 	}
 
-	// It goes with the project.
+	// It waits for the project to come back.
 	for _, w := range e.hub.Snapshot().Workspaces {
 		if !w.Main && w.Parent == "" {
 			e.must("DELETE", "/api/workspaces/"+w.ID+"?force=1", nil, nil)
 		}
 	}
 	e.must("DELETE", "/api/repos/"+repo.ID, nil, nil)
-	if _, err := os.Stat(e.hub.recordDir(repo.ID)); err == nil {
-		t.Error("left behind")
+	if _, err := os.Stat(e.hub.recordDir(repo.ID)); err != nil {
+		t.Error("lost")
 	}
 }
 

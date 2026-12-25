@@ -228,7 +228,7 @@ func TestFanOutReviewAndRemove(t *testing.T) {
 func TestSetupFailureStopsTheAgent(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	repo, err := e.hub.AddRepo(e.repo)
+	repo, err := e.hub.AddRepo(e.repo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestSetupFailureStopsTheAgent(t *testing.T) {
 func TestResumeAfterDaemonRestart(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	repo, err := e.hub.AddRepo(e.repo)
+	repo, err := e.hub.AddRepo(e.repo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestAuthAndOrigin(t *testing.T) {
 func TestTerminalSocket(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	if _, err := e.hub.AddRepo(e.repo); err != nil {
+	if _, err := e.hub.AddRepo(e.repo, false); err != nil {
 		t.Fatal(err)
 	}
 	var x store.Terminal
@@ -447,7 +447,7 @@ exec sleep 60
 	e.hub.Close()
 	os.WriteFile(filepath.Join(e.home, "config.json"), []byte(fmt.Sprintf(`{"agents":{"claude":{"command":%q},"codex":{"command":%q},"gemini":{"command":"/none"}}}`, bin, bin)), 0o600)
 	e.start()
-	repo, err := e.hub.AddRepo(e.repo)
+	repo, err := e.hub.AddRepo(e.repo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,24 +544,24 @@ func TestPlainFolder(t *testing.T) {
 	put("node_modules/big.js", "x")
 
 	for bad, why := range map[string]string{"/": "too broad", e.home: "too broad", os.Getenv("HOME"): "too broad", filepath.Join(e.home, "worktrees-x"): "", filepath.Join(dir, "win.txt"): ""} {
-		if _, err := e.hub.AddRepo(bad); err == nil || !strings.Contains(err.Error(), why) {
+		if _, err := e.hub.AddRepo(bad, false); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
 	nested := t.TempDir()
 	exec.Command("git", "init", "-q", filepath.Join(nested, "sub")).Run()
-	if _, err := e.hub.AddRepo(nested); err == nil || !strings.Contains(err.Error(), "sub inside") {
+	if _, err := e.hub.AddRepo(nested, false); err == nil || !strings.Contains(err.Error(), "sub inside") {
 		t.Errorf("nested repository: %v", err)
 	}
 	if left, _ := os.ReadDir(filepath.Join(e.home, "folders")); len(left) != 0 {
 		t.Errorf("a refused folder left %v", left)
 	}
 
-	repo, err := e.hub.AddRepo(dir)
+	repo, err := e.hub.AddRepo(dir, false)
 	if err != nil || !repo.Folder {
 		t.Fatalf("%+v %v", repo, err)
 	}
-	if again, err := e.hub.AddRepo(dir); err != nil || again.ID != repo.ID {
+	if again, err := e.hub.AddRepo(dir, false); err != nil || again.ID != repo.ID {
 		t.Errorf("added twice: %+v %v", again, err)
 	}
 	put("late.txt", "added after the folder\n")
@@ -577,7 +577,7 @@ func TestPlainFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.Path, "node_modules")); err == nil {
 		t.Error("copied node_modules")
 	}
-	if same, err := e.hub.AddRepo(w.Path); err != nil || same.ID != repo.ID {
+	if same, err := e.hub.AddRepo(w.Path, false); err != nil || same.ID != repo.ID {
 		t.Errorf("from a worktree: %+v %v", same, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "task.txt")); err == nil {

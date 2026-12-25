@@ -120,7 +120,7 @@ func projectNote(o Start) string {
 			s += "下面这些命令只有用户能同意，任务没有明确要求就不要运行，也不要换个写法绕过：" + ask + "。"
 		}
 		if o.Remote {
-			s += "不要自己 git push 或创建 PR：用户采用结果后，Tengen 会问用户要不要上传。只有用户明确要你上传时才例外。"
+			s += "上传到 GitHub 由用户决定：采用结果后，Tengen 会显示一张上传卡片。你在这里 git push 会被拦下，不要换办法绕过，也不要创建 PR；用户要你上传时，请告诉用户先点“采用”，再点卡片上的“上传”。"
 		}
 	} else {
 		if check != "" {
@@ -130,7 +130,7 @@ func projectNote(o Start) string {
 			s += " Only the user may agree to these commands. Do not run them unless the task clearly asks for it, and do not get around this by writing them in another way: " + ask + "."
 		}
 		if o.Remote {
-			s += " Do not git push or open a pull request yourself: once the user has applied the result, Tengen asks them whether to upload it. The exception is a user who clearly asks you to."
+			s += " Uploading is up to the user: once they have applied the result, Tengen shows them a card for it. A git push from here is stopped; do not work around that, and do not open a pull request. If the user asks you to upload, tell them to click “Apply” and then “Upload” on that card."
 		}
 	}
 	return "\n\n" + s

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,9 +62,47 @@ func run(dir string, env []string, name string, args ...string) (string, error) 
 		if msg == "" {
 			msg = err.Error()
 		}
+		if noName.MatchString(msg) {
+			return "", &SyncError{Code: "who", Detail: msg}
+		}
 		return "", fmt.Errorf("%s %s: %s", name, verb, msg)
 	}
 	return out.String(), nil
+}
+
+// noName is what git says if it does not know who the user is.
+var noName = regexp.MustCompile(`(?i)please tell me who you are|empty ident name|unable to auto-detect email address|no (name|email) was given`)
+
+// SetName tells git who the user is, for all their repositories.
+func SetName(name, email string) error {
+	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
+	if name == "" || !strings.Contains(email, "@") || strings.ContainsAny(name+email, "\r\n<>") {
+		return errors.New("give a name and an email address")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if _, err := git(home, "config", "--global", "user.name", name); err != nil {
+		return err
+	}
+	_, err = git(home, "config", "--global", "user.email", email)
+	return err
+}
+
+// Begin gives a repository without any commit an empty first one. Files that
+// are there stay as they are.
+func Begin(repo, message string) error {
+	tree, err := git(repo, "mktree") // of nothing
+	if err != nil {
+		return err
+	}
+	commit, err := git(repo, "commit-tree", tree, "-m", message)
+	if err != nil {
+		return err
+	}
+	_, err = git(repo, "update-ref", "HEAD", commit, "")
+	return err
 }
 
 func git(dir string, args ...string) (string, error) {
@@ -203,42 +242,6 @@ func Commit(dir, message string) error {
 	return err
 }
 
-func Push(dir string) error {
-	branch := CurrentBranch(dir)
-	if branch == "" {
-		return errors.New("HEAD is detached, nothing to push")
-	}
-	remotes, err := git(dir, "remote")
-	if err != nil {
-		return err
-	}
-	if remotes == "" {
-		return errors.New("this repository has no remote")
-	}
-	remote := "origin"
-	if list := strings.Fields(remotes); !contains(list, remote) {
-		remote = list[0]
-	}
-	_, err = git(dir, "push", "-u", remote, "refs/heads/"+branch+":refs/heads/"+branch)
-	return err
-}
-
-// CreatePR pushes the branch and opens a pull request with the gh CLI.
-func CreatePR(dir, base, title, body string) (string, error) {
-	if strings.TrimSpace(title) == "" {
-		return "", errors.New("pull request title is empty")
-	}
-	if _, err := exec.LookPath("gh"); err != nil {
-		return "", errors.New("the GitHub CLI (gh) is not installed")
-	}
-	if err := Push(dir); err != nil {
-		return "", err
-	}
-	out, err := run(dir, []string{"GH_PROMPT_DISABLED=1"}, "gh", "pr", "create",
-		"--base="+base, "--head="+CurrentBranch(dir), "--title="+title, "--body="+body)
-	return strings.TrimSpace(out), err
-}
-
 // mergeable fails unless the main checkout is on base and clean.
 func mergeable(repo, base string) error {
 	if cur := CurrentBranch(repo); cur != base {
@@ -260,7 +263,14 @@ func Merge(repo, branch, base string) error {
 	if err := mergeable(repo, base); err != nil {
 		return err
 	}
+	old, err := covers(repo, "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
 	if _, err := git(repo, "merge", "--no-edit", "refs/heads/"+branch); err != nil {
+		if new, _ := git(repo, "rev-parse", "refs/heads/"+branch); isAncestor(repo, old, new) {
+			putBack(repo, old, new)
+		}
 		if refExists(repo, "MERGE_HEAD") {
 			if _, abortErr := git(repo, "merge", "--abort"); abortErr != nil {
 				return errors.Join(err, abortErr)

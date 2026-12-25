@@ -238,52 +238,9 @@ func gitOr(e *teamEnv, folder bool) string {
 	return string(out)
 }
 
-// Others do not see how a team has passed its work around.
-func TestPushOfTeam(t *testing.T) {
-	e := team(t, false, false)
-	bare := filepath.Join(t.TempDir(), "o.git")
-	gitIn(t, e.dir, "init", "-q", "--bare", bare)
-	gitIn(t, e.dir, "remote", "add", "origin", bare)
-	seen := func() string { return gitIn(t, e.dir, "--git-dir="+bare, "log", e.ws.Branch, "--format=%an %s") }
-	push := func() error { return e.call("POST", "/api/workspaces/"+e.ws.ID+"/push", nil, nil) }
-	work := func(n int) {
-		h := e.begin(ToolArgs{Task: fmt.Sprintf("echo %d > f%d.txt", n, n)})
-		e.ok("did it", "wait", ToolArgs{})
-		e.ok("Now in your folder", "merge", ToolArgs{Helper: h})
-	}
-	work(1)
-	work(2)
-	if err := push(); err != nil || seen() != "T the task\nT five\nT init" {
-		t.Error(err, seen())
-	}
-	if err := push(); err != nil || strings.Count(seen(), "\n") != 2 {
-		t.Error("nothing new:", err, seen())
-	}
-	work(3)
-	if err := push(); err != nil || seen() != "T the task\nT the task\nT five\nT init" {
-		t.Error(err, seen())
-	}
-	// Something came into main, and then the result was applied.
-	other := e.alone("echo other > other.txt")
-	e.accept(other.ID, false)
-	if got := e.accept(e.ws.ID, false); !got.Accepted {
-		t.Error(got)
-	}
-	if err := push(); err != nil || strings.Contains(seen(), "Tengen") || !strings.Contains(gitIn(t, e.dir, "--git-dir="+bare, "ls-tree", "--name-only", e.ws.Branch), "other.txt") {
-		t.Error(err, seen())
-	}
-	work(4)
-	if err := push(); err != nil || strings.Contains(seen(), "Tengen") || !strings.Contains(gitIn(t, e.dir, "--git-dir="+bare, "ls-tree", "--name-only", e.ws.Branch), "f4.txt") {
-		t.Error(err, seen())
-	}
-	if got := e.accept(e.ws.ID, false); !got.Accepted || !exists(e.dir, "f4.txt") || strings.Contains(gitIn(t, e.dir, "log", "--format=%an"), "Tengen") {
-		t.Error(got, gitIn(t, e.dir, "log", "--format=%an %s"))
-	}
-}
-
 func TestSetupRunsAgain(t *testing.T) {
 	e := setup(t)
-	repo := must(e.hub.AddRepo(e.repo))
+	repo := must(e.hub.AddRepo(e.repo, false))
 	if err := e.hub.EditRepo(repo.ID, RepoEdit{BaseBranch: "main", Setup: "exit 3"}); err != nil {
 		t.Fatal(err)
 	}

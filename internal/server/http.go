@@ -39,8 +39,11 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("GET /api/presence", handle(func(*http.Request, struct{}) (any, error) { return h.Presence(), nil }))
 	api.HandleFunc("POST /api/quit", handle(func(*http.Request, struct{}) (any, error) { h.askQuit(); return nil, nil }))
 
-	api.HandleFunc("POST /api/repos", handle(func(r *http.Request, in struct{ Path string }) (any, error) {
-		return h.AddRepo(in.Path)
+	api.HandleFunc("POST /api/repos", handle(func(r *http.Request, in struct {
+		Path  string
+		Begin bool
+	}) (any, error) {
+		return h.AddRepo(in.Path, in.Begin)
 	}))
 	api.HandleFunc("GET /api/folders", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return h.Folders(r.URL.Query().Get("path"))
@@ -58,6 +61,12 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/repos/{id}/update", handle(func(r *http.Request, _ struct{}) (any, error) { return h.Update(r.PathValue("id")) }))
 	api.HandleFunc("POST /api/repos/{id}/upload", handle(func(r *http.Request, in UploadTo) (any, error) {
 		return h.Upload(r.Context(), r.PathValue("id"), in)
+	}))
+	api.HandleFunc("POST /api/repos/{id}/follow", handle(func(r *http.Request, in struct{ To string }) (any, error) {
+		return h.Follow(r.Context(), r.PathValue("id"), in.To)
+	}))
+	api.HandleFunc("PUT /api/who", handle(func(_ *http.Request, in struct{ Name, Email string }) (any, error) {
+		return nil, gitx.SetName(in.Name, in.Email)
 	}))
 	api.HandleFunc("GET /api/repos/{id}/check", handle(func(r *http.Request, _ struct{}) (any, error) {
 		repo, err := h.repo(r.PathValue("id"))
@@ -122,23 +131,6 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 			return nil, err
 		}
 		return nil, gitx.Commit(h.gitAt(ws, repo), in.Message)
-	}))
-	api.HandleFunc("POST /api/workspaces/{id}/push", handle(func(r *http.Request, _ struct{}) (any, error) {
-		return nil, h.Push(r.PathValue("id"))
-	}))
-	api.HandleFunc("POST /api/workspaces/{id}/pr", handle(func(r *http.Request, in struct{ Title, Body string }) (any, error) {
-		ws, _, err := h.workspace(r.PathValue("id"))
-		if err != nil {
-			return nil, err
-		}
-		if ws.Main {
-			return nil, errors.New("open a pull request from a workspace, not from the main checkout")
-		}
-		if err := h.tidy(ws); err != nil {
-			return nil, err
-		}
-		url, err := gitx.CreatePR(ws.Path, ws.Base, in.Title, in.Body)
-		return map[string]string{"url": url}, err
 	}))
 
 	api.HandleFunc("DELETE /api/terminals/{id}", handle(func(r *http.Request, _ struct{}) (any, error) {

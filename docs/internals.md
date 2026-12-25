@@ -22,9 +22,11 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 ## 更新和上传
 
-`internal/gitx/sync.go` 和 `internal/server/sync.go`。检查只执行 `fetch`，不动分支和文件；同一个仓库一分钟内最多自动检查一次，限时 20 秒，不拿 `repoMu`，也不会弹登录窗口。`Forward` 只快进：先查没提交的修改、做到一半的合并、子模块和 `filter=`，再用 `merge --ff-only --no-overwrite-ignore`，后一个参数很重要，Git 默认会直接覆盖被忽略的文件，例如 `.env`。中途失败时，只还原内容和新版完全相同的文件，其他的当作是用户刚写的。
+`internal/gitx/sync.go` 和 `internal/server/sync.go`。检查只执行 `fetch`，不动分支和文件；同一个仓库一分钟内最多自动检查一次，限时 1 分钟，不拿 `repoMu`，也不会弹登录窗口。`Forward` 只快进：先查没提交的修改、做到一半的合并、子模块和 `filter=`，再用 `merge --ff-only --no-overwrite-ignore`，后一个参数很重要，Git 默认会直接覆盖被忽略的文件，例如 `.env`。中途失败时，只还原内容和新版完全相同的文件，其他的当作是用户刚写的。两边历史不同但本地没有任何新内容时（`nothingNew`，例如在 GitHub 上用了 Squash），算作“有更新”，用 `checkout -B` 对齐。检查时顺带更新 `tengen/*` 分支并去掉已删除的，所以“已放到新分支”不会过时。
 
-上传带着用户看到的那个提交（`head`），内容变了就不传。错误归成几个代码（`SyncError`），文字在 `web/app.js` 的 `syncWords`，里面不用 Git 的术语。远端地址里的口令在读取时就去掉。
+上传带着用户看到的那个提交（`head`），内容变了就不传；传之前再检查一次远端，分支已改名（`gone`）就停下。
+
+agent 不能上传靠的是 `gitx.Guard`：启动时写一份 Git 设置，用 `GIT_CONFIG_SYSTEM` 交给它，里面先引入电脑原有的系统设置，再用 `pushInsteadOf` 把这个仓库的远端和网络地址改成一个不存在的协议。读取和更新不受影响，项目自己的测试往临时目录或本机地址推送也照常。用户在命令行标签里开的终端没有这个限制。MinGit 带有 Git Credential Manager 但没有启用，所以没设置过 `credential.helper` 时，联网的命令会带上它（`signIn`）。错误归成几个代码（`SyncError`），文字在 `web/app.js` 的 `syncWords`，里面不用 Git 的术语。远端地址里的口令在读取时就去掉。
 
 ## 分工
 
@@ -50,7 +52,7 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 `internal/server/check.go`。检查命令用和初始化脚本相同的 shell 在副本里运行，结果连同当时的文件状态（`gitx.Tree`，包括没跟踪的文件）记在 workspace 上，状态没变就用上次的结果。失败时在对话里发一条单行消息，每个要求最多一次，一小时内最多三次。退出码 126 和 127 说明缺程序，不退回给 AI。
 
-采用时记下基准分支前后的提交。撤销（`gitx.Undo`）在临时的 worktree 里把“从后到前”的差异三方合并到最新状态，没有冲突才快进到原来的文件夹；然后让副本接到撤销后的提交上，所以改动会重新显示为没采用。推送前，`gitx.Tidy` 把团队的零碎提交合成一个，已经推送过的部分保留在历史里，不需要强制推送。
+采用时记下基准分支前后的提交。撤销（`gitx.Undo`）在临时的 worktree 里把“从后到前”的差异三方合并到最新状态，没有冲突才快进到原来的文件夹；然后让副本接到撤销后的提交上，所以改动会重新显示为没采用。采用前会查一遍被忽略的同名文件（`covers`），因为 Git 会不声不响地盖掉它们；中途失败时用 `putBack` 还原。
 
 “一律先问我的命令”在三处起作用：`consider` 里直接归用户；Claude Code 用 `--settings` 里的 `permissions.ask` 规则，它优先于允许规则；其余写进任务开头的说明。
 

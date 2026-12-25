@@ -270,15 +270,17 @@ func TestPlaces(t *testing.T) {
 
 func TestWhatWentWrong(t *testing.T) {
 	for said, want := range map[string]string{
-		"fatal: unable to access 'https://x:tok@github.com/o/r/': Could not resolve host: github.com":                                           "offline",
-		"fatal: unable to access 'https://github.com/o/r/': Failed to connect to 127.0.0.1 port 7897":                                           "offline",
-		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":                                                    "login",
-		"remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/o/r/'":                                     "login",
-		"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.":                                         "login",
-		"remote: Permission to o/r.git denied to me.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403": "denied",
-		"remote: error: GH006: Protected branch update failed for refs/heads/main.":                                                             "denied",
-		"remote: Repository not found.\nfatal: repository 'https://github.com/o/r/' not found":                                                  "missing",
-		" ! [rejected]        main -> main (fetch first)":                                                                                       "behind",
+		"fatal: unable to access 'https://x:tok@github.com/o/r/': Could not resolve host: github.com":                                                                                                                                             "offline",
+		"fatal: unable to access 'https://github.com/o/r/': Failed to connect to 127.0.0.1 port 7897":                                                                                                                                             "offline",
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":                                                                                                                                                      "login",
+		"remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/o/r/'":                                                                                                                                       "login",
+		"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.":                                                                                                                                           "login",
+		"remote: Permission to o/r.git denied to me.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403":                                                                                                   "denied",
+		"remote: error: GH006: Protected branch update failed for refs/heads/main.":                                                                                                                                                               "protected",
+		"remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - GITHUB PUSH PROTECTION\nremote: Push cannot contain secrets\n ! [remote rejected] main -> main (push declined due to repository rule violations)": "secret",
+		"remote: error: File big.zip is 120.00 MB; this exceeds GitHub's file size limit of 100.00 MB\nremote: error: GH001: Large files detected.\n ! [remote rejected] main -> main (pre-receive hook declined)":                                "big",
+		"remote: Repository not found.\nfatal: repository 'https://github.com/o/r/' not found":                                                                                                                                                    "missing",
+		" ! [rejected]        main -> main (fetch first)":                                                                                                                                                                                         "behind",
 		"something else": "other",
 	} {
 		if e := explain(said, nil); e.Code != want || strings.Contains(e.Detail, "tok@") {
@@ -297,5 +299,242 @@ func TestWhatWentWrong(t *testing.T) {
 	begun := time.Now()
 	if err := Fetch(ctx, p.mine, RemoteOf(p.mine, "main"), false); code(err) != "timeout" || time.Since(begun) > 5*time.Second {
 		t.Error(err, time.Since(begun))
+	}
+}
+
+func TestSecretsInTheHistory(t *testing.T) {
+	p := newPair(t)
+	r := p.fetch()
+	p.commit(p.mine, "conf/.env", "KEY=1")
+	p.git(p.mine, "rm", "-q", "conf/.env")
+	p.git(p.mine, "commit", "-qm", "not here")
+	p.commit(p.mine, "é/id_rsa", "x")
+	p.commit(p.mine, ".env.example", "KEY=")
+	d, err := Compare(p.mine, "main", r)
+	if err != nil || strings.Join(d.LikeSecrets, " ") != "é/id_rsa" || strings.Join(d.Buried, " ") != "conf/.env" {
+		t.Errorf("%v %+v", err, d)
+	}
+	p.git(p.mine, "reset", "-q", "--hard", "origin/main")
+	p.git(p.mine, "rm", "-q", "a.txt")
+	p.git(p.mine, "commit", "-qm", "gone")
+	if d, _ := Compare(p.mine, "main", r); d.Files != 1 {
+		t.Errorf("%+v", d)
+	}
+}
+
+// Somebody has pressed "Squash and merge" there.
+func TestSquashedThere(t *testing.T) {
+	p := newPair(t)
+	r := p.fetch()
+	p.commit(p.mine, "a.txt", "2\n")
+	p.commit(p.mine, "b.txt", "new\n")
+	head := p.git(p.mine, "rev-parse", "main")
+	aside := Remote{Name: r.Name, Branch: "tengen/1225-abcdefg"}
+	if err := Upload(context.Background(), p.mine, head, aside); err != nil {
+		t.Fatal(err)
+	}
+	p.fetch()
+	if d, _ := Compare(p.mine, "main", r); d.OnABranch != aside.Branch || d.Up != 2 {
+		t.Errorf("%+v", d)
+	}
+	p.theirs("c.txt", "from somebody else\n")
+	p.git(p.else1, "fetch", "-q")
+	p.git(p.else1, "merge", "-q", "--squash", "origin/"+aside.Branch)
+	p.git(p.else1, "commit", "-qm", "squashed")
+	p.git(p.else1, "push", "-q", "origin", "main", ":"+aside.Branch)
+	p.fetch()
+	d, err := Compare(p.mine, "main", r)
+	if err != nil || d.Up != 0 || d.Down != 2 || d.OnABranch != "" {
+		t.Errorf("%v %+v", err, d)
+	}
+	os.WriteFile(filepath.Join(p.mine, "own.txt"), []byte("mine"), 0o644)
+	if err := Forward(p.mine, "main", r); err != nil {
+		t.Fatal(err)
+	}
+	if p.git(p.mine, "rev-parse", "main") != p.git(p.up, "rev-parse", "main") || p.file("c.txt") != "from somebody else\n" || p.file("own.txt") != "mine" || p.git(p.mine, "status", "--porcelain") != "?? own.txt" {
+		t.Error(p.git(p.mine, "status", "--short"))
+	}
+	// With something that is only here it stays as it is.
+	p.commit(p.mine, "d.txt", "1")
+	p.theirs("e.txt", "1")
+	p.fetch()
+	if d, _ := Compare(p.mine, "main", r); d.Up != 1 || d.Down != 1 || code(Forward(p.mine, "main", r)) != "both" {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestBranchIsGoneThere(t *testing.T) {
+	p := newPair(t)
+	r := p.fetch()
+	aside := Remote{Name: r.Name, Branch: "tengen/1225-abcdefg"}
+	p.commit(p.mine, "a.txt", "2\n")
+	if err := Upload(context.Background(), p.mine, "main", aside); err != nil {
+		t.Fatal(err)
+	}
+	p.git(p.up, "branch", "-D", aside.Branch)
+	p.fetch()
+	if d, _ := Compare(p.mine, "main", r); d.OnABranch != "" || d.Up != 1 {
+		t.Errorf("%+v", d)
+	}
+	p.git(p.up, "branch", "-m", "main", "trunk")
+	p.git(p.up, "symbolic-ref", "HEAD", "refs/heads/trunk")
+	err := Fetch(context.Background(), p.mine, r, false)
+	if s := (*SyncError)(nil); !errors.As(err, &s) || s.Code != "gone" || s.Detail != "trunk" || !refExists(p.mine, r.Ref()) {
+		t.Fatal(err)
+	}
+	if err := Track(p.mine, "main", r, "trunk"); err != nil {
+		t.Fatal(err)
+	}
+	r = p.fetch()
+	if d, err := Compare(p.mine, "main", r); err != nil || r.Branch != "trunk" || !d.Known || d.Up != 1 {
+		t.Errorf("%v %+v %+v", err, r, d)
+	}
+}
+
+func TestGuard(t *testing.T) {
+	p := newPair(t)
+	other := filepath.Join(filepath.Dir(p.up), "other.git")
+	p.git(p.mine, "init", "-q", "--bare", other)
+	p.git(p.mine, "remote", "add", "second", filepath.Join(filepath.Dir(p.up), "no such place"))
+	p.git(p.mine, "config", "remote.second.pushurl", p.up+"/")
+	system := filepath.Join(t.TempDir(), "system config")
+	p.git(p.mine, "config", "--file", system, "tengen.test", "still there")
+	t.Setenv("GIT_CONFIG_SYSTEM", system)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "")
+	file := filepath.Join(t.TempDir(), "a b", "guard")
+	for range 2 {
+		if err := Guard(p.mine, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.commit(p.mine, "a.txt", "2\n")
+	try := func(args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir = p.mine
+		c.Env = append(os.Environ(), "GIT_CONFIG_SYSTEM="+file, "GIT_TERMINAL_PROMPT=0")
+		out, _ := c.CombinedOutput()
+		return string(out)
+	}
+	for _, to := range []string{"origin", "second", p.up, "https://github.com/a/b.git", "git@github.com:a/b.git"} {
+		if out := try("push", to, "main"); !strings.Contains(out, "only-the-user-uploads-in-tengen") {
+			t.Errorf("%s: %s", to, out)
+		}
+	}
+	if out := try("push", "-q", other, "main"); p.git(other, "rev-parse", "main") != p.git(p.mine, "rev-parse", "main") {
+		t.Error("a test of the project could not push:", out)
+	}
+	if out := try("fetch", "-q", "origin"); out != "" {
+		t.Error(out)
+	}
+	if out := try("config", "tengen.test"); out != "still there\n" {
+		t.Error("lost what was set for the computer:", out)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(file)); len(left) != 1 {
+		t.Error(left)
+	}
+}
+
+func TestNameOfTheUser(t *testing.T) {
+	p := newPair(t)
+	home := t.TempDir()
+	for k, v := range map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "EMAIL": ""} {
+		t.Setenv(k, v)
+	}
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL"} {
+		if old, ok := os.LookupEnv(k); ok {
+			os.Unsetenv(k)
+			defer os.Setenv(k, old)
+		}
+	}
+	p.git(p.mine, "config", "user.useConfigOnly", "true")
+	os.WriteFile(filepath.Join(p.mine, "new.txt"), nil, 0o644)
+	if err := Commit(p.mine, "x"); code(err) != "who" {
+		t.Fatal(err)
+	}
+	if err := SetName("A", "no address"); err == nil {
+		t.Error("took it")
+	}
+	if err := SetName(" 小明 ", "a@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Commit(p.mine, "x"); err != nil || p.git(p.mine, "log", "-1", "--format=%an %ae") != "小明 a@example.com" {
+		t.Error(err)
+	}
+}
+
+func TestBegin(t *testing.T) {
+	d := t.TempDir()
+	p := &pair{t: t, mine: d}
+	p.git(d, "init", "-q", "-b", "main")
+	p.git(d, "config", "user.name", "T")
+	p.git(d, "config", "user.email", "t@example.com")
+	os.WriteFile(filepath.Join(d, "a.txt"), []byte("1"), 0o644)
+	p.git(d, "add", "a.txt")
+	if err := Begin(d, "Start"); err != nil {
+		t.Fatal(err)
+	}
+	if p.git(d, "log", "--format=%s", "--stat") != "Start" || p.git(d, "status", "--porcelain") != "A  a.txt" {
+		t.Error(p.git(d, "status", "--porcelain"))
+	}
+	if Begin(d, "Start") == nil {
+		t.Error("began again")
+	}
+}
+
+// An ignored file of the user is not written over by what an agent has made.
+func TestAppliedOverOwnFiles(t *testing.T) {
+	p := newPair(t)
+	p.git(p.mine, "config", "user.name", "T")
+	p.git(p.mine, "config", "user.email", "t@example.com")
+	copy := filepath.Join(filepath.Dir(p.mine), "copy")
+	p.git(p.mine, "worktree", "add", "-q", "-b", "work", copy)
+	p.commit(copy, ".env", "theirs")
+	os.WriteFile(filepath.Join(p.mine, ".env"), []byte("own"), 0o644)
+	if err := Merge(p.mine, "work", "main"); code(err) != "covers" {
+		t.Error(err)
+	}
+	if err := Deliver(p.mine, copy, "main", "x"); code(err) != "covers" || p.file(".env") != "own" || p.git(p.mine, "status", "--porcelain") != "" {
+		t.Error(err, p.file(".env"))
+	}
+	os.Remove(filepath.Join(p.mine, ".env"))
+	if err := Deliver(p.mine, copy, "main", "x"); err != nil || p.file(".env") != "theirs" {
+		t.Error(err)
+	}
+}
+
+// How to sign in depends on what there is on the computer.
+func TestSignIn(t *testing.T) {
+	p := newPair(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ASKPASS", "")
+	how := func(url string) string {
+		p.git(p.mine, "remote", "set-url", "origin", url)
+		args, code := signIn(p.mine, []string{"fetch", "origin"})
+		return strings.Join(args, " ") + " " + code
+	}
+	if got := how("git@github.com:o/r.git"); got != "fetch origin key" {
+		t.Error(got)
+	}
+	if got := how("https://github.com/o/r.git"); got != "fetch origin nologin" {
+		t.Error(got)
+	}
+	// As in the small Git for Windows.
+	top := t.TempDir()
+	os.MkdirAll(filepath.Join(top, "mingw64", "bin"), 0o755)
+	os.WriteFile(filepath.Join(top, "mingw64", "bin", "git-credential-manager"), nil, 0o755)
+	t.Setenv("GIT_EXEC_PATH", "")
+	real, _ := git(p.mine, "--exec-path")
+	os.MkdirAll(filepath.Join(top, "ucrt64", "libexec"), 0o755)
+	if err := os.Symlink(real, filepath.Join(top, "ucrt64", "libexec", "git-core")); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("GIT_EXEC_PATH", filepath.Join(top, "ucrt64", "libexec", "git-core"))
+	if got := how("https://github.com/o/r.git"); got != "-c credential.helper=manager fetch origin login" {
+		t.Error(got)
+	}
+	p.git(p.mine, "config", "credential.https://github.com.helper", "of the user")
+	if got := how("https://github.com/o/r.git"); got != "fetch origin login" {
+		t.Error(got)
 	}
 }

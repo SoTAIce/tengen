@@ -317,7 +317,11 @@ func (h *Hub) Undo(id string) error {
 	if err != nil {
 		return err
 	}
-	go h.lookAfter(repo)
+	undone := ""
+	if gitx.IsUploaded(repo.Path, repo.BaseBranch, last.After) && !repo.Folder {
+		undone, _ = gitx.Head(repo.Path)
+	}
+	h.lookSoon(repo)
 	if err := gitx.Follow(w.Path, again); err != nil { // the project is right, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the copy did not follow what was taken back:", err)
 	}
@@ -331,7 +335,7 @@ func (h *Hub) Undo(id string) error {
 			return nil
 		}
 		x.Applied = x.Applied[:len(x.Applied)-1]
-		x.Accepted, x.AcceptedAt = false, nil
+		x.Accepted, x.AcceptedAt, x.Undone = false, nil, undone
 		if n := len(x.Applied); n > 0 {
 			x.Accepted, x.AcceptedAt = true, &x.Applied[n-1].At
 		}
@@ -345,28 +349,6 @@ func (h *Hub) crewIn(workspaceID string) (out []store.Terminal) {
 		out = append(out, h.crewOf(t.ID)...)
 	}
 	return
-}
-
-// Push sends the branch of a workspace to its remote.
-func (h *Hub) Push(id string) error {
-	w, _, err := h.workspace(id)
-	if err != nil {
-		return err
-	}
-	if err := h.tidy(w); err != nil {
-		return err
-	}
-	return gitx.Push(w.Path)
-}
-
-// tidy makes the work of a team fit to be seen by others.
-func (h *Hub) tidy(w store.Workspace) error {
-	if w.Main || len(h.copies(w.ID)) == 0 {
-		return nil
-	}
-	h.teamMu.Lock()
-	defer h.teamMu.Unlock()
-	return gitx.Tidy(w.Path, w.Base, w.Name)
 }
 
 // asksFirst tells whether the user wants to decide on a command alone.

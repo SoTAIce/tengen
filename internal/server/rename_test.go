@@ -17,7 +17,7 @@ func TestToldNewName(t *testing.T) {
 	os.WriteFile(filepath.Join(e.home, "agy"), []byte("#!/bin/bash\n[ \"$1\" = --help ] || printf '%s\\n' \"$@\" >> '"+log+"'\nsleep 20\n"), 0o755)
 	os.WriteFile(filepath.Join(e.home, "config.json"), []byte(`{"agents":{"antigravity":{"command":"`+filepath.Join(e.home, "agy")+`"}}}`), 0o600)
 	e.start()
-	repo := must(e.hub.AddRepo(e.repo))
+	repo := must(e.hub.AddRepo(e.repo, false))
 	made := must(e.hub.CreateTask(NewTask{RepoID: repo.ID, Prompt: "first", Agents: []AgentCount{{Agent: "antigravity", Count: 1}}, Delegate: true}))
 	x := must(e.hub.talker(made[0].ID))
 	if x.Command != ourName {

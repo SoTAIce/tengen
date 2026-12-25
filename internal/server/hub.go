@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -100,6 +101,11 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 	h.findGit()
 	h.refreshModels()
 	go h.watchUsage()
+	go func() {
+		if h.prep.wait() == nil {
+			h.compareAll()
+		}
+	}()
 	err = st.Update(func(d *store.Data) error {
 		for _, t := range d.Terminals {
 			if t.PlanState == "pending" { // whoever asked is gone
@@ -246,7 +252,8 @@ func exitStatus(i term.Info) term.Status {
 
 // ---- repositories ----
 
-func (h *Hub) AddRepo(path string) (store.Repo, error) {
+// begin is for one without any commit, which gets an empty first one.
+func (h *Hub) AddRepo(path string, begin bool) (store.Repo, error) {
 	if !filepath.IsAbs(path) {
 		return store.Repo{}, errors.New("give the full path of the folder")
 	}
@@ -264,13 +271,18 @@ func (h *Hub) AddRepo(path string) (store.Repo, error) {
 		return store.Repo{}, err
 	}
 	if !gitx.HasCommits(root) {
-		return store.Repo{}, errors.New("this repository has no commits yet, make one first")
+		if !begin {
+			return store.Repo{}, &gitx.SyncError{Code: "empty"}
+		}
+		if err := gitx.Begin(root, "Start"); err != nil {
+			return store.Repo{}, err
+		}
 	}
 	base := gitx.CurrentBranch(root)
 	if base == "" {
 		return store.Repo{}, errors.New("this repository is on a detached HEAD, check out a branch first")
 	}
-	return h.keepRepo(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, BaseBranch: base})
+	return h.keepRepo(h.asBefore(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, BaseBranch: base}))
 }
 
 // addFolder registers a folder without Git.
@@ -298,7 +310,18 @@ func (h *Hub) addFolder(path string) (store.Repo, error) {
 	if real, err := filepath.EvalSymlinks(h.home); err == nil && within(real, root) {
 		return store.Repo{}, errors.New("this folder belongs to Tengen itself")
 	}
-	return h.initFolder(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, Folder: true})
+	return h.initFolder(h.asBefore(store.Repo{ID: store.NewID(), Name: filepath.Base(root), Path: root, Folder: true}))
+}
+
+// asBefore gives a folder that was on the list before its settings and its
+// record back.
+func (h *Hub) asBefore(repo store.Repo) store.Repo {
+	h.store.View(func(d *store.Data) {
+		if old := store.Find(d.Removed, func(r *store.Repo) bool { return r.Path == repo.Path && r.Folder == repo.Folder }); old != nil {
+			repo.ID, repo.Setup, repo.NoRecord, repo.Check, repo.Ask = old.ID, old.Setup, old.NoRecord, old.Check, old.Ask
+		}
+	})
+	return repo
 }
 
 func (h *Hub) initFolder(repo store.Repo) (store.Repo, error) {
@@ -355,6 +378,7 @@ func (h *Hub) keepRepo(repo store.Repo) (store.Repo, error) {
 		}
 		kept := repo
 		d.Repos = append(d.Repos, &kept)
+		d.Removed = store.Remove(d.Removed, func(r *store.Repo) bool { return r.Path == root })
 		d.Workspaces = append(d.Workspaces, &store.Workspace{ID: store.NewID(), RepoID: repo.ID, Name: repo.Name,
 			Path: root, Main: true, CreatedAt: time.Now()})
 		return nil
@@ -419,11 +443,11 @@ func (h *Hub) RemoveRepo(id string) error {
 	err = h.store.Update(func(d *store.Data) error {
 		dropWorkspace(d, main)
 		d.Repos = store.Remove(d.Repos, func(r *store.Repo) bool { return r.ID == id })
+		d.Removed = append(store.Remove(d.Removed, func(r *store.Repo) bool { return r.Path == repo.Path }), &repo)
 		return nil
 	})
 	if err == nil {
 		h.syncs.forget(id)
-		err = os.RemoveAll(h.recordDir(id))
 	}
 	if err == nil && repo.Folder {
 		err = gitx.RemoveHidden(h.gitDir(repo))
@@ -734,6 +758,7 @@ func (h *Hub) Close() {
 	h.stopSessions(ids)
 	h.closePages()
 	<-told
+	h.syncs.soon.Wait()
 	h.store.Close()
 }
 
@@ -830,6 +855,12 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		"NARWHAL_REPO_PATH="+repo.Path) // for setup scripts from before the program had this name
 	if t.Agent != agent.Shell { // what the user starts there by hand is not a conversation of Tengen
 		env = append(env, "TENGEN_AGENT="+t.Agent)
+		guard := filepath.Join(h.home, "guards", cmp.Or(repo.ID, "none")+".gitconfig")
+		if err := gitx.Guard(h.gitAt(w, repo), guard); err != nil {
+			fmt.Fprintln(os.Stderr, "tengen: agents can upload by themselves:", err)
+		} else {
+			env = append(env, "GIT_CONFIG_SYSTEM="+guard)
+		}
 	}
 	suggests := t.Agent == "claude" && t.Parent == ""
 	if _, set := os.LookupEnv(suggestVar); suggests && !set {
@@ -1312,6 +1343,11 @@ func (h *Hub) commitAndMerge(w store.Workspace, repo store.Repo) (before string,
 			return "", err
 		}
 	}
+	// What was added and taken out again would stay in the history for all to
+	// read. One commit with the result does not have it.
+	if hidden, err := gitx.Buried(w.Path, w.Base); err == nil && len(hidden) > 0 {
+		return h.deliver(w, repo)
+	}
 	return h.merge(w, repo)
 }
 
@@ -1357,10 +1393,10 @@ func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
 	}
 	out.Accepted = true
 	defer h.changed()
-	go h.lookAfter(repo)
+	h.lookSoon(repo)
 	return out, h.store.Update(func(d *store.Data) error {
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
-			w.Accepted, w.AcceptedAt = true, &now
+			w.Accepted, w.AcceptedAt, w.Undone = true, &now, ""
 			if before != after {
 				w.Applied = append(w.Applied, store.Applied{At: now, Before: before, After: after, Entry: entry})
 			}

@@ -135,9 +135,52 @@ func Deliver(repo, worktree, base, message string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := git(repo, "merge", "-q", "--ff-only", commit); err != nil {
+	if err := advance(repo, commit); err != nil {
 		return err
 	}
 	_, err = git(worktree, "reset", "-q", commit)
+	return err
+}
+
+// covers fails if a commit brings files of which the user has some of their own
+// in the main checkout that git ignores: it would write over them without a word.
+func covers(repo, commit string) (head string, err error) {
+	if head, err = Head(repo); err != nil {
+		return "", err
+	}
+	from, err := git(repo, "merge-base", head, commit)
+	if err != nil {
+		return head, err
+	}
+	added, err := list(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, commit)
+	if err != nil {
+		return head, err
+	}
+	var own []string
+	for _, f := range added {
+		if _, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(f))); err != nil || len(own) == mostChanges {
+			continue
+		}
+		if _, err := git(repo, "check-ignore", "-q", "--", f); err == nil { // of others git takes care
+			own = append(own, f)
+		}
+	}
+	if len(own) > 0 {
+		return head, &SyncError{"covers", strings.Join(own, ", ")}
+	}
+	return head, nil
+}
+
+// advance moves the main checkout forward to a commit, or leaves all as it was.
+func advance(repo, commit string) error {
+	old, err := covers(repo, commit)
+	if err != nil {
+		return err
+	}
+	if _, err = git(repo, "merge", "-q", "--ff-only", commit); err != nil {
+		if now, _ := Head(repo); now == old {
+			putBack(repo, old, commit)
+		}
+	}
 	return err
 }
