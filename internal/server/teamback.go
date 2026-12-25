@@ -177,7 +177,7 @@ func (h *Hub) crewForth(w *way, s *shelf) {
 func asIn(t, then store.Terminal, since time.Time) store.Terminal {
 	t.Model, t.Why = then.Model, then.Why
 	t.Plan, t.PlanAt, t.PlanState, t.PlanNote, t.PlanReply, t.Parts, t.Proposal = then.Plan, then.PlanAt, then.PlanState, then.PlanNote, then.PlanReply, then.Parts, then.Proposal
-	t.Brief, t.BriefAt, t.DoneWhen, t.Record, t.RecordAt, t.Seen = then.Brief, then.BriefAt, then.DoneWhen, then.Record, then.RecordAt, then.Seen
+	t.Brief, t.BriefAt, t.DoneWhen, t.Record, t.RecordTitle, t.RecordAt, t.Seen = then.Brief, then.BriefAt, then.DoneWhen, then.Record, then.RecordTitle, then.RecordAt, then.Seen
 	t.Log = upTo(t.Log, since, func(e store.Event) time.Time { return e.At })
 	t.Asides = upTo(t.Asides, since, func(a store.Aside) time.Time { return a.At })
 	t.News, t.Queued = nil, nil

@@ -41,6 +41,7 @@ type ToolArgs struct {
 	Part     string `json:"part,omitempty"`
 	Repo     string `json:"repo,omitempty"`
 	Record   string `json:"record,omitempty"`
+	Title    string `json:"title,omitempty"`
 	Why      string `json:"why,omitempty"`
 }
 
@@ -131,6 +132,7 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 		}
 		if h.recorded(t) {
 			out = append(out, tool("record", "Write the entry about this task in the record of the project. New conversations in this project get the latest entries and know nothing else of what was done here, and the user reads them too. Write it when the work is done, before your report; a later one for the same task replaces it. Which files were changed and the report itself are added for you.",
+				param{name: "title", about: "What this task changed, as the title of a commit that anybody may read: one line in the language of the user, at most 50 characters, such as: Add a 30-day trend of the quotas. Say what is different now, not what was asked or who did it"},
 				param{name: "record", about: "In short Markdown without headings, in the language of the user, at most 1200 characters: what there is now, and how to open and check it; what was decided and has to stay so, with the reason; what is open or comes next. Only what the task has really shown, nothing about who did what"}))
 		}
 		task := param{name: "task", about: "The complete task, with all context, file names and what to report back"}
@@ -224,7 +226,7 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return h.setBrief(t, a.Brief, a.DoneWhen)
 	case "record":
-		return h.setRecord(t, a.Record)
+		return h.setRecord(t, a.Title, a.Record)
 	case "start":
 		return h.startHelper(t, a)
 	case "wait":

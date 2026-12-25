@@ -53,7 +53,8 @@ const teamUsage = `usage, for agents that work in a team:
   tengen team stop <helper> "why"                        end its work, its files stay
   tengen team merge <helper>                             take over its files
   tengen team decide <helper> allow|deny|user ["why"]    about a permission it asks for
-  tengen team record "what later conversations need"     the entry about this task in the record of the project
+  tengen team record --title "what changed" "what later conversations need"
+                                                         the entry about this task in the record of the project
   tengen team ask "question"                             ask your lead`
 
 func cmdTeam(c *client, args []string) error {
@@ -117,8 +118,13 @@ func cmdTeam(c *client, args []string) error {
 		a.Helper = rest[0]
 	case name == "decide" && len(rest) > 1:
 		a.Helper, a.Decision, a.Reason = rest[0], rest[1], strings.Join(rest[2:], " ")
-	case name == "record" && len(rest) > 0:
-		a.Record = strings.Join(rest, " ")
+	case name == "record":
+		fl := flag.NewFlagSet("record", flag.ContinueOnError)
+		fl.StringVar(&a.Title, "title", "", "")
+		if err := fl.Parse(rest); err != nil || fl.NArg() == 0 {
+			return usage
+		}
+		a.Record = strings.Join(fl.Args(), " ")
 	case name == "ask" && len(rest) > 0:
 		name, a.Question = "ask_lead", strings.Join(rest, " ")
 	default:

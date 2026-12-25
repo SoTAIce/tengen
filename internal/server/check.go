@@ -270,7 +270,7 @@ func (h *Hub) passes(w store.Workspace, repo store.Repo) (*store.Check, error) {
 func (h *Hub) refresh(w store.Workspace, repo store.Repo) error {
 	// A check that is going on must not count for what comes in meanwhile.
 	defer h.alone(w.ID)()
-	team := len(h.copies(w.ID)) > 0
+	team, title := len(h.copies(w.ID)) > 0, h.outcome(w).titled(w)
 	h.teamMu.Lock()
 	defer h.teamMu.Unlock()
 	h.repoMu.Lock()
@@ -291,7 +291,7 @@ func (h *Hub) refresh(w store.Workspace, repo store.Repo) error {
 	} else if dirty, err := gitx.Dirty(w.Path); err != nil {
 		return err
 	} else if dirty {
-		if err := gitx.Commit(w.Path, w.Name); err != nil {
+		if err := gitx.Commit(w.Path, title); err != nil {
 			return err
 		}
 	}
@@ -315,10 +315,10 @@ func (h *Hub) Undo(id string) error {
 		}
 	}
 	last := w.Applied[len(w.Applied)-1]
-	zh := isHan(w.Name)
-	message := "Undo: " + w.Name
+	zh := isHan(cmp.Or(last.Title, w.Name))
+	message := "Undo: " + cmp.Or(last.Title, w.Name)
 	if zh {
-		message = "撤销：" + w.Name
+		message = "撤销：" + cmp.Or(last.Title, w.Name)
 	}
 	again := ""
 	err = func() error {
@@ -331,14 +331,14 @@ func (h *Hub) Undo(id string) error {
 				return err
 			}
 		}
-		if again, err = gitx.Undo(h.gitDir(repo), cmp.Or(w.Base, repo.BaseBranch), last.Before, last.After, message, w.Name); err != nil {
+		if again, err = gitx.Undo(h.gitDir(repo), cmp.Or(w.Base, repo.BaseBranch), last.Before, last.After, message, cmp.Or(last.Title, w.Name)); err != nil {
 			return err
 		}
 		if dirty, err := gitx.Dirty(w.Path); err == nil && dirty {
 			if len(h.copies(id)) > 0 {
 				gitx.Save(w.Path)
 			} else {
-				gitx.Commit(w.Path, w.Name)
+				gitx.Commit(w.Path, cmp.Or(last.Title, w.Name))
 			}
 		}
 		return nil

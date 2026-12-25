@@ -620,6 +620,7 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	name := strings.TrimSpace(req.Name)
+	named := name != ""
 	if name == "" {
 		first, _, _ := strings.Cut(prompt, "\n")
 		name = shorten(first, 60)
@@ -633,7 +634,7 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 	}
 	made, task := []store.Workspace{}, store.NewID()
 	for i, id := range plan {
-		w, err := h.createWorkspace(repo, store.Workspace{TaskID: task, Name: name, Base: repo.BaseBranch}, seed)
+		w, err := h.createWorkspace(repo, store.Workspace{TaskID: task, Name: name, Named: named, Base: repo.BaseBranch}, seed)
 		if err != nil {
 			return made, err
 		}
@@ -1515,7 +1516,7 @@ func (h *Hub) merge(w store.Workspace, repo store.Repo) (before string, err erro
 
 // deliver applies the work of a team as one commit, without the many small
 // ones that lead and helpers passed around.
-func (h *Hub) deliver(w store.Workspace, repo store.Repo) (before string, err error) {
+func (h *Hub) deliver(w store.Workspace, repo store.Repo, title string) (before string, err error) {
 	h.teamMu.Lock() // always before repoMu
 	defer h.teamMu.Unlock()
 	h.repoMu.Lock()
@@ -1528,23 +1529,23 @@ func (h *Hub) deliver(w store.Workspace, repo store.Repo) (before string, err er
 	if before, err = gitx.Head(h.gitDir(repo)); err != nil {
 		return "", err
 	}
-	return before, gitx.Deliver(h.gitDir(repo), w.Path, w.Base, w.Name)
+	return before, gitx.Deliver(h.gitDir(repo), w.Path, w.Base, title)
 }
 
-func (h *Hub) commitAndMerge(w store.Workspace, repo store.Repo) (before string, err error) {
+func (h *Hub) commitAndMerge(w store.Workspace, repo store.Repo, title string) (before string, err error) {
 	dirty, err := gitx.Dirty(w.Path)
 	if err != nil {
 		return "", err
 	}
 	if dirty {
-		if err := gitx.Commit(w.Path, w.Name); err != nil {
+		if err := gitx.Commit(w.Path, title); err != nil {
 			return "", err
 		}
 	}
 	// What was added and taken out again would stay in the history for all to
 	// read. One commit with the result does not have it.
 	if hidden, err := gitx.Buried(w.Path, w.Base); err == nil && len(hidden) > 0 {
-		return h.deliver(w, repo)
+		return h.deliver(w, repo, title)
 	}
 	return h.merge(w, repo)
 }
@@ -1570,17 +1571,18 @@ func (h *Hub) accept(id string, anyway bool, now time.Time) (out AcceptResult, e
 		return out, err
 	}
 	made := h.outcome(w)
+	title := made.titled(w)
 	made.check = out.Check
 	before := ""
 	if len(h.copies(id)) > 0 {
-		before, err = h.deliver(w, repo)
+		before, err = h.deliver(w, repo, title)
 	} else {
-		before, err = h.commitAndMerge(w, repo)
+		before, err = h.commitAndMerge(w, repo, title)
 	}
 	if err != nil {
 		return out, err
 	}
-	entry, err := h.keepRecord(w, repo, made, now)
+	entry, err := h.keepRecord(w, repo, made, title, now)
 	if err != nil { // the files are where they belong, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the record of the project was not written:", err)
 	}
@@ -1595,7 +1597,7 @@ func (h *Hub) accept(id string, anyway bool, now time.Time) (out AcceptResult, e
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
 			w.Accepted, w.AcceptedAt, w.Undone = true, &now, ""
 			if before != after {
-				w.Applied = append(w.Applied, store.Applied{At: now, Before: before, After: after, Entry: entry})
+				w.Applied = append(w.Applied, store.Applied{At: now, Before: before, After: after, Entry: entry, Title: title})
 			}
 		}
 		return nil

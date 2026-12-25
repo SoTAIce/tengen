@@ -111,7 +111,7 @@ func (h *Hub) recorded(t store.Terminal) bool {
 	return err == nil && !w.Main && !repo.Scratch && !repo.NoRecord
 }
 
-func (h *Hub) setRecord(t store.Terminal, text string) (string, error) {
+func (h *Hub) setRecord(t store.Terminal, title, text string) (string, error) {
 	if text == "" {
 		return "", errors.New("the entry is empty")
 	}
@@ -119,10 +119,11 @@ func (h *Hub) setRecord(t store.Terminal, text string) (string, error) {
 		return "", fmt.Errorf("the entry has %d characters, keep it below 1200: only what later work needs", n)
 	}
 	at := time.Now()
-	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Record, x.RecordAt = text, &at }); err != nil {
+	title = oneLine(title)
+	if err := h.editTerminal(t.ID, func(x *store.Terminal) { x.Record, x.RecordTitle, x.RecordAt = text, title, &at }); err != nil {
 		return "", err
 	}
-	h.note(t.ID, "", "record", text)
+	h.note(t.ID, "", "record", strings.TrimSpace(title+"\n"+text)) // the page shows the first line
 	return "Kept. It goes into the record of the project when the user applies the result.", nil
 }
 
@@ -217,6 +218,7 @@ type outcome struct {
 	until string // when it is done
 	said  string // the report
 	note  string // what the lead has written for the record
+	title string // and in a line
 	check *store.Check
 }
 
@@ -251,7 +253,7 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 		return
 	}
 	if t.RecordAt != nil && t.RecordAt.After(since) {
-		out.note = t.Record
+		out.note, out.title = t.Record, t.RecordTitle
 	}
 	if t.BriefAt != nil && t.BriefAt.After(since) {
 		out.brief, out.until = t.Brief, t.DoneWhen
@@ -260,7 +262,7 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 }
 
 // keepRecord adds an entry for a result that was applied.
-func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.Time) (entry string, err error) {
+func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, title string, at time.Time) (entry string, err error) {
 	if now, err := h.repo(repo.ID); err != nil || now.NoRecord || len(r.files) == 0 {
 		return "", err
 	}
@@ -279,7 +281,7 @@ func (h *Hub) keepRecord(w store.Workspace, repo store.Repo, r outcome, at time.
 	}
 	defer func() { entry = strings.TrimSpace(entry) }()
 	var b strings.Builder
-	fmt.Fprintf(&b, "## %s %s\n", at.Format("2006-01-02"), strings.Join(strings.Fields(w.Name), " "))
+	fmt.Fprintf(&b, "## %s %s\n", at.Format("2006-01-02"), strings.Join(strings.Fields(title), " "))
 	line := func(name, text string) {
 		if text != "" {
 			b.WriteString("\n- " + name + pick(": ", "：") + text)

@@ -72,7 +72,7 @@ func (h *Hub) AddSide(id, repoID string) (store.Workspace, error) {
 			return p, nil
 		}
 	}
-	return h.createWorkspace(repo, store.Workspace{TaskID: w.TaskID, Name: w.Name, Base: repo.BaseBranch, With: w.ID, Pinned: w.Pinned, Archived: w.Archived}, filepath.Base(w.Path))
+	return h.createWorkspace(repo, store.Workspace{TaskID: w.TaskID, Name: w.Name, Named: w.Named, Base: repo.BaseBranch, With: w.ID, Pinned: w.Pinned, Archived: w.Archived}, filepath.Base(w.Path))
 }
 
 // place finds the copy of a repository in a conversation by the name that an

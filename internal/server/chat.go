@@ -232,7 +232,7 @@ func (h *Hub) handOver(from store.Terminal, m store.Message, planning bool) erro
 		dropProposal(&next)
 	}
 	next.Brief, next.BriefAt, next.DoneWhen = from.Brief, from.BriefAt, from.DoneWhen
-	next.Record, next.RecordAt, next.AutoModel = from.Record, from.RecordAt, from.AutoModel
+	next.Record, next.RecordTitle, next.RecordAt, next.AutoModel = from.Record, from.RecordTitle, from.RecordAt, from.AutoModel
 	if err := h.follow(from.ID, next.ID); err != nil {
 		return err
 	}

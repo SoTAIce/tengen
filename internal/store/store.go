@@ -46,6 +46,7 @@ type Applied struct {
 	Before string    `json:"before"` // commits of the base branch
 	After  string    `json:"after"`
 	Entry  string    `json:"entry,omitempty"` // in the record of the project
+	Title  string    `json:"title,omitempty"` // of the commit
 }
 
 // Took is one time that a lead has taken over the files of a helper.
@@ -103,7 +104,8 @@ type Workspace struct {
 	RepoID     string     `json:"repoId"`
 	TaskID     string     `json:"taskId"` // shared by the workspaces of one task
 	Name       string     `json:"name"`
-	Branch     string     `json:"branch"` // empty for the main checkout
+	Named      bool       `json:"named,omitempty"` // by the user, and not after the first words of the request
+	Branch     string     `json:"branch"`          // empty for the main checkout
 	Path       string     `json:"path"`
 	Base       string     `json:"base"`
 	Main       bool       `json:"main"`
@@ -184,10 +186,11 @@ type Terminal struct {
 	Part        int        `json:"part,omitempty"`      // the number of the part that a helper does
 	Brief       string     `json:"brief,omitempty"`     // what a lead tells its whole team
 	BriefAt     *time.Time `json:"briefAt,omitempty"`
-	DoneWhen    string     `json:"doneWhen,omitempty"` // what has to be true at the end
-	After       []string   `json:"after,omitempty"`    // helpers on whose work this one builds
-	Log         []Event    `json:"log,omitempty"`      // what happened between it and its helpers
-	Record      string     `json:"record,omitempty"`   // what a lead wants later conversations to know
+	DoneWhen    string     `json:"doneWhen,omitempty"`    // what has to be true at the end
+	After       []string   `json:"after,omitempty"`       // helpers on whose work this one builds
+	Log         []Event    `json:"log,omitempty"`         // what happened between it and its helpers
+	Record      string     `json:"record,omitempty"`      // what a lead wants later conversations to know
+	RecordTitle string     `json:"recordTitle,omitempty"` // what was changed, in a line
 	RecordAt    *time.Time `json:"recordAt,omitempty"`
 	News        []string   `json:"news,omitempty"`     // for a lead, not read yet
 	Owes        bool       `json:"owes,omitempty"`     // a helper that has not answered its lead yet

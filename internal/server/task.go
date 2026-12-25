@@ -60,7 +60,7 @@ func (h *Hub) EditTask(id string, e TaskEdit) error {
 				continue
 			}
 			if e.Name != nil && w.Parent == "" {
-				w.Name = *e.Name
+				w.Name, w.Named = *e.Name, true
 			}
 			if e.Pinned != nil {
 				w.Pinned = *e.Pinned

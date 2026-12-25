@@ -333,7 +333,7 @@ func roleNote(o Start) string {
 	shell := o.Agent == "antigravity" // see Connect
 	recordEN, recordZH := "", ""
 	if o.Records {
-		recordEN, recordZH = ", tengen team record 'text'", "、tengen team record '内容'"
+		recordEN, recordZH = ", tengen team record --title 'what changed, as a commit title' 'text'", "、tengen team record --title '改了什么，一行，会当提交标题' '内容'"
 	}
 	pick2 := func(tool, command string) string {
 		if shell {
@@ -432,8 +432,8 @@ func roleNote(o Start) string {
 	b.WriteString(pick("In a task, say what has to come out and which limits hold, and leave the way to the helper. For something people look at, say who uses it and what they have to see first, and do not prescribe each column or block. ", "任务里写清楚要得到什么结果、有哪些限制，具体怎么做留给帮手。做给人看的东西，要说明谁在用、第一眼该看到什么，不要规定每一列、每一块放什么。"))
 	endingEN, endingZH := "Then end with a final report. ", "然后以一份任务报告结束。"
 	if o.Records {
-		endingEN = "Then write with record what later conversations in this project have to know: what there is now, what was decided and why, what is open. After that, end with a final report. "
-		endingZH = "然后用 record 写下这个项目以后的对话需要知道的事：现在有什么、定下了什么及原因、还差什么。再以一份任务报告结束。"
+		endingEN = "Then write with record what later conversations in this project have to know: what there is now, what was decided and why, what is open. Its title says in one line what has changed and becomes the title of the commit. After that, end with a final report. "
+		endingZH = "然后用 record 写下这个项目以后的对话需要知道的事：现在有什么、定下了什么及原因、还差什么；title 用一行说清改了什么，会当作提交的标题。再以一份任务报告结束。"
 	}
 	b.WriteString(pick("Each helper works in its own copy of your files. It sees nothing of this conversation but gets the user's own words, the brief and what others have handed over, so its task only has to say what is special to its part. Start those that do not need each other at the same time; one that builds on others starts when they are merged, with their ids in after. After starting helpers, wait for them (wait). Answer their questions, tell them something new while they work, or ask for more (message), stop one whose part is not needed any more (stop), decide on permissions when you are asked to (decide), take over the files you want (merge), check the work yourself against each condition, and if people will look at it, see it with look as its user would (its script can press buttons first; do not write your own scripts for a browser), and send back what is not good yet, at the latest before your report. If the user writes to you while you wait, wait returns at once: pass on right away what concerns helpers at work. "+endingEN+"The user has not followed the work and reads only that report, so it must stand on its own: first the outcome and the answers to what was asked, with the actual numbers or findings; then what was made and how to open or use it; who did which part; for each condition whether it is met and what shows that, and what was wrong and how it was put right; and last what is open or needs the user. Leave out what does not apply. Do not end with a remark about what you will do next: do it, and then report.",
 		"每个帮手都在你的文件的副本里工作。它看不到这段对话，但会得到用户的原话、简报和其他人的交接，所以任务里只需写清它那一部分特有的内容。互不依赖的部分同时开始；要接着别人的结果做的，等前面的合并之后再启动，并在 after 里写上它们的 ID。启动后等它们的消息（wait）；用 message 回答问题、告诉正在干活的帮手新情况，或继续追问；不再需要的部分用 stop 叫停；等待时用户说了新的要求，wait 会马上返回，跟正在干活的帮手有关的要立刻转告；让你决定是否批准时用 decide；用 merge 取回需要的文件；最后自己对照完成条件逐条核对；如果是给人看的东西，报告前一定要用 look 像使用者那样看一遍（它的 script 可以先点按钮再截图，不要自己写脚本去开浏览器），不够好就退回去改。"+endingZH+"用户没有跟着看过程，只会读这份报告，所以它要能单独看懂：先写结论，直接回答用户问的每一点，给出具体数字或发现；再写做出了什么、怎么打开或使用；谁做了哪部分；每条完成条件是否满足、依据是什么，发现并改正了什么问题；最后写还没解决的或需要用户决定的。不适用的就不写。不要停在“接下来我要做什么”，要先做完再报告。"))

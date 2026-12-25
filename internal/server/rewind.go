@@ -280,7 +280,7 @@ func (h *Hub) leadThen(w *way, since time.Time) {
 	t.Plan, t.PlanAt, t.PlanState, t.PlanNote, t.PlanReply = agreed.Plan, agreed.PlanAt, agreed.PlanState, agreed.PlanNote, agreed.PlanReply
 	t.Parts, t.Proposal = agreed.Parts, agreed.Proposal
 	t.Brief, t.BriefAt, t.DoneWhen = agreed.Brief, agreed.BriefAt, agreed.DoneWhen
-	t.Record, t.RecordAt, t.Seen = agreed.Record, agreed.RecordAt, agreed.Seen
+	t.Record, t.RecordTitle, t.RecordAt, t.Seen = agreed.Record, agreed.RecordTitle, agreed.RecordAt, agreed.Seen
 	t.Planning, t.Planned = agreed.Planning, agreed.Planned
 	if t.PlanState == "pending" {
 		dropProposal(t)
