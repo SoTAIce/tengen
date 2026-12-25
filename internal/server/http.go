@@ -91,6 +91,14 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		}
 		return h.diff(ws, repo)
 	}))
+	api.HandleFunc("GET /api/workspaces/{id}/files", handle(func(r *http.Request, _ struct{}) (any, error) {
+		ws, repo, err := h.workspace(r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		files, more, err := gitx.Files(h.gitAt(ws, repo))
+		return map[string]any{"files": files, "more": more}, err
+	}))
 	api.HandleFunc("GET /api/storage", handle(func(*http.Request, struct{}) (any, error) {
 		places := move.Places(h.home)
 		for i := range places {

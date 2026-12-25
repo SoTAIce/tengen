@@ -142,3 +142,18 @@ func TestParseDiffDetails(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+func TestFiles(t *testing.T) {
+	repo := newRepo(t)
+	os.MkdirAll(filepath.Join(repo, "目录", "b"), 0o755)
+	for name, text := range map[string]string{".gitignore": "*.log\n", "目录/b/新.txt": "1", "x.log": "1", "gone.txt": "1"} {
+		os.WriteFile(filepath.Join(repo, filepath.FromSlash(name)), []byte(text), 0o644)
+	}
+	must(t, repo, "add", "gone.txt")
+	os.Remove(filepath.Join(repo, "gone.txt"))
+	files, more, err := Files(repo)
+	got := strings.Join(files, " ")
+	if err != nil || more || !strings.Contains(got, "目录/b/新.txt") || !strings.Contains(got, ".gitignore") || strings.Contains(got, "x.log") || strings.Contains(got, "gone") {
+		t.Error(files, more, err)
+	}
+}

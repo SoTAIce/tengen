@@ -51,7 +51,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
     ['.new .box', t('说出你想要的结果', 'Say what you want'), t('写清楚结果就行，按 Enter 开始。打 @ 可以写明谁做哪部分，例如“@Codex 写代码，@Antigravity 查资料”。', 'Describe the result and press Enter. With @ you say who does which part, such as “@Codex writes the code, @Antigravity looks things up”.')],
     ['.new .box .tools.g1 .pill', t('选一个文件夹', 'Choose a folder'), t('它们在副本里工作，你点“采用”之前，原来的文件不会变。只是聊聊就选“不用文件夹”。', 'They work on a copy. Your files stay as they are until you apply a result. To just talk, choose no folder.')],
     ['.ways', t('三种做法', 'Three ways'), t('一个 AI 直接完成；几个 AI 各做一份，你来比较；或者由一个负责，把工作分给其他几个，分工时会照顾各家剩余的额度。', 'One AI does it, several each do it and you compare, or one leads and hands parts to others, with an eye on how much of each plan is left.')],
-    ['.quota, #side footer', t('额度与账号', 'Usage and accounts'), t('这里显示各家额度用了多少。点开看详情，也可以添加、切换账号。', 'How much of each plan is used. Click for details, or to add and switch accounts.')],
+    ['.quota', t('额度与账号', 'Usage and accounts'), t('这里显示各家额度用了多少。点开看详情，也可以添加、切换账号。', 'How much of each plan is used. Click for details, or to add and switch accounts.')],
     ['.helpb', t('随时可以再看', 'Whenever you need it'), t('点这里重看引导，或查看全部功能。第一次用到某个功能时，也会有一条提示。', 'Open the guide again here, or see everything there is. A hint comes up when you meet something for the first time.')],
   ];
   function tour(n = 0) {
@@ -70,7 +70,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
     ['ask', '.asks .ask', t('它需要你同意', 'It needs your consent'), t('看清楚再点。勾上左边的选项，同类的以后就不再问。', 'Read before you click. With the box on the left ticked, it does not ask again for the same kind.')],
     ['working', '.tn .rows', t('这是它的过程', 'This is what it does'), t('做过的各占一行，点开能看每一步。不用等它做完，随时可以在下面说话。', 'Each part takes one line, click it for the steps. You need not wait: say something below at any time.')],
     ['tab', '.ghost1.on', t('按 Tab 补全', 'Tab completes'), t('灰字是它猜你接下来要说的话。按 Tab 填进来，不会直接发送。', 'The grey text is a guess at what you may say next. Tab puts it in without sending it.')],
-    ['apply', '.applyb', t('满意就采用', 'Apply what you like'), t('点“采用”，才会把结果写回你的文件夹。先在“改动”里看看改了什么。', 'Only this writes the result into your folder. See under Changes what is different.')],
+    ['apply', '.applyb', t('满意就采用', 'Apply what you like'), t('点“采用”，才会把结果写回你的文件夹。想先看改了什么，点旁边的“看改动”。', 'Only this writes the result into your folder. “See changes” next to it shows what is different.')],
     ['web', '.nav1', t('这是浏览器', 'This is a browser'), t('它做的网页可以直接在这里运行。也可以输入 localhost 的端口号，打开正在运行的网站。', 'Pages it makes run right here. Or enter the port of a site that runs on this computer.')],
   ];
   let last = 0;
@@ -104,13 +104,15 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['flow', t('流程', 'Flow'), t('看谁在工作、谁在等谁。下方自动显示正在工作的帮手，点一个就固定在它那里。', 'Who works and who waits for whom. Below it follows whoever works; press one to stay with it.')]]],
       [t('看结果', 'See results'), [
         ['web', t('浏览器', 'Browser'), t('运行它做的网页，或打开 localhost 上的网站。', 'Run the pages it makes, or open a site on localhost.')],
-        ['file', t('改动', 'Changes'), t('逐行看改了什么，在任意一行写批注，一次发回去。', 'See each line, write notes on any of them and send them back together.')],
+        ['github', t('仓库', 'Files'), t('右侧的文件列表，改过的排在最前。点开逐行看，在任意一行写批注，一次发回去。', 'The files on the right, with the changed ones on top. See each line, write notes on any of them and send them back together.')],
         ['down', t('采用', 'Apply'), t('满意后写回你的文件夹。在那之前原文件不变。', 'Writes the result into your folder. Nothing changes there before.')]]],
       [t('整理和设置', 'Order and settings'), [
+        ['pick', t('只看一个仓库', 'One repository only'), t('点列表上方的“全部对话”，选一个仓库或文件夹。', 'Click “All conversations” above the list and choose a repository or folder.')],
+        ['gear', t('设置', 'Settings'), t('左下角。管理仓库和文件夹、手机看板、通知，以及数据存放的位置。', 'At the bottom left: repositories and folders, the dashboard, notifications, and where the data is.')],
         ['box', t('右键菜单', 'Right click'), t('重命名、置顶、归档、删除对话。', 'Rename, pin, archive or delete a conversation.')],
         ['bell', t('待处理', 'Waiting for you'), t('左侧的铃铛。等你批准、回答和有新结果的对话都在这里，通知也在里面设置。', 'The bell on the left: conversations that need you or have new results, and the settings for notifications.')],
-        ['gauge', t('额度与账号', 'Usage and accounts'), t('在左侧图标栏。可以添加多个账号随时切换。', 'In the bar on the left. Add accounts and switch between them.')],
-        ['sun', t('外观菜单', 'Appearance'), t('深浅色、语言，以及把数据移到其他磁盘。', 'Light and dark, language, and moving the data to another disk.')]]],
+        ['gauge', t('额度与账号', 'Usage and accounts'), t('在左侧图标栏，或点左下角的数字。可以添加多个账号随时切换。', 'In the bar on the left, or click the numbers at the bottom. Add accounts and switch between them.')],
+        ['sun', t('外观菜单', 'Appearance'), t('深浅色和语言。', 'Light and dark, and the language.')]]],
       [t('快捷键', 'Keys'), [
         ['', 'N', t('新对话', 'New conversation')], ['', key + 'K', t('查找对话或操作', 'Find a conversation or an action')], ['', 'Tab', t('收下灰字补全', 'Take over the grey text')], ['', 'Shift Enter', t('换行', 'New line')], ['', '1–9', t('回答提问时选第几项', 'Choose an answer')]]],
     ];

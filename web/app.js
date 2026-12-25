@@ -15,6 +15,9 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 const svg = (body, cls = '') => { const el = h('span', { className: 'icon' + (cls && ' ' + cls), 'aria-hidden': 'true' }); el.innerHTML = `<svg viewBox="0 0 16 16">${body}</svg>`; return el; }; // only fixed drawings from below
 const DRAWINGS = {
   side: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
+  panel: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>',
+  back: '<path d="M10 4 6 8l4 4"/>',
+  github: '<path transform="translate(1.3 1.3) scale(.84)" stroke="none" fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>',
   plus: '<path d="M8 3.5v9M3.5 8h9"/>',
   list: '<path d="M3 4.5h10M3 8h10M3 11.5h6"/>',
   find: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/>',
@@ -213,11 +216,12 @@ let retry = 500;
 
 // What the window shows. A task is one conversation, several side by side, or a
 // lead with its helpers. face is how conversations are shown; panel is what is
-// open next to a single one: the agent's own
-// command line, its files, or how a team works together (flow).
+// open next to a single one: the agent's own command line, the files, or a page.
+// For a team it is part: who works when, with a helper below, or the same.
 const view = {
   page: 'home', task: null, sel: null, solo: null, face: 'chat', // of conversations side by side
-  panel: innerWidth < 1000 ? '' : localStorage.panel ?? 'cli', part: 'chat', wide: false, inner: 'chat', // next to a single one
+  panel: localStorage.panel ?? '', wide: false, over: false, // next to a single one; over is for a narrow window, where it covers the conversation
+  part: 'flow', inner: 'chat', fold: false, // next to the lead of a team
 };
 
 function connect() {
@@ -352,40 +356,49 @@ function showTerminal(id) {
   const x = state?.terminals.find((y) => y.id === id), w = x && wsOf(x.workspaceId);
   if (!w) return;
   openTask(taskIdOf(w));
-  if (x.parent) openHelper(id);
+  if (x.parent && !narrow()) openHelper(id); // what it asks stands beside the lead
 }
 window.tengenOpen = showTerminal;
 window.tengenMuted = () => toast(t('Windows 里关掉了 Tengen 的通知。', 'Notifications of Tengen are switched off in Windows.'), true, [t('去打开', 'Settings'), () => host('settings')]);
-function notifyDialog() {
+function notifyPart(box) {
   const blocked = !host && (!('Notification' in window) || Notification.permission === 'denied');
   const pick = (mode, label, hint) => h('label', { className: 'check nw1' }, h('input', { type: 'radio', name: 'notify', checked: notifyMode() === mode, onchange: () => { localStorage.notify = mode; tellNotify(); ask(); } }), h('span', {}, h('b', {}, label), h('span', { className: 'dim' }, hint)));
   const ask = () => { if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission(); };
-  dialog(t('通知', 'Notifications'), [
+  box.className = 'part1';
+  box.append(
     h('div', { className: 'nws' }, pick('all', t('全部', 'All'), t('做完、出错、要你处理时都通知', 'When something is done, fails or needs you')), pick('wait', t('只在要我处理时', 'Only when I am needed'), t('等你批准、回答，或出错时', 'When it waits for you, or fails')), pick('off', t('关闭', 'None'), t('只看左侧铃铛上的数字', 'Only the number on the bell'))),
     h('p', { className: 'dim' }, host ? t('先弹出横幅，再留在 Windows 的通知中心，看过对话后自动清掉。你正在看的对话不会通知。关掉窗口、让 AI 在后台继续时，Tengen 会留在右下角的托盘里，有消息照样通知。', 'A banner comes up, and the notification stays in the notification centre of Windows until you have seen the conversation. The one you are looking at does not notify. When you close the window and let the agents go on, Tengen stays next to the clock and still tells you.')
       : blocked ? t('浏览器不允许这个页面发通知。请点地址栏左边的图标，把通知改为允许。', 'The browser does not allow notifications here. Click the icon left of the address and allow them.') : t('你正在看的对话不会通知。页面要开着才能通知。', 'The conversation you are looking at does not notify. The page has to stay open.')),
-    h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn', disabled: blocked, onclick: async () => { if (!host && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return toast(t('没有得到浏览器的允许', 'The browser did not allow it'), true); notify('', t('通知正常', 'Notifications work'), t('以后有消息会像这样提醒你。', 'This is how you will hear of news.')); } }, t('发一条试试', 'Send one to try')))], '', null);
+    h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn', disabled: blocked, onclick: async () => { if (!host && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return toast(t('没有得到浏览器的允许', 'The browser did not allow it'), true); notify('', t('通知正常', 'Notifications work'), t('以后有消息会像这样提醒你。', 'This is how you will hear of news.')); } }, t('发一条试试', 'Send one to try'))));
 }
 const isVisible = (id) => document.hasFocus() && view.page === 'task' && members().some((m) => m.x && shown(m) && (m.x.id === id || talks.get(m.key)?.flow.shows === id));
 
 function go(page, task) {
-  Object.assign(view, { page, task: task || null, sel: null, solo: null, part: 'chat', inner: 'chat' });
+  Object.assign(view, { page, task: task || null, sel: null, solo: null, part: 'flow', inner: 'chat', over: false });
+  settingsBox?.close();
   if (page === 'new') setTimeout(() => start.box.focus());
   shell.classList.remove('nav');
   render();
 }
 const openTask = (id) => go('task', id);
 function setPanel(id) {
-  if (crewed(task_())) { view.part = id || 'chat'; return render(); }
-  view.panel = id;
+  view.over = !!id && narrow();
+  if (crewed(task_())) {
+    if (id) Object.assign(view, id === 'cli' ? { part: 'flow', sel: members()[0]?.x?.id } : { part: id });
+    if (!narrow()) localStorage.crew = id ? 'on' : 'off';
+    return render();
+  }
+  if (id) { view.panel = id; localStorage.lastPanel = id; } else if (!narrow()) view.panel = '';
   view.wide = !!id && view.wide;
-  if (innerWidth >= 1000) localStorage.panel = id;
+  if (!narrow()) localStorage.panel = view.panel;
   render();
 }
+// panelOn tells whether the page shows more than the conversation.
+const panelOn = () => (narrow() ? view.over : crewed(task_()) ? localStorage.crew !== 'off' : !!view.panel);
 // openHelper shows the conversation of a helper beside that of its lead.
 function openHelper(id, inner = 'chat') {
-  Object.assign(view, { sel: id, inner });
-  if (localStorage.crew === 'off') delete localStorage.crew;
+  Object.assign(view, { sel: id, inner, part: 'flow', over: narrow() });
+  if (!narrow() && localStorage.crew === 'off') delete localStorage.crew;
   render();
 }
 
@@ -583,16 +596,16 @@ async function fileBody(ws, path) {
 // fileList shows what came out of the work. Many files are one line that can be
 // opened; only those that people look at, such as a page, stand below it.
 const RESULTS = /\.(html?|pdf|png|jpe?g|gif|webp|svg|csv|xlsx?|docx?|pptx?)$/i;
-function fileList(ws, files, onpick, mind) {
+function fileList(ws, files, onpick, mind, ...tools) {
   const row = (f) => h('li', {},
     h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), counts(f), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
     f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))));
-  if (files.length <= 4) return h('ul', { className: 'fl' }, files.map(row));
-  const list = h('ul', {}), sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
-  const head = h('button', { type: 'button', className: 'sum2', onclick: () => { mind.filesOpen = !mind.filesOpen; draw(); } }, icon('chev'), h('span', { className: 'g1' }, t(`${files.length} 个文件`, `${files.length} files`)), counts({ added: sum('added'), removed: sum('removed') }));
-  const draw = () => { head.setAttribute('aria-expanded', String(!!mind.filesOpen)); list.className = mind.filesOpen ? 'all' : ''; list.replaceChildren(...(mind.filesOpen ? files : first).map(row)); };
+  const many = files.length > 4, list = h('ul', {}), sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
+  const words = [h('span', {}, t(`改了 ${files.length} 个文件`, `${files.length} file${files.length > 1 ? 's' : ''} changed`)), counts({ added: sum('added'), removed: sum('removed') })];
+  const head = many ? h('button', { type: 'button', className: 'sum2', onclick: () => { mind.filesOpen = !mind.filesOpen; draw(); } }, icon('chev'), words) : h('div', { className: 'sum2' }, words);
+  const draw = () => { if (many) head.setAttribute('aria-expanded', String(!!mind.filesOpen)); list.className = many && mind.filesOpen ? 'all' : ''; list.replaceChildren(...(!many || mind.filesOpen ? files : first).map(row)); };
   draw();
-  return h('div', { className: 'fl' }, head, list);
+  return h('div', { className: 'fl' }, h('header', {}, head, h('span', { className: 'g1' }), tools), list);
 }
 const counts = (f) => (f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '');
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
@@ -635,9 +648,10 @@ class Browser {
   show(files, turns) {
     const list = files.filter((f) => f.status !== 'deleted'), sites = [...new Set([...addresses(turns), ...this.visited])];
     if (!this.path || !this.web && !this.asked && !list.some((f) => f.path === this.path)) this.path = (list.find((f) => /\.html?$/i.test(f.path)) || list.find((f) => /\.md$/i.test(f.path)) || list[0])?.path || sites[0];
+    const looks = list.filter((f) => RESULTS.test(f.path)); // the others are among the files
     const tab = (path, label, ic) => h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(path === this.path), title: path, onclick: () => this.open(path) }, ic ? icon(ic) : '', label);
-    paint(this.bar, sites.map((u) => tab(u, u.replace(/^https?:\/\//, '').replace(/\/$/, ''), 'web')), list.map((f) => tab(f.path, f.path.split('/').pop())));
-    this.bar.hidden = !sites.length && !list.length;
+    paint(this.bar, sites.map((u) => tab(u, u.replace(/^https?:\/\//, '').replace(/\/$/, ''), 'web')), looks.map((f) => tab(f.path, f.path.split('/').pop())));
+    this.bar.hidden = sites.length + looks.length < 2;
     this.address.placeholder = t('输入网址、端口号或文件名，例如 localhost:3000', 'An address, a port or a file, such as localhost:3000');
     this.address.setAttribute('aria-label', t('地址', 'Address'));
     if (document.activeElement !== this.address) this.address.value = this.path || '';
@@ -1145,6 +1159,12 @@ function lookAt(r) {
   looked.set(r.id, Date.now());
   api('POST', `/repos/${r.id}/look`).catch(() => {});
 }
+// A folder is called after its repository on GitHub, unless two have the same.
+const placeOf = (r) => { const s = r && state.sync?.[r.id]; return !r ? '' : s?.page && !state.repos.some((o) => o !== r && state.sync?.[o.id]?.page === s.page) ? s.name.split('/').pop() : r.name; };
+const repoIcon = (r) => icon(r && state.sync?.[r.id]?.page ? 'github' : 'fold');
+const repoFull = (r) => { const s = state.sync?.[r.id], [owner, name] = s?.page ? s.name.split('/') : []; return name ? [h('span', { className: 'dim' }, owner + '/'), name, name === r.name ? '' : h('span', { className: 'dim' }, '  ' + r.name)] : r.name; };
+// syncWord says in a word what is up between here and there; nothing if all is well.
+const syncWord = (s) => (['gone', 'nobase'].includes(s.error?.code) ? t('分支改了名', 'Branch renamed') : !s.name ? '' : s.up && s.down ? t('两边都改过', 'Both changed') : s.up && !s.aside ? t('没上传', 'Not uploaded') : s.down ? t('有更新', 'Update') : s.error ? (['login', 'nologin', 'key'].includes(s.error.code) ? t('要登录', 'Sign in') : t('连不上', 'Not reachable')) : '');
 const hosted = (s) => (s.page ? 'GitHub' : s.name);
 const commits = (n) => t(`${n} 个提交`, `${n} commit${n > 1 ? 's' : ''}`);
 const signIn = (r) => h('button', { type: 'button', className: 'link1', onclick: (e) => act(e.currentTarget, async () => { const s = await api('POST', `/repos/${r.id}/look`, { ask: true }); if (s.error) throw s.error; }) }, t('登录', 'Sign in'));
@@ -1250,17 +1270,17 @@ class Talk {
     this.box = new Box(() => this.send(), 1);
     this.box.words = () => this.words();
     this.box.people = (word) => this.people(word);
-    this.context = h('div', { className: 'ctx' });
-    this.write = fold(true, this.box.el, this.context);
+    this.write = fold(true, this.box.el);
     this.foot = h('div', { className: 'cp' + (this.child ? ' slim' : '') }, this.calls, this.queue, this.asks, this.write);
     this.chat = h('div', { className: 'face chat' }, wrap, this.foot);
     this.strip = h('div', { className: 'fb', role: 'tablist' });
     this.host = h('div', { className: 'host' });
     this.preview = new Browser(this.ws);
-    this.diff = new Diff(this.ws);
+    this.diff = new Files(this.ws);
     this.flow = new Flow();
     this.panel = h('div', { className: 'panel' }, this.strip, this.host, this.preview.el, this.diff.el);
-    this.el = h('section', { className: 'talk', 'data-id': m.key }, this.head, h('div', { className: 'split' }, this.chat, this.panel));
+    this.split = h('div', { className: 'split' }, this.chat, this.panel);
+    this.el = h('section', { className: 'talk', 'data-id': m.key }, this.head, this.split);
     this.turns = null; // null until the first load
     this.files = [];
     this.open = new Map(); // which parts the user has folded or unfolded
@@ -1354,7 +1374,7 @@ class Talk {
       const c = this.choice, queued = busy && this.changes(c);
       await api('POST', `/workspaces/${this.ws}/chat`, { text, ...c });
       this.picked = null;
-      if (!narrow()) view.sel = null; // something new begins, so the page follows it
+      view.sel = null; // something new begins, so the page follows it
       if (!queued) this.sent = { text, after, mid: busy };
     }
     this.follow.back();
@@ -1374,15 +1394,22 @@ class Talk {
     if (s !== 'working') { setTimeout(() => this.load(), 1300); setTimeout(render, 4200); }
   }
 
-  // bits are for the bar above: what is to be decided about the whole work.
+  // settle has what is to be decided about the whole work: at the end of the
+  // conversation, and above it if several stand side by side.
+  settle(x, many) {
+    const w = wsOf(this.ws), s = x ? look(x) : 'stopped', applied = w.accepted && !this.files.length && s !== 'working';
+    const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !this.child && !w.parent;
+    return [
+      files || applied && w.check ? this.checkState(w, s) : '',
+      applied ? [h('span', { className: 'dim' }, t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)), w.applied?.length ? h('button', { type: 'button', className: 'undo1', title: t('把这次采用的改动从项目里拿出来，这个对话里的文件还在', 'Takes the applied changes out of the project. The files of this conversation stay'), onclick: () => undoDialog(w) }, t('撤销', 'Undo')) : '']
+        : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => accept(w, e.currentTarget, this) }, t('采用', 'Apply')) : ''];
+  }
+  // bits are for the bar above one of several conversations.
   bits(m, many) {
-    const w = wsOf(this.ws), x = m.x, s = x ? look(x) : 'stopped', applied = w.accepted && !this.files.length;
-    const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !m.child && !w.parent;
+    const x = m.x, s = x ? look(x) : 'stopped';
     return [
       s === 'blocked' || s === 'error' ? h('span', { className: s === 'error' ? 'red' : 'amb' }, stateText(x)) : '',
-      files || applied && w.check ? this.checkState(w, s) : '',
-      applied ? [h('span', { className: 'dim' }, t('已采用', 'Applied')), w.applied?.length ? h('button', { type: 'button', className: 'undo1', title: t('把这次采用的改动从项目里拿出来，这个对话里的文件还在', 'Takes the applied changes out of the project. The files of this conversation stay'), onclick: () => undoDialog(w) }, t('撤销', 'Undo')) : '']
-        : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => accept(w, e.currentTarget, this) }, t('采用', 'Apply')) : '',
+      this.settle(x, many),
       !this.child && (many || view.solo) ? button(view.solo ? 'small' : 'big', view.solo ? t('恢复并排', 'Side by side') : t('只看这个', 'Only this one'), () => { view.solo = view.solo ? null : m.key; render(); }) : ''];
   }
   // checkState tells what came out when Tengen itself has checked the result.
@@ -1395,43 +1422,42 @@ class Talk {
   // since is when the present or the latest work began.
   get begun() { const x = this.x, last = this.turns?.at(-1)?.start; return ms(began(x)) > ms(last) ? began(x) : last; }
 
-  // update draws the conversation. alone returns its state for the title bar of
-  // the page instead of showing a bar of its own. face shows one side only. crew
-  // is set for the members of a team.
-  update(m, { alone, face, crew }) {
+  // update draws the conversation. alone means that it has no bar of its own.
+  // face shows one side only. crew is set for the members of a team; beside is
+  // then what the panel of its lead shows.
+  update(m, { alone, face, crew, beside }) {
     const w = wsOf(this.ws), x = this.x = m.x;
     const s = !x ? 'stopped' : x.judge === 'lead' ? 'blocked' : look(x), planning = x?.status.kind === 'plan', many = !!face;
     this.track(x);
     if (x?.unread && document.hasFocus()) markSeen(x.id);
     const readable = x && READABLE.includes(x.agent);
+    if (beside == null && this.panel.parentNode !== this.split) this.split.append(this.panel); // it was led by this one for a while
     // Side by side there is room for one view each; a single one has a panel.
-    const chat = readable && (many ? face === 'chat' : !(view.panel && view.wide));
-    const panel = many ? (face === 'chat' ? (readable ? '' : 'cli') : face) : view.panel || (readable ? '' : 'cli');
+    const open = !many && panelOn() ? view.panel || 'cli' : '';
+    const chat = readable && (many ? face === 'chat' : !(open && (view.wide || narrow())));
+    const panel = beside ?? (many ? (face === 'chat' ? (readable ? '' : 'cli') : face) : open || (readable ? '' : 'cli'));
     this.chat.hidden = !chat;
     this.panel.hidden = !panel;
     this.host.hidden = panel !== 'cli';
     this.preview.el.hidden = panel !== 'prev';
     this.diff.el.hidden = panel !== 'diff';
-    const doing = x ? h('span', { className: 'dim el g1' }, m.child || w.parent || alone ? agentName(x.agent) + ' ' : '', modelLabel(x.agent, x.model) || '', s === 'working' ? [' ', timer(this.begun)] : '') : h('span', { className: 'g1' });
-    const bits = this.bits(m, many && !crew);
-    this.head.hidden = !!alone;
+    this.many = many && !crew;
+    this.head.hidden = !!alone || beside != null;
     this.head.className = 'ph' + (crew ? ' mh' : '');
-    if (crew) this.crewHead(x, face);
-    else if (!alone) paint(this.head, x ? mark(s, stateText(x), x.agent) : '', x ? agentIcon(x.agent) : '', h('b', { className: 'el' }, m.label), doing, bits);
+    if (crew && beside == null) this.crewHead(x, face);
+    else if (!this.head.hidden) paint(this.head, x ? mark(s, stateText(x), x.agent) : '', x ? agentIcon(x.agent) : '', h('b', { className: 'el' }, m.label), h('span', { className: 'dim el g1' }, x ? [modelLabel(x.agent, x.model) || '', s === 'working' ? [' ', timer(this.begun)] : ''] : ''), this.bits(m, true));
     if (panel) this.drawPanel(w, x, panel, many, readable, crew);
     if (chat) this.drawChat(w, x, s, planning, panel === 'cli', crew);
-    return [doing, ...bits];
   }
 
   crewHead(x, face) {
-    const now = atWork(x), turn = this.turns?.at(-1), key = this.child ? 'inner' : 'part';
-    const tab = (id, ...label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(face === id), onclick: () => { view[key] = id; render(); } }, label);
-    const word = { working: t('工作中', 'Working'), waiting: t('在等帮手', 'Waits for helpers'), asking: t('等负责人回答', 'Waits for the lead') }[now.s] || stateText(x);
-    const kept = this.child && view.sel === x.id && !narrow() && button('pin', t('一直显示这个帮手。点一下，恢复自动切换到正在工作的', 'Stays on this helper. Press to follow whoever works again'), () => { Object.assign(view, { sel: null, inner: 'chat' }); render(); });
+    const used = tokensOf(this.turns || []);
+    const tab = (id, ...label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(face === id), onclick: () => { view.inner = id; render(); } }, label);
+    const kept = view.sel === x.id && button('pin', t('一直显示这个帮手。点一下，恢复自动切换到正在工作的', 'Stays on this helper. Press to follow whoever works again'), () => { Object.assign(view, { sel: null, inner: 'chat' }); render(); });
     if (kept) { kept.classList.add('auto1'); kept.append(t('回到自动', 'Follow')); }
-    paint(this.head, agentIcon(x.agent), h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1', title: x.why || '' }, agentName(x.agent) + (x.model || x.why ? ' · ' + modelOf(x) : '')),
-      h('span', { className: 'el stt ' + (now.s === 'blocked' ? 'amb' : now.s === 'error' ? 'red' : 'dim') }, word, ' ', ['working', 'waiting', 'asking', 'blocked'].includes(now.s) && this.begun ? timer(this.begun) : now.s === 'done' && ms(turn?.end) > ms(turn?.start) ? span(ms(turn.end) - ms(turn.start)) : ''), h('span', { className: 'g1' }), kept || '',
-      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI')), this.child ? '' : [tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'), this.files.length ? ' ' + this.files.length : '')]));
+    paint(this.head, h('b', { className: 'el' }, roleName(x)), h('span', { className: 'dim el md1', title: x.why || '' }, [agentName(x.agent) + (x.model || x.why ? ' · ' + modelOf(x) : ''), spent(used)].filter(Boolean).join(' · ')), h('span', { className: 'g1' }), kept || '',
+      h('div', { className: 'seg', role: 'tablist' }, tab('chat', t('对话', 'Chat')), tab('cli', t('命令行', 'CLI'))),
+      button('chev', view.fold ? t('展开流程', 'Show everybody') : t('收起流程，只留这一行', 'Show this one only'), () => { view.fold = !view.fold; render(); }, { className: 'ib foldb' + (view.fold ? ' down' : '') }));
   }
 
   drawPanel(w, x, panel, many, readable, crew) {
@@ -1439,22 +1465,27 @@ class Talk {
     const list = this.child ? [x] : termsOf(w.id).filter((y) => y === x || y.agent === 'shell');
     const at = list.find((y) => y.id === this.tab) || x || list[0];
     this.cliShown = panel === 'cli' && at?.id;
-    const pick = (id, term) => { if (term) this.tab = term; if (crew) { view.part = id; render(); } else if (many) { view.face = id; render(); } else setPanel(id); if (term) panes.get(term)?.focus(); };
+    const pick = (id, term) => { if (term) this.tab = term; if (many && !crew) { view.face = id; render(); } else setPanel(id); if (term) panes.get(term)?.focus(); };
+    const slim = !many && narrow(), repo = repoOf(w);
     this.strip.hidden = !!this.child || crew && panel !== 'cli';
     const tab = (on, onclick, label, close) => h('span', { className: 'tab' + (on ? ' on' : '') }, h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(on), onclick }, label), close || '');
-    paint(this.strip, list.map((y) => tab(panel === 'cli' && y === at, () => pick('cli', y.id), [agentIcon(y.agent), agentName(y.agent)],
+    paint(this.strip, slim && readable ? toChat() : '', many ? '' : tab(panel === 'diff', () => pick('diff'), [repo?.scratch || repo?.folder ? t('文件', 'Files') : t('仓库', 'Files'), this.files.length ? h('span', { className: 'dim' }, this.files.length) : '']),
+    list.map((y) => tab(panel === 'cli' && y === at, () => pick('cli', y.id), [agentIcon(y.agent), agentName(y.agent)],
       y.agent === 'shell' ? button('x', t('关闭终端', 'Close terminal'), (e) => act(e.currentTarget, () => api('DELETE', `/terminals/${y.id}`)), { 'data-id': y.id }) : '')),
-    many ? '' : [tab(panel === 'prev', () => pick('prev'), t('浏览器', 'Browser')), tab(panel === 'diff', () => pick('diff'), [t('改动', 'Changes'), this.files.length ? h('span', { className: 'dim' }, this.files.length) : ''])],
+    many || panel !== 'prev' && !this.pages(x) ? '' : tab(panel === 'prev', () => pick('prev'), t('浏览器', 'Browser')),
     this.child ? '' : button('plus', t('再开一个命令行', 'Open another command line'), (e) => act(e.currentTarget, async () => pick('cli', (await api('POST', `/workspaces/${w.id}/terminals`, { agent: 'shell' })).id))),
     h('span', { className: 'g1' }),
-    many || !readable ? '' : [button(view.wide ? 'small' : 'big', view.wide ? t('同时显示对话', 'Show the conversation too') : t('只看这一边', 'Only this side'), () => { view.wide = !view.wide; render(); }), button('x', t('收起', 'Close the panel'), () => setPanel(''))]);
+    many || slim || !readable ? '' : [button(view.wide ? 'small' : 'big', view.wide ? t('同时显示对话', 'Show the conversation too') : t('只看这一边', 'Only this side'), () => { view.wide = !view.wide; render(); }), button('x', t('收起', 'Close the panel'), () => setPanel(''))]);
     if (this.cliShown) places.set(at.id, this.host);
-    if (panel === 'prev') this.preview.show(this.files, this.child ? this.turns : [...(this.turns || []), ...crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || [])]);
-    if (panel === 'diff') this.diff.sync();
+    if (panel === 'prev') this.preview.show(this.files, this.said(x));
+    if (panel === 'diff') this.diff.update(this.files);
   }
+  said(x) { return this.child || !x ? this.turns : [...(this.turns || []), ...crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || [])]; }
+  // pages tells whether there is something for the browser.
+  pages(x) { return this.preview.visited.length > 0 || this.files.some((f) => f.status !== 'deleted' && /\.html?$/i.test(f.path)) || addresses(this.said(x)).length > 0; }
 
   drawChat(w, x, s, planning, beside, crew) {
-    const last = this.turns?.at(-1), scratch = repoOf(w)?.scratch;
+    const last = this.turns?.at(-1);
     if (this.sent?.mid && s !== 'working' && Date.now() - this.since > 12000) this.sent = null;
     const answered = !!last?.answer && !this.sent;
     // Without an answer the terminal shows why: a sign-in, a question or an error.
@@ -1488,10 +1519,14 @@ class Talk {
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
     if (this.turns && !turns.length && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
-    if (this.files.length && s !== 'working' && !this.child) entries.push(['files', this.files.stamp + lang, () => fileList(this.ws, this.files, (path) => { this.preview.path = path; showFile(); }, this)]);
     if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) entries.push(['ready', lang, () => h('div', { className: 'ready' }, icon('plan'),
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
+    // What came out, and what is to be done with it, is one card.
+    const over = this.child || w.parent ? '' : this.many ? '' : JSON.stringify([w.accepted, w.applied?.length, w.check, state.checking?.includes(w.id), this.turns?.at(-1)?.start]);
+    const seeAll = () => h('button', { type: 'button', className: 'link1', onclick: () => { this.diff.open(''); this.many ? (view.face = 'diff', render()) : setPanel('diff'); } }, t('看改动', 'See changes'));
+    if (this.files.length && s !== 'working' && s !== 'blocked' && !this.child) entries.push(['files', this.files.stamp + over + lang, () => fileList(this.ws, this.files, (path) => this.see(path), this, this.many ? '' : [this.settle(x).slice(0, 1), seeAll(), this.settle(x).slice(1)])]);
+    else if (over && w.accepted && s !== 'working' && s !== 'blocked' && !this.files.length) entries.push(['files', over + lang, () => h('div', { className: 'fl' }, h('header', {}, h('div', { className: 'sum2' }, mark('done'), this.settle(x)[1][0]), h('span', { className: 'g1' }), this.settle(x)[0], this.settle(x)[1][1]))]);
     const sync = this.child ? null : syncOf(repoOf(w));
     if (sync?.name && sync.up && s !== 'working' && s !== 'blocked' && (w.accepted && w.applied?.at(-1)?.after === sync.head || w.undone === sync.head) && notNow(w.repoId) !== sync.head) {
       lookAt(repoOf(w));
@@ -1525,17 +1560,12 @@ class Talk {
     this.box.text.disabled = stuck && !typed;
     const later = x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'it reads this when its current work is done') : t('它做完这一步就会看到', 'it reads this after its current step');
     this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : atLead ? t('在负责人的会话里决定', 'Decide in the conversation of the lead') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
-      : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`让${gap(name)}接着做`, `Give ${name} more to do`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
+      : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`直接对${gap(name)}说，${team ? '负责人也会知道' : '让它接着做'}`, `Tell ${name}${team ? ', the lead gets to know it' : ' what to do next'}`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
     this.box.text.setAttribute('aria-label', this.child ? t(`对${gap(name)}说`, `Message to ${name}`) : t('消息', 'Message'));
     this.box.ghost.offer(s === 'done' && !this.sent ? x.next || '' : '');
     const stop = working ? h('button', { type: 'button', className: 'go', title: t('停止', 'Stop'), 'aria-label': t('停止', 'Stop'), onclick: (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/interrupt`)) }, icon('stop')) : '';
     const go = h('button', { className: 'go p', disabled: stuck, title: t('发送', 'Send'), 'aria-label': t('发送', 'Send') }, icon('send'));
-    if (this.child) {
-      paint(this.context, icon('team'), h('span', { className: 'el' }, team ? t('你在这里说的话，负责人也会知道', 'The lead gets to know what you say here') : t(`它是 ${agentName(lead.agent)} 叫来的`, `${agentName(lead.agent)} called it`)));
-      return this.box.tools('', [stop, go]);
-    }
-    const repo = repoOf(w);
-    paint(this.context, icon(scratch ? 'chat' : 'fold'), h('span', { className: 'el' }, scratch ? t('没有文件夹', 'No folder') : w.main ? repo?.name : t(`${repo?.name} 的副本`, `A copy of ${repo?.name}`)));
+    if (this.child) return this.box.tools('', [stop, go]);
     const c = this.choice, leads = x.team?.length;
     this.box.tools(
       members().length > 1 ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!this.toAll, onchange: (e) => { this.toAll = e.target.checked; } }), t('发给全部', 'To everyone')) : '',
@@ -1560,6 +1590,14 @@ class Talk {
       return h('div', { className: 'note2' }, mark('blocked'), h('b', { className: 'el' }, roleName(y)), h('span', { className: 'el g1' }, stateText(y), ' ', h('span', { className: 'dim' }, about)),
         h('button', { type: 'button', className: 'btn', 'data-id': y.id, onclick: () => openHelper(y.id) }, t('打开', 'Open')));
     }]));
+  }
+
+  // see shows a file: as a page if it is one, or else what is different in it.
+  see(path) {
+    if (RESULTS.test(path)) { this.preview.open(path); return showFile(); }
+    this.diff.open(path);
+    this.diff.text = /\.(md|markdown|txt)$/i.test(path); // is there to be read
+    if (this.many) { view.face = 'diff'; render(); } else setPanel('diff');
   }
 
   // told is what the record of the lead says about this helper.
@@ -1644,16 +1682,43 @@ const meter = (used) => h('span', { className: 'meter' + (used >= 90 ? ' high' :
 const rests = (u) => u?.retry && new Date(u.retry) > Date.now();
 
 let accountsBox = null, naming = ''; // the open dialog, and the agent that gets another account
-function accountsDialog() {
-  api('POST', '/usage').catch(() => {});
-  const body = h('div', { className: 'acc' });
-  const board = h('div', { className: 'acc' });
-  const d = dialog(t('额度与账号', 'Usage and accounts'), [body, board], '', null, 'wide');
-  d.addEventListener('close', () => { accountsBox = null; naming = ''; render(); });
-  accountsBox = body;
-  drawAccounts();
-  boardSettings(d, board);
+const accountsDialog = () => settings('usage');
+let settingsBox = null; // the open dialog
+// settings has everything that is not about one conversation, one side at a time.
+function settings(at = 'usage') {
+  if (settingsBox) return settingsBox.show(at);
+  const parts = [['usage', 'gauge', t('额度与账号', 'Usage and accounts')], ['repos', 'github', t('仓库', 'Repositories')], ['board', 'web', t('手机看板', 'Dashboard on the phone')], ['notify', 'bell', t('通知', 'Notifications')], ['data', 'box', t('数据与运行', 'Data')]];
+  const nav = h('nav', { role: 'tablist' }), body = h('div', { className: 'setb' }), boxes = {};
+  const d = dialog(t('设置', 'Settings'), [h('div', { className: 'sets' }, nav, body)], '', null, 'set1');
+  d.querySelector('h2').append(h('span', { className: 'g1' }), button('x', t('关闭', 'Close'), () => d.close()));
+  d.addEventListener('close', () => { settingsBox = accountsBox = null; naming = ''; render(); });
+  const make = {
+    usage: (box) => { api('POST', '/usage').catch(() => {}); box.className = 'acc'; },
+    board: (box) => { box.className = 'acc'; boardSettings(d, box); },
+    notify: notifyPart, data: (box) => dataPart(d, box), repos: (box) => { box.className = 'reps'; },
+  };
+  settingsBox = {
+    close: () => d.close(),
+    show(id) {
+      at = id;
+      if (!boxes[id]) { boxes[id] = h('div', {}); make[id](boxes[id]); }
+      paint(nav, parts.map(([id, ic, name]) => h('button', { type: 'button', role: 'tab', className: 'it', 'aria-selected': String(id === at), onclick: () => this.show(id) }, icon(ic), h('span', { className: 'g1' }, name))));
+      if (body.firstChild !== boxes[id]) body.replaceChildren(boxes[id]);
+      accountsBox = id === 'usage' ? boxes.usage : null; // its terminals belong nowhere else
+      if (accountsBox) drawAccounts();
+      if (id === 'repos') for (const r of state.repos) lookAt(r);
+      this.draw();
+    },
+    draw() { if (boxes.repos) drawRepos(boxes.repos); },
+  };
+  settingsBox.show(at);
   render();
+}
+// drawRepos lists the folders and what is up between them and GitHub.
+function drawRepos(box) {
+  const list = state.repos.filter((r) => !r.scratch).sort((a, b) => !!state.sync?.[b.id]?.page - !!state.sync?.[a.id]?.page);
+  paint(box, h('header', {}, h('p', { className: 'dim g1' }, t('Tengen 能在这些仓库和文件夹里工作。更新和上传都要你点了才做。', 'Tengen can work in these repositories and folders. It updates and uploads only when you say so.')), h('button', { type: 'button', className: 'btn', onclick: repoDialog }, icon('plus'), t('添加', 'Add'))),
+    list.length ? list.map((r) => { const s = syncOf(r), word = s ? syncWord(s) : ''; return h('div', { className: 'rep1', 'data-id': r.id, oncontextmenu: (e) => folderMenu(e, r) }, h('button', { type: 'button', className: 'g1', title: r.path, onclick: () => repoSettings(r) }, repoIcon(r), h('span', { className: 'el g1' }, repoFull(r))), word ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(r) }, word) : '', button('more', t(`${r.name} 的更多操作`, `More for ${r.name}`), (e) => folderMenu(e, r))); }) : h('p', { className: 'nil' }, t('还没有。点“添加”选一个文件夹。', 'None yet. Click “Add” to choose a folder.')));
 }
 
 function drawAccounts() {
@@ -1690,7 +1755,10 @@ function drawAccounts() {
     naming === x.agent ? h('div', { className: 'one name' }, h('input', { type: 'text', maxLength: 40, placeholder: t('给它起个名字，例如“工作”', 'A name for it, such as “Work”'), 'aria-label': t('账号名称', 'Name of the account'), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.nextSibling.click(); } } }),
       h('button', { type: 'button', className: 'btn p', onclick: async (e) => { const name = e.currentTarget.previousSibling.value; if (await act(e.currentTarget, async () => { const { id } = await api('POST', `/agents/${x.agent}/accounts`, { name }); await api('POST', `/agents/${x.agent}/login`, { account: id }); })) { naming = ''; drawAccounts(); } } }, t('添加并登录', 'Add and sign in'))) : '',
     x.canSwitch ? '' : h('p', { className: 'dim' }, t(`${x.name} 同一时间只能登录一个账号，换账号请先退出再登录。`, `${x.name} has one account at a time. Sign out first to change it.`)))),
-  h('p', { className: 'dim' }, t('数字由各家 CLI 提供，打开这里时更新，Claude 最多每分钟一次。切换账号后，已有的对话从下一条消息起用新账号，之前的内容都在。', 'The CLIs provide these numbers, updated when you open this, those of Claude at most once a minute. After a switch, open conversations use the new account from their next message on and keep everything said so far.')));
+  h('p', { className: 'dim' }, t('数字由各家 CLI 提供，打开这里时更新，Claude 最多每分钟一次。切换账号后，已有的对话从下一条消息起用新账号，之前的内容都在。', 'The CLIs provide these numbers, updated when you open this, those of Claude at most once a minute. After a switch, open conversations use the new account from their next message on and keep everything said so far.'), ' ', h('button', { type: 'button', className: 'link1', onclick: () => {
+    const all = (state.accounts || []).map((x) => x.accounts.find((a) => a.active)?.usage), late = all.filter(rests).map((u) => u.retry).sort();
+    return act(null, () => api('POST', '/usage'), late.length && late.length === all.length ? t(`上次没有读到，${clock(late[0])} 之后再试`, `The last try failed. The next one is after ${clock(late[0])}`) : t('正在更新', 'Updating'));
+  } }, t('更新额度', 'Update the usage'))));
   const field = accountsBox.querySelector('.name input');
   if (field && typed) field.value = typed;
   if (inside) for (const x of list) if (x.login) panes.get(x.login.terminal)?.focus();
@@ -1706,10 +1774,7 @@ const signInBox = (x) => h('div', { className: 'signbox' }, h('p', {}, x.login.r
 function quota() {
   const rows = (state.accounts || []).map((x) => ({ x, w: x.accounts.find((a) => a.active)?.usage?.windows || [] })).filter((y) => y.w.length);
   return h('div', { className: 'quota' }, h('button', { type: 'button', className: 'g1', title: t('额度与账号', 'Usage and accounts'), 'data-id': 'quota', onclick: accountsDialog }, rows.length ? [h('span', {}, t('已用', 'Used')), rows.map(({ x, w }) => { const top = Math.round(Math.max(...w.map(usedNow))); return h('span', { className: 'uq' + (top >= 90 ? ' red' : top >= 75 ? ' amb' : ''), title: `${x.name} ${top}%` }, agentIcon(x.agent), h('span', {}, String(top), h('small', {}, '%'))); })] : t('额度与账号', 'Usage and accounts')),
-    rows.length ? button('again', t('更新额度', 'Update the usage'), () => {
-      const all = (state.accounts || []).map((x) => x.accounts.find((a) => a.active)?.usage), late = all.filter(rests).map((u) => u.retry).sort();
-      return act(null, () => api('POST', '/usage'), late.length && late.length === all.length ? t(`上次没有读到，${clock(late[0])} 之后再试`, `The last try failed. The next one is after ${clock(late[0])}`) : t('正在更新', 'Updating'));
-    }) : '');
+    button('gear', t('设置：仓库、手机看板、通知、数据', 'Settings: repositories, dashboard, notifications, data'), () => settings('repos')));
 }
 
 // ---------- the dashboard on the phone ----------
@@ -1736,7 +1801,7 @@ const boardProblem = (e) => ({
 const isPlain = (address) => { try { const u = new URL(address); return u.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(u.hostname); } catch { return false; } };
 const plainNote = () => h('p', { className: 'amb' }, t('这个地址没有加密：口令和内容会明文传输，同一网络里的人可能看到。只在你信任的网络里这样用，或改用 https://。', 'This address is not encrypted: others on the way can read the token and the content. Use it only in a network you trust, or use https://.'));
 
-// boardSettings is at the bottom of the usage dialog. The fields stay as they
+// boardSettings is a part of the settings. The fields stay as they
 // are while the state above them goes on.
 function boardSettings(d, box) {
   let now = null, form = null;
@@ -2018,7 +2083,7 @@ class Lane {
     this.icon = h('span', { className: 'ic1' });
     this.took = h('span', { className: 'num' });
     this.sig = h('span', { className: 'stm' });
-    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else { view.sel = null; render(); talks.get(y?.workspaceId)?.box.focus(); } } }, this.icon, h('span', { className: 'lnm' }, this.name, this.kind), h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
+    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else setPanel('cli'); } }, this.icon, h('span', { className: 'lnm' }, this.name, this.kind), h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
     this.el.lane = this;
   }
   draw({ y, depth, bars, now, took, tokens, on }) {
@@ -2044,12 +2109,13 @@ class Lane {
 // of the helper that is chosen.
 class Flow {
   constructor() {
-    this.title = h('div', { className: 'tt1' });
+    this.title = h('div', { className: 'fb', role: 'tablist' });
+    this.wait = h('div', { className: 'wait2' });
     this.now = h('div', { className: 'plane' });
     this.past = h('div', { className: 'pasts' });
     this.low = h('div', { className: 'low' });
-    this.tabs = h('div', { className: 'ctabs', role: 'tablist' });
-    this.el = h('div', { className: 'side2' }, h('div', { className: 'lanes2' }, this.title, this.now, this.past), this.low);
+    this.lanes = h('div', { className: 'lanes2' }, this.now, this.past);
+    this.el = h('div', { className: 'side2' }, this.title, this.wait, this.lanes, this.low);
     this.open = new Set(); // earlier rounds
     this.shows = null; // the helper whose conversation is on the page
     this.halts = new Map(); // since when a helper waits for the user
@@ -2131,17 +2197,25 @@ class Flow {
     return { live, total };
   }
 
-  update(x, lead, slim) {
-    const crew = crewOf(x), helpers = crew.map((c) => c.y);
+  // own is what of the lead stands below: its command line, its files or a page.
+  update(x, lead, own) {
+    const slim = narrow(), crew = crewOf(x), helpers = crew.map((c) => c.y);
     for (const y of helpers) talkOf(helperOf(y)).track(y);
     const all = this.rounds(x, lead, crew), now = all.findLast((r) => r.team) || all.at(-1);
     const mine = now.rows.slice(1).map((z) => z.y), chosen = helpers.find((y) => y.id === view.sel);
     if (chosen) { clearTimeout(this.timer); this.over = 0; } // and stays until the user says so
-    const auto = chosen || slim ? null : this.follow(now.rows.slice(1)), y = chosen || mine.find((z) => z.id === auto);
-    this.shows = y?.id || null;
+    const auto = chosen || own ? null : this.follow(now.rows.slice(1)), y = own ? null : chosen || mine.find((z) => z.id === auto);
+    this.shows = own === 'cli' ? x.id : y?.id || null;
     const used = (r) => { const n = tokensOf(r.rows.flatMap((z) => z.spans.map((s) => s.z))); return n ? h('button', { type: 'button', className: 'used1', title: tokenHint(n), onclick: () => tokenView(x.workspaceId) }, spent(n)) : ''; };
     const { live, total } = this.draw(this.now, now, x);
-    paint(this.title, h('span', { className: 'g1 el' }, t('流程', 'Flow')), live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), used(now), slim ? '' : button('x', t('收起', 'Close'), () => { localStorage.crew = 'off'; render(); }));
+    const part = view.part, tab = (id, ...label) => h('span', { className: 'tab' + (part === id ? ' on' : '') }, h('button', { type: 'button', className: 'f', role: 'tab', 'aria-selected': String(part === id), onclick: () => { view.part = id; render(); } }, label));
+    paint(this.title, slim ? toChat() : '', tab('flow', t('流程', 'Flow')), tab('diff', repoOf(wsOf(lead.ws))?.folder || repoOf(wsOf(lead.ws))?.scratch ? t('文件', 'Files') : t('仓库', 'Files'), lead.files.length ? h('span', { className: 'dim' }, lead.files.length) : ''), part === 'prev' || lead.pages(x) ? tab('prev', t('浏览器', 'Browser')) : '', h('span', { className: 'g1' }),
+      part === 'flow' ? h('span', { className: 'tt1' }, live ? timer(new Date(now.from).toISOString()) : h('span', {}, span(total * 1000)), used(now)) : '', slim ? '' : button('x', t('收起', 'Close'), () => setPanel('')));
+    // The conversation is out of sight here, and with it what is asked there.
+    const asks = slim && [x, ...helpers].find((y) => look(y) === 'blocked');
+    paint(this.wait, asks ? h('button', { type: 'button', onclick: () => setPanel('') }, mark('blocked'), h('span', { className: 'el g1' }, asks === x ? '' : roleName(asks) + ' ', stateText(asks)), t('去处理', 'Answer')) : '');
+    this.lanes.hidden = part !== 'flow';
+    this.lanes.classList.toggle('fold1', view.fold && !!this.shows);
     const before = all.filter((r) => r !== now && r.team).reverse();
     keep(this.past, before.map((r) => [r.from, {}, (node) => {
       const el = node || h('div', {}, h('button', { type: 'button', className: 'rh2', onclick: () => { if (!this.open.delete(r.from)) this.open.add(r.from); render(); } }), fold(false, h('div', { className: 'plane' })));
@@ -2152,10 +2226,7 @@ class Flow {
       setFold(body, on);
       return el;
     }]));
-    if (slim) {
-      const tab = (z, on) => h('button', { type: 'button', role: 'tab', className: 'ctab', 'data-id': z.id, 'data-s': look(z), 'aria-selected': String(on), onclick: () => { Object.assign(view, { sel: z === x ? null : z.id, inner: 'chat' }); render(); } }, agentIcon(z.agent), h('span', { className: 'el' }, roleName(z)), mark(look(z), stateText(z), z.agent));
-      return paint(this.tabs, tab(x, !y), mine.map((z) => tab(z, z === y)), y && !mine.includes(y) ? tab(y, true) : '');
-    }
+    if (own) return put(this.low, [lead.panel]);
     const talk = y && talkOf(helperOf(y));
     if (talk) { put(this.low, [talk]); talk.update(helperOf(y), { face: view.inner || 'chat', crew: true }); } else this.low.replaceChildren();
   }
@@ -2184,6 +2255,8 @@ function turnAt(turns, iso) {
 }
 const helperOf = (y) => ({ key: y.id, ws: y.workspaceId, child: y.id, x: y, label: y.name || agentName(y.agent) });
 
+const toChat = () => h('button', { type: 'button', className: 'f back1', onclick: () => setPanel('') }, icon('back'), t('对话', 'Chat'));
+
 function showFile() {
   if (sideBySide()) { view.face = 'prev'; render(); } else setPanel('prev'); // of a team, this is the side of the lead
 }
@@ -2206,40 +2279,32 @@ const sideBySide = () => members().filter(shown).length > 1;
 const shown = (m) => (view.solo && members().some((y) => y.key === view.solo) ? m.key === view.solo : true);
 
 function renderTask(task) {
-  const now = members().filter(shown), one = now.length === 1, crew = one && crewed(task);
-  const talksNow = now.map(talkOf);
-  panesRow.classList.toggle('slim1', crew && narrow());
-  let bits;
-  if (crew) bits = [renderCrew(now[0], talksNow[0])];
-  else { put(panesRow, talksNow); bits = now.map((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face })); }
+  const now = members().filter(shown), one = now.length === 1, crew = one && crewed(task), w = task.list[0];
+  const talksNow = now.map(talkOf), repo = task.repo?.scratch ? null : task.repo;
+  if (crew) renderCrew(now[0], talksNow[0]);
+  else { put(panesRow, talksNow); now.forEach((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face })); }
   const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.face === id), onclick: () => { view.face = id; render(); } }, label);
-  paint(head, h('h1', { className: 'el', title: task.name, 'data-id': task.id }, task.name), h('span', { className: 'dim el x' + (one ? '' : ' g1') }, task.repo?.scratch ? '' : task.repo?.name || ''),
-    one ? bits[0] : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('浏览器', 'Browser')), tab('diff', t('改动', 'Changes'))),
-    one && !crew && !view.panel ? h('button', { type: 'button', className: 'btn', onclick: () => setPanel('cli') }, icon('term'), 'CLI') : '',
-    crew && localStorage.crew === 'off' && !narrow() && helpersOf(now[0].x).length ? h('button', { type: 'button', className: 'btn', onclick: () => { delete localStorage.crew; render(); } }, icon('flow'), t('流程', 'Flow')) : '',
-    task.list[0].main ? '' : button('more', t('更多', 'More'), (e) => taskMenu(e, task)));
+  const open = one && panelOn();
+  paint(head, h('h1', { className: 'el', title: task.name, 'data-id': task.id }, task.name),
+    repo ? h('button', { type: 'button', className: 'repo1', title: [repo.path, w.main ? t('直接在原文件夹里工作', 'Works in the folder itself') : t('在它的副本里工作', 'Works on a copy of it')].join('\n'), oncontextmenu: (e) => folderMenu(e, repo), onclick: () => (one ? setPanel('diff') : (view.face = 'diff', render())) }, repoIcon(repo), h('span', { className: 'el' }, placeOf(repo))) : '',
+    h('span', { className: 'g1' }),
+    one ? '' : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('浏览器', 'Browser')), tab('diff', t('仓库', 'Files'))),
+    one && view.solo ? button('small', t('恢复并排', 'Side by side'), () => { view.solo = null; render(); }) : '',
+    w.main ? '' : button('more', t('更多', 'More'), (e) => taskMenu(e, task)),
+    one ? button('panel', open ? t('收起右侧', 'Close the panel') : t('打开右侧：流程、仓库、命令行', 'Open the panel: flow, files, command line'), () => setPanel(open ? '' : crew ? view.part : localStorage.lastPanel || 'cli'), { 'aria-pressed': String(open) }) : '');
 }
-const narrow = () => panesRow.clientWidth < 760;
+const narrow = () => panesRow.clientWidth < 820;
 // renderCrew shows a team: its lead on the left, and on the right who works
 // when, above the conversation of one helper. Where there is no room, one of
 // them at a time.
 function renderCrew(m, lead) {
-  const { x } = m, crew = crewOf(x).map(({ y }) => y), { flow } = lead, small = narrow();
-  const only = small && crew.find((y) => y.id === view.sel);
-  lead.track(x);
-  let bits = lead.bits(m);
-  if (only) {
-    const talk = talkOf(helperOf(only));
-    put(panesRow, [talk], flow.tabs);
-    talk.update(helperOf(only), { face: view.inner, crew: true });
-  } else {
-    const beside = crew.length && !small && localStorage.crew !== 'off';
-    put(panesRow, beside ? [lead, flow.el] : [lead], small && crew.length ? flow.tabs : null);
-    [, ...bits] = lead.update(m, { face: view.part, crew: true });
-  }
+  const { x } = m, { flow } = lead, small = narrow(), open = panelOn();
+  if (!crewOf(x).some(({ y }) => y.id === view.sel) && view.sel !== x.id) view.sel = null;
+  const own = !open ? '' : view.part !== 'flow' ? view.part : view.sel === x.id || !crewOf(x).length ? 'cli' : '';
+  lead.update(m, { face: 'chat', crew: true, beside: own });
+  put(panesRow, [...(small && open ? [] : [lead]), ...(open ? [flow.el] : [])]);
   flow.shows = null;
-  if (crew.length && (small || localStorage.crew !== 'off')) flow.update(x, lead, small);
-  return [h('span', { className: 'dim el g1' }, crew.length ? t(`${crew.length} 个帮手`, `${crew.length} helper${crew.length > 1 ? 's' : ''}`) : t('团队', 'Team')), ...bits];
+  if (open) flow.update(x, lead, own); else for (const { y } of crewOf(x)) talkOf(helperOf(y)).track(y);
 }
 function talkOf(m) {
   if (!talks.has(m.key)) talks.set(m.key, new Talk(m));
@@ -2316,9 +2381,9 @@ const start = {
     this.box.tools([
       h('button', { type: 'button', className: 'pill', title: repo ? repo.path + '\n' + t('在副本里工作，点“采用”之前，原来的文件不会变。', 'Works on a copy. Your files stay as they are until you apply a result.') : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.'), onclick: (e) => menuOf(e.currentTarget, [
         ['chat', t('不用文件夹，只是聊聊', 'No folder, just talk'), () => set(() => { n.repo = SCRATCH; })],
-        ...repos.map((r) => ['fold', r.name, () => set(() => { n.repo = r.id; })]),
+        ...repos.map((r) => [state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), () => set(() => { n.repo = r.id; })]),
         ['plus', t('添加文件夹…', 'Add a folder…'), repoDialog],
-      ]) }, icon(repo ? 'fold' : 'chat'), h('span', { className: 'el' }, repo ? repo.name : t('不用文件夹', 'No folder')), icon('pick'))],
+      ]) }, repo ? repoIcon(repo) : icon('chat'), h('span', { className: 'el' }, repo ? placeOf(repo) : t('不用文件夹', 'No folder')), icon('pick'))],
     [eff.way === 'one' ? (named ? model(eff.one, usable().filter((a) => a.id === eff.one.agent), (m) => this.choose(eff.who[0], m.model), t('型号', 'Model')) : model(n.one, usable(), (m) => { n.one = m; n.at = {}; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
     // Who works on it, each in a word. A click changes one; what it has used of
@@ -2369,9 +2434,9 @@ const filter = h('input', { type: 'text', oninput: () => render() });
 function renderHome() {
   filter.placeholder = t('筛选', 'Filter');
   filter.setAttribute('aria-label', t('筛选', 'Filter'));
-  if (head.firstChild?.dataset?.home !== lang) head.replaceChildren(h('h1', { className: 'g1', 'data-home': lang }, t('总览', 'Overview')), filter, h('button', { type: 'button', className: 'btn p', onclick: () => go('new') }, t('新对话', 'New conversation')));
+  if (head.firstChild?.dataset?.home !== lang) head.replaceChildren(h('h1', { 'data-home': lang }, t('总览', 'Overview')), h('span', { className: 'g1' }), filter, h('button', { type: 'button', className: 'btn p', onclick: () => go('new') }, t('新对话', 'New conversation')));
   const q = filter.value.trim().toLowerCase();
-  const all = tasks().filter((x) => !x.list[0]?.archived).map((x) => ({ ...x, terms: taskTerms(x).filter((y) => y.agent !== 'shell') })).filter((x) => x.terms.length && (!q || `${x.name} ${x.repo?.name} ${agentNames(x)}`.toLowerCase().includes(q)));
+  const all = tasks().filter((x) => !x.list[0]?.archived).map((x) => ({ ...x, terms: taskTerms(x).filter((y) => y.agent !== 'shell') })).filter((x) => x.terms.length && (!q || `${x.name} ${x.repo?.name} ${placeOf(x.repo)} ${agentNames(x)}`.toLowerCase().includes(q)));
   const group = (label, states) => {
     const list = all.filter((x) => states.includes(overall(x.terms))).sort((a, b) => ms(b.at) - ms(a.at));
     if (!list.length) return '';
@@ -2380,7 +2445,7 @@ function renderHome() {
       return h('button', { type: 'button', className: 'tr ' + s, 'data-id': x.id, oncontextmenu: (e) => taskMenu(e, x), onclick: () => openTask(x.id), onkeydown: (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); const l = [...board.querySelectorAll('.tr')]; l[l.indexOf(e.currentTarget) + d]?.focus(); } } },
         mark(kept ? 'kept' : s, stateText(lead)),
         h('span', { className: 't1' }, h('b', { className: 'el' }, x.name), h('span', { className: 'el ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, s === 'blocked' ? `${agentName(lead.agent)} ${saidBy(lead) || stateText(lead)}` : s === 'error' ? saidBy(lead) || stateText(lead) : s === 'working' ? lead.status.msg : lead.answer)),
-        h('span', { className: 'ags dim' }, [...new Set([...x.terms, ...x.copies.flatMap((w) => termsOf(w.id))].filter((y) => y.agent !== 'shell').map((y) => y.agent))].map((a) => agentIcon(a)), h('span', { className: 'el' }, agentNames(x))), h('span', { className: 'fo dim el' }, x.repo?.scratch ? '' : x.repo?.name || ''), h('span', { className: 'dim el at' }, s === 'working' ? timer(began(lead)) : when(x.at)));
+        h('span', { className: 'ags dim' }, [...new Set([...x.terms, ...x.copies.flatMap((w) => termsOf(w.id))].filter((y) => y.agent !== 'shell').map((y) => y.agent))].map((a) => agentIcon(a)), h('span', { className: 'el' }, agentNames(x))), h('span', { className: 'fo dim el' }, x.repo?.scratch ? '' : placeOf(x.repo)), h('span', { className: 'dim el at' }, s === 'working' ? timer(began(lead)) : when(x.at)));
     }));
   };
   paint(board, all.length ? [group(t('需要处理', 'Needs you'), ['blocked']), group(t('出错', 'Failed'), ['error']), group(t('工作中', 'Working'), ['working']), group(t('已完成', 'Done'), ['done', 'idle']), group(t('已停止', 'Stopped'), ['stopped'])]
@@ -2401,35 +2466,25 @@ class Diff {
   sync() {
     const notes = state.notes.filter((n) => n.workspaceId === this.ws);
     const targets = termsOf(this.ws).filter((x) => x.running && x.agent !== 'shell');
-    const key = JSON.stringify([notes, targets.map((x) => x.id), this.draft && this.draft.at, !!this.data, lang]);
+    const key = JSON.stringify([notes, targets.map((x) => x.id), this.draft && this.draft.at, !!this.data, this.only, lang]);
     if (key === this.key) return;
     this.key = key;
     const top = this.el.scrollTop;
+    this.el.classList.toggle('solo1', !!this.only); // its name stands above already
     this.el.replaceChildren(...this.build(notes, targets));
     this.el.scrollTop = top;
     this.el.querySelector('.note textarea')?.focus({ preventScroll: true });
   }
   build(notes, targets) {
-      if (!this.data) return [h('div', { className: 'empty dim' }, t('正在读取改动…', 'Reading changes…'))];
+    if (!this.data) return [h('div', { className: 'empty dim' }, t('正在读取改动…', 'Reading changes…'))];
     const d = this.data;
-    const blocks = d.files.map((f) => this.file(f, notes));
+    const blocks = d.files.filter((f) => !this.only || f.path === this.only).map((f) => this.file(f, notes));
     const shown = new Set(blocks.flatMap((b) => b.noteIds));
-    const lost = notes.filter((n) => !shown.has(n.id));
-    const refresh = h('button', { className: 'btn', onclick: () => this.load() }, t('刷新', 'Refresh'));
-    const files = h('div', { className: 'files' },
-      h('div', {},
-        h('div', { className: 'btns' }, h('strong', { className: 'g1' }, t(`${d.files.length} 个文件`, `${d.files.length} file(s)`)), refresh),
-        d.files.map((f, i) => h('button', { className: 'navrow', title: f.path, onclick: () => blocks[i].el.scrollIntoView({ block: 'start' }) },
-          h('span', { className: 'g1 el' }, f.path.split('/').pop(), h('small', { className: 'el' }, f.path.split('/').slice(0, -1).join('/'))),
-          h('span', { className: 'mono' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed))))),
-      this.ship(d));
-    const right = h('div', { className: 'diffs' },
-      notes.length ? this.sendBar(notes, targets) : '',
+    const lost = this.only ? [] : notes.filter((n) => !shown.has(n.id));
+    return [notes.length ? this.sendBar(notes, targets) : '',
       lost.map((n) => this.note(n, `${n.file}:${n.line} `)),
       blocks.map((b) => b.el),
-      d.files.length ? '' : h('div', { className: 'empty' }, h('h2', {}, t('还没有改动', 'No changes yet')),
-        h('p', {}, t('agent 改了文件之后会显示在这里，刷新即可看到。', 'Files the agent changes show up here after a refresh.'))));
-    return [files, right];
+      d.files.length ? '' : h('p', { className: 'nil' }, t('还没有改动。', 'No changes yet.'))].flat().filter(Boolean);
   }
 
   sendBar(notes, targets) {
@@ -2501,25 +2556,86 @@ class Diff {
     }, text, h('div', { className: 'btns' }, h('button', { className: 'btn p' }, t('添加批注', 'Add note')),
       h('button', { type: 'button', onclick: () => { this.draft = null; render(); } }, t('取消', 'Cancel')))));
   }
+}
 
-  ship(d) {
-    const w = wsOf(this.ws);
-    if (repoOf(w)?.folder || w.parent) return ''; // commits mean nothing there, results are applied on the result page
-    const msg = h('textarea', { rows: 2, value: this.message, placeholder: t('提交说明', 'Commit message'), 'aria-label': t('提交说明', 'Commit message'), oninput: (e) => { this.message = e.target.value; } });
-    const run = (path, body, text) => async (e) => {
-      const out = await act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/${path}`, body?.()), text);
-      if (out && path === 'commit') this.message = '';
-      if (out) this.load();
+// Files is what an agent works with: the repository as a folder, with what is
+// different in it on top. A click shows one file, with a way back.
+class Files {
+  constructor(ws) {
+    this.ws = ws;
+    this.changes = new Diff(ws);
+    this.find = h('input', { type: 'text', spellcheck: false, oninput: () => this.draw() });
+    this.list = h('div', { className: 'bd flist' });
+    this.bar = h('div', { className: 'nav1' });
+    this.body = h('div', { className: 'bd pvw' });
+    this.el = h('div', { className: 'face' }, this.bar, this.list, this.changes.el, this.body);
+    this.dirs = new Set(); // that are unfolded
+    this.path = null; // the open file, or * for all that is different
+    this.message = '';
+  }
+  set(data) { this.changes.set(data); this.data = data; }
+  // open is called with a file, with * for all changes, or with nothing for the list.
+  open(path) { this.path = path || null; this.text = false; }
+  update(files) {
+    this.files = files;
+    if (this.stamp !== files.stamp) { this.stamp = files.stamp; this.load(); }
+    this.draw();
+  }
+  load() {
+    api('GET', `/workspaces/${this.ws}/files`).then((x) => { this.all = x; render(); }, () => {});
+  }
+  draw() {
+    const one = this.path && this.path !== '*' ? this.path : '', f = one && this.files.find((x) => x.path === one), text = !!one && (!f || this.text) && f?.status !== 'deleted';
+    this.list.hidden = !!this.path;
+    this.changes.el.hidden = !this.path || text;
+    this.body.hidden = !text;
+    const back = () => button('back', t('回到文件列表', 'Back to the files'), () => { this.open(''); render(); });
+    if (!this.path) { this.find.placeholder = t('筛选文件', 'Filter files'); this.find.setAttribute('aria-label', t('筛选文件', 'Filter files')); if (this.find.parentNode !== this.bar || this.bar.children.length > 1) this.bar.replaceChildren(this.find); return this.drawList(); }
+    const seg = (on, label, set) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(on), onclick: () => { this.text = set; render(); } }, label);
+    paint(this.bar, back(), h('span', { className: 'el g1', title: one }, one ? pathOf(one) : t('全部改动', 'All changes')), f ? counts(f) : '',
+      f && f.status !== 'deleted' ? h('div', { className: 'seg', role: 'tablist' }, seg(!text, t('改动', 'Changes'), false), seg(text, t('全文', 'Whole file'), true)) : '',
+      one && f?.status !== 'deleted' ? button('down', t(`下载 ${one}`, `Download ${one}`), (e) => act(e.currentTarget, async () => save(await fetchFile(this.ws, one), one.split('/').pop()))) : '');
+    if (!text) { this.changes.only = one; return this.changes.sync(); }
+    const key = one + (f ? this.files.stamp : '') + lang;
+    if (key === this.key) return;
+    this.key = key;
+    fileBody(this.ws, one).then((x) => {
+      if (key !== this.key) return x.release();
+      this.release?.();
+      this.release = x.release;
+      this.body.replaceChildren(h('div', { className: 'paper' }, x.body));
+    }, (e) => { if (key === this.key) this.body.replaceChildren(h('p', { className: 'nil' }, e.message)); });
+  }
+  drawList() {
+    const w = wsOf(this.ws), repo = repoOf(w), q = this.find.value.trim().toLowerCase(), all = this.all?.files || [], show = (path) => { this.open(path); render(); };
+    const row = (path, f, depth = 0) => h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, title: path, onclick: () => show(path) }, icon('file'), h('span', { className: 'el g1' }, f || q ? pathOf(path) : path.split('/').pop()), f ? [f.status === 'modified' ? '' : h('span', { className: 'dim' }, FILE_STATES()[f.status]), counts(f)] : '');
+    const has = (path) => !q || path.toLowerCase().includes(q);
+    const changed = this.files.filter((f) => has(f.path)), notes = state.notes.filter((n) => n.workspaceId === this.ws);
+    const tree = (dir, depth) => {
+      const dirs = new Set(), files = [];
+      for (const p of all) if (p.startsWith(dir)) { const rest = p.slice(dir.length), i = rest.indexOf('/'); if (i < 0) files.push(p); else dirs.add(rest.slice(0, i)); }
+      return [...[...dirs].map((d) => { const full = dir + d + '/', on = this.dirs.has(full); return [h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, 'aria-expanded': String(on), onclick: () => { if (!this.dirs.delete(full)) this.dirs.add(full); this.drawList(); } }, icon('chev', 'turnc'), h('span', { className: 'el g1' }, d)), on ? tree(full, depth + 1) : '']; }), ...files.slice(0, 300).map((p) => row(p, null, depth)), files.length > 300 ? h('p', { className: 'nil' }, t(`还有 ${files.length - 300} 个，用上面的筛选找`, `${files.length - 300} more, use the filter above`)) : ''];
     };
-    return h('div', { className: 'ship' },
-      h('small', { className: 'dim' }, w.main ? '' : t(`领先 ${w.base} ${d.commits} 个提交`, `${d.commits} commit(s) ahead of ${w.base}`), !w.main && d.dirty ? t('，有未提交的改动', ', with uncommitted changes') : ''),
-      msg,
-      h('button', { className: 'btn' + (d.dirty ? ' p' : ''), disabled: !d.dirty, onclick: run('commit', () => ({ message: this.message }), t('已提交', 'Committed')) }, t('提交全部改动', 'Commit all changes')),
-      h('div', { className: 'btns' },
-        w.main && syncOf(repoOf(w))?.name ? h('button', { className: 'btn', onclick: () => syncDialog(repoOf(w)) }, t('和 GitHub 同步…', 'GitHub…')) : '',
-        w.main ? '' : h('button', { className: 'btn', onclick: async (e) => { const talk = talks.get(w.id); if (talk && await accept(w, e.currentTarget, talk)) this.load(); } }, t(`合并到 ${w.base}`, `Merge into ${w.base}`))));
+    const hits = q ? all.filter((p) => has(p) && !changed.some((f) => f.path === p)) : [];
+    const s = syncOf(repo), said = s ? syncWord(s) : '';
+    const top = this.list.scrollTop;
+    paint(this.list, repo?.scratch ? '' : h('div', { className: 'frepo', oncontextmenu: (e) => folderMenu(e, repo) }, repoIcon(repo), h('span', { className: 'el', title: repo.path }, repoFull(repo)), said ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(repo) }, said) : '', h('span', { className: 'g1' }), h('span', { className: 'dim' }, this.files.length ? t(`改了 ${this.files.length} 个`, `${this.files.length} changed`) : ''), button('more', t(`${repo.name} 的更多操作`, `More for ${repo.name}`), (e) => folderMenu(e, repo))),
+      notes.length ? h('button', { type: 'button', className: 'frow note4', onclick: () => show('*') }, icon('edit'), h('span', { className: 'g1' }, t(`${notes.length} 条批注还没发给 AI`, `${notes.length} note${notes.length > 1 ? 's' : ''} not sent yet`))) : '',
+      changed.map((f) => row(f.path, f)), changed.length > 1 && !q ? h('button', { type: 'button', className: 'frow all1 dim', onclick: () => show('*') }, t('一起看全部改动', 'See all changes together')) : '',
+      changed.length && (q ? hits.length : all.length) ? h('hr') : '',
+      q ? [hits.slice(0, 200).map((p) => row(p)), hits.length > 200 ? h('p', { className: 'nil' }, t(`还有 ${hits.length - 200} 个，再写具体一点`, `${hits.length - 200} more, write more of the name`)) : '', !hits.length && !changed.length ? h('p', { className: 'nil' }, t('没有这样的文件。', 'No such file.')) : ''] : tree('', 0),
+      !this.all ? h('p', { className: 'nil' }, t('正在读取…', 'Reading…')) : !all.length && !this.files.length ? h('p', { className: 'nil' }, t('还没有文件。', 'No files yet.')) : '', this.all?.more && !q ? h('p', { className: 'nil' }, t('文件太多，只列出前 20000 个。', 'Too many files, these are the first 20000.')) : '',
+      w.main && !repo?.folder && this.data?.dirty ? this.keep() : '');
+    this.list.scrollTop = top;
+  }
+  // keep is for the folder of the user itself, where nothing is applied later.
+  keep() {
+    const msg = h('input', { type: 'text', value: this.message, placeholder: t('提交说明', 'Commit message'), 'aria-label': t('提交说明', 'Commit message'), oninput: (e) => { this.message = e.target.value; } });
+    return h('div', { className: 'ship' }, msg, h('button', { type: 'button', className: 'btn', onclick: async (e) => { if (await act(e.currentTarget, () => api('POST', `/workspaces/${this.ws}/commit`, { message: this.message }), t('已提交', 'Committed'))) { this.message = ''; this.changes.load(); } } }, t('提交全部改动', 'Commit all changes')));
   }
 }
+// pathOf shows the name of a file, and quieter where it is.
+const pathOf = (path) => { const i = path.lastIndexOf('/') + 1; return [i ? h('span', { className: 'dim' }, path.slice(0, i)) : '', path.slice(i)]; };
 
 // ---------- dialogs ----------
 
@@ -2574,7 +2690,7 @@ function repoDialog() {
     h('div', { className: 'field' }, h('div', { className: 'pathrow' }, up, path), list, note),
     h('small', { className: 'dim' }, t('普通文件夹和 Git 仓库都可以。agent 在副本里工作，你点“采用”之前，原来的文件不会变。请只添加内容可信的文件夹：agent 会读取里面的文件，也可能运行里面的代码。', 'A plain folder or a Git repository. Agents work on a copy, and your files stay as they are until you apply a result. Only add folders whose content you trust: agents read the files and may run code in them.')),
   ], t('添加', 'Add'), (b) => act(b, async () => {
-    const add = (begin) => api('POST', '/repos', { path: path.value.trim(), begin });
+    const add = async (begin) => { const r = await api('POST', '/repos', { path: path.value.trim(), begin }); state = await api('GET', '/state'); if (!start.now) start.load(); start.now.repo = r.id; localStorage.start = JSON.stringify(start.now); render(); return r; };
     try { return await add(false); } catch (e) {
       if (e.code !== 'empty' || !await sure(t('这个仓库还是空的', 'This repository is empty'), t('Tengen 要先放一个空的提交，才能从它开始工作。里面的文件不会变。', 'Tengen needs a first commit to begin from. It will make an empty one. Files in there stay as they are.'), t('放一个，并添加', 'Make it and add'))) throw e;
       return add(true);
@@ -2589,7 +2705,9 @@ function repoSettings(r) {
   api('GET', `/repos/${r.id}/check`).then((x) => { if (x.guess && !check.value) guess.replaceChildren(h('button', { type: 'button', className: 'link1', onclick: () => { check.value = x.guess; guess.replaceChildren(); } }, t(`填入 ${x.guess}`, `Use ${x.guess}`))); }, () => {});
   const ask = h('textarea', { rows: 3, value: r.ask || '', className: 'mono', spellcheck: false, placeholder: 'agent.mjs setup\nagent.mjs autostart' });
   const remove = h('button', { type: 'button', className: 'btn red', onclick: async (e) => { if (await act(e.currentTarget, () => api('DELETE', `/repos/${r.id}`))) { d.close(); go('home'); } } }, t('从列表移除', 'Remove from list'));
-  const d = dialog(r.name, [
+  const s = syncOf(r), word = s ? syncWord(s) : '';
+  const d = dialog(r.folder ? t('文件夹的设置', 'Settings of the folder') : t('仓库的设置', 'Settings of the repository'), [
+    h('div', { className: 'rtop' }, repoIcon(r), h('span', { className: 'g1' }, h('span', {}, repoFull(r)), h('small', { className: 'dim' }, r.path)), s?.name ? h('button', { type: 'button', className: 'btn', onclick: () => syncDialog(r) }, word || t('和 GitHub 同步…', 'GitHub…')) : ''),
     r.folder ? '' : field(t('基准分支', 'Base branch'), base, t('新任务从这个分支开出，也合并回这里。', 'New tasks branch off here and merge back here.')),
     field(t('初始化脚本', 'Setup script'), setup, t('在每个新副本里先运行它，再启动 agent。$TENGEN_REPO_PATH 是原来的路径。', 'Runs in every new copy before the agent starts. $TENGEN_REPO_PATH is the original path.')),
     h('div', { className: 'gs1' }, guess, field(t('检查命令', 'Check'), check, t('AI 做完时，和你点“采用”之前，由 Tengen 自己在副本里运行，把结果显示在“采用”旁边。没通过会退回给 AI 改一次。不填就不检查。', 'Tengen runs it itself in the copy when an agent is done and before a result is applied, and shows what came out. If it fails, the agent gets one more try. Leave it empty for no check.'))),
@@ -2601,7 +2719,7 @@ function repoSettings(r) {
       d.close();
       openTask(taskIdOf(w));
     }) }, r.folder ? t('打开原文件夹', 'Open the original folder') : t('打开主仓库', 'Open the main checkout')), h('small', { className: 'dim' }, ' ', t('在里面使用终端', 'To use a terminal in it'))),
-    h('div', {}, remove, h('small', { className: 'dim' }, ' ', t('不会删除磁盘上的文件，项目记录会一起删掉', 'Leaves the files on disk, but deletes the project record'))),
+    h('div', {}, remove, h('small', { className: 'dim' }, ' ', t('不会删除磁盘上的文件。重新添加后，设置和项目记录都会回来', 'Leaves the files on disk. Settings and the project record come back if you add it again'))),
   ], t('保存', 'Save'), (b) => act(b, () => api('PATCH', `/repos/${r.id}`, { baseBranch: base.value.trim(), setup: setup.value, check: check.value, ask: ask.value })), 'wide');
 }
 
@@ -2663,8 +2781,8 @@ function quickOpen() {
   const draw = () => [...list.children].forEach((el, i) => { el.setAttribute('aria-selected', String(i === at)); if (i === at) el.scrollIntoView({ block: 'nearest' }); });
   const fill = () => {
     const q = input.value.trim().toLowerCase();
-    hits = [{ icon: icon('plus'), name: t('新对话', 'New conversation'), run: () => go('new') }, { icon: icon('list'), name: t('总览', 'Overview'), run: () => go('home') }, { icon: icon('fold'), name: t('添加文件夹', 'Add a folder'), run: repoDialog },
-      ...tasks().sort((a, b) => rank[overall(taskTerms(b))] - rank[overall(taskTerms(a))]).map((x) => ({ icon: mark(overall(taskTerms(x))), name: x.name, note: x.repo?.scratch ? '' : x.repo?.name, run: () => openTask(x.id) }))]
+    hits = [{ icon: icon('plus'), name: t('新对话', 'New conversation'), run: () => go('new') }, { icon: icon('list'), name: t('总览', 'Overview'), run: () => go('home') }, { icon: icon('fold'), name: t('添加文件夹', 'Add a folder'), run: repoDialog }, { icon: icon('gear'), name: t('设置', 'Settings'), run: () => settings('repos') },
+      ...tasks().sort((a, b) => rank[overall(taskTerms(b))] - rank[overall(taskTerms(a))]).map((x) => ({ icon: mark(overall(taskTerms(x))), name: x.name, note: x.repo?.scratch ? '' : placeOf(x.repo), run: () => openTask(x.id) }))]
       .filter((x) => `${x.name} ${x.note || ''}`.toLowerCase().includes(q)).slice(0, 40);
     at = 0;
     list.replaceChildren(...hits.map((x, i) => h('button', { type: 'button', role: 'option', onclick: () => pick(i) }, x.icon, h('span', { className: 'g1 el' }, x.name), h('span', { className: 'dim' }, x.note || ''))));
@@ -2685,25 +2803,27 @@ addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'n' && Date.now() - typedAt > 2000 && !e.ctrlKey && !e.metaKey && !e.altKey && state && !document.querySelector('dialog[open]') && !e.target.closest('input, textarea, select, .xterm, [popover]')) { e.preventDefault(); go('new'); }
 });
 
-// storageDialog tells where everything is kept, and moves it to another disk.
-async function storageDialog() {
+// dataPart tells where everything is kept, and moves it to another disk.
+async function dataPart(d, box) {
   const names = { tengen: t('Tengen 的数据：对话列表、文件副本、装好的命令行工具', 'Tengen: list of conversations, copies of files, installed tools'), 'claude-projects': t('Claude Code 的对话原文', 'Conversations of Claude Code'), 'codex-sessions': t('Codex 的对话原文', 'Conversations of Codex'), 'antigravity-brain': t('Antigravity 的对话原文', 'Conversations of Antigravity'), 'antigravity-conversations': t('Antigravity 的对话索引', 'Index of the conversations of Antigravity') };
   const list = h('div', { className: 'stores' }, h('p', { className: 'dim' }, t('正在计算大小…', 'Adding up the sizes…')));
   const to = h('input', { type: 'text', spellcheck: false, placeholder: t('例如 D:\\Tengen', 'Such as D:\\Tengen'), 'aria-label': t('新的位置', 'New location') }), all = h('input', { type: 'checkbox' });
   const can = host && !places_?.now, quote = (s) => (/[^\w:\\/.-]/.test(s) ? `"${s}"` : s), shell = h('code', {});
   const line = () => { shell.textContent = `tengen move ${all.checked ? '--transcripts ' : ''}${quote(to.value.trim() || t('<新的文件夹>', '<new folder>'))}`; };
   to.addEventListener('input', line); all.addEventListener('change', line); line();
-  const d = dialog(t('数据存放位置', 'Where the data is'), [list, field(t('移到这个文件夹', 'Move to this folder'), to),
+  const where = places_ && (places_.list.length || places_.now) ? field(t('在哪里运行', 'Where it runs'), pill(places_.now ? `WSL · ${places_.now}` : 'Windows', (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])))) : '';
+  box.className = 'part1';
+  box.append(where, h('h3', {}, t('数据存放位置', 'Where the data is')), list, field(t('移到这个文件夹', 'Move to this folder'), to),
     h('label', { className: 'check' }, all, h('span', {}, t('各家的对话原文也一起移动', 'Also move the conversations of the CLIs'))),
     h('p', { className: 'dim' }, t('原来的位置会留下一个链接，路径不变，已有的对话都能接着用。先复制并核对，再删除原来的文件。移动各家的对话原文前，请先关掉在 Tengen 之外运行的 Claude Code、Codex 和 Antigravity。', 'A link stays at the old place, so paths and conversations go on working. Files are copied and checked before the old ones are deleted. Before you move the conversations of the CLIs, close those that run outside of Tengen.')),
-    can ? '' : h('p', {}, t('先停止 Tengen，再运行：', 'Stop Tengen, then run: '), shell)], can ? t('关闭窗口并移动', 'Close the window and move') : '', async () => {
+    can ? h('div', { className: 'ops end' }, h('button', { type: 'button', className: 'btn', onclick: () => {
     const path = to.value.trim();
-    if (!/^[a-z]:[\\/]./i.test(path)) { toast(t('请写完整的路径，例如 D:\\Tengen', 'Write the full path, such as D:\\Tengen'), true); return false; }
+    if (!/^[a-z]:[\\/]./i.test(path)) { toast(t('请写完整的路径，例如 D:\\Tengen', 'Write the full path, such as D:\\Tengen'), true); return; }
     host((all.checked ? 'move+:' : 'move:') + path);
-    return true;
-  }, 'wide');
+    d.close();
+    } }, t('关闭窗口并移动', 'Close the window and move'))) : h('p', {}, t('先停止 Tengen，再运行：', 'Stop Tengen, then run: '), shell));
   const got = await api('GET', '/storage').catch(() => null);
-  if (!d.isConnected || !got) return;
+  if (!box.isConnected || !got) return;
   const size = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
   list.replaceChildren(...got.map((p) => h('div', { className: 'store1' }, h('span', {}, names[p.name] || p.name, h('code', { className: 'dim' }, p.real)), h('span', { className: 'num dim' }, size(p.size)))));
 }
@@ -2719,7 +2839,7 @@ function showLogin() {
 
 const app = document.getElementById('app');
 const offline = h('div', { className: 'offline', hidden: true });
-const top_ = h('header', { id: 'top' });
+const topL = h('div', { className: 'topl' }), topR = h('div', { className: 'topr' });
 const rail = h('nav', { id: 'rail' });
 const side = h('nav', { id: 'side' });
 const drawer = () => innerWidth <= 1000; // the list lies over the page then, see style.css
@@ -2731,7 +2851,8 @@ const fresh = h('div', { className: 'new' }, h('h1', {}), start.box.el, start.ba
 const panesRow = h('div', { className: 'panes' });
 const work = h('div', { className: 'wk' }, panesRow);
 const notice = h('div', { className: 'nil' });
-const main = h('main', {}, offline, head, notice, board, fresh, work);
+const top_ = h('header', { id: 'top' }, topL, head, topR); // what is empty in it moves the window
+const main = h('main', {}, offline, notice, board, fresh, work);
 const shell = h('div', { className: 'shell', onclick: (e) => { if (e.target.closest('main')) shell.classList.remove('nav'); } }, top_, rail, side, main);
 app.append(shell);
 applyTheme();
@@ -2830,10 +2951,8 @@ function menuAt(e, items) {
 function renderFrame() {
   const every = tasks(), list = every.filter((x) => !x.list[0]?.archived).sort((a, b) => !!a.list[0]?.pinned - !!b.list[0]?.pinned), away = every.filter((x) => x.list[0]?.archived).reverse();
   shell.classList.toggle('noside', localStorage.side === 'off');
-  paint(top_, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (drawer()) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'logo.svg', alt: '', width: 20, height: 20 }), h('b', {}, 'Tengen')),
-    h('button', { type: 'button', id: 'find', onclick: quickOpen }, icon('find'), h('span', { className: 'g1 el' }, t('查找对话或操作', 'Find a conversation or an action')), h('kbd', { className: 'x' }, isMac ? '⌘K' : 'Ctrl K')),
-    places_ && (places_.list.length || places_.now) ? h('button', { type: 'button', className: 'pill place', title: t('在哪里运行', 'Where it runs'), onclick: (e) => menuOf(e.currentTarget, ['', ...new Set([...places_.list, places_.now].filter(Boolean))].map((n) => [n === places_.now ? 'kept' : '', n ? `WSL · ${n}` : 'Windows', () => { if (n !== places_.now) host('place:' + n); }])) }, h('span', { className: 'el' }, places_.now ? `WSL · ${places_.now}` : 'Windows'), icon('pick')) : '',
-    host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: { min: window.tengenApp?.minimize, max: window.tengenApp?.toggleMaximize, close: window.tengenApp?.close }[k] }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
+  paint(topL, button('side', t('显示或隐藏侧栏', 'Show or hide the side bar'), () => { if (drawer()) shell.classList.toggle('nav'); else { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; render(); } }), h('span', { className: 'brand' }, h('img', { src: 'logo.svg', alt: '', width: 20, height: 20 }), h('b', {}, 'Tengen')));
+  paint(topR, host ? h('span', { className: 'winb' }, ['min', 'max', 'close'].map((k) => h('button', { type: 'button', className: k, tabIndex: -1, title: { min: t('最小化', 'Minimise'), max: maximized ? t('还原', 'Restore') : t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], 'aria-label': { min: t('最小化', 'Minimise'), max: t('最大化', 'Maximise'), close: t('关闭', 'Close') }[k], onclick: { min: window.tengenApp?.minimize, max: window.tengenApp?.toggleMaximize, close: window.tengenApp?.close }[k] }, icon(k === 'max' && maximized ? 'winr' : 'win' + k)))) : '');
   // What is taken out of the archive is in the list again.
   const open = view.page === 'task' ? every.find((x) => x.id === view.task) : null, stored = open?.list[0]?.archived ? open.id : '';
   if (panel === 'away' && fromAway && open?.id === fromAway && !stored) panel = 'list';
@@ -2852,39 +2971,48 @@ function renderFrame() {
     h('span', { className: 'g1' }),
     button('help', t('使用帮助', 'Help'), (e) => menuOf(e.currentTarget, [['play', t('新手引导', 'Tour'), () => guide.tour()], ['list', t('全部功能', 'Everything there is'), () => guide.overview()]]), { className: 'ib helpb' }),
     button('sun', t('外观', 'Appearance'), (e) => menuOf(e.currentTarget, [...[['dark', t('深色', 'Dark')], ['light', t('浅色', 'Light')], ['system', t('跟随系统', 'Same as the system')]].map(([id, label]) => [(localStorage.theme || 'dark') === id ? 'kept' : '', label, () => { localStorage.theme = id; applyTheme(); }]),
-      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; tellNotify(); document.documentElement.lang = lang; render(); }], ['', t('通知…', 'Notifications…'), notifyDialog], ['', t('数据存放位置…', 'Where the data is…'), storageDialog]])));
+      ['', lang === 'zh' ? 'English' : '中文', () => { lang = localStorage.lang = lang === 'zh' ? 'en' : 'zh'; tellNotify(); document.documentElement.lang = lang; render(); }], ['', t('通知…', 'Notifications…'), () => settings('notify')], ['', t('数据存放位置…', 'Where the data is…'), () => settings('data')]])));
   if (side.querySelector('.rename') === document.activeElement && renaming) return; // a name is being written
   const scroll = side.querySelector('.tree')?.scrollTop || 0;
-  const busy = state.terminals.filter((x) => x.agent !== 'shell' && look(x) === 'working').length;
+  const only = state.repos.find((r) => r.id === localStorage.only && !r.scratch) || (localStorage.only === SCRATCH ? SCRATCH : null); // whose conversations the list has
+  const last = (x) => Math.max(ms(x.at), ...x.list.flatMap((w) => [ms(w.acceptedAt), ...termsOf(w.id).filter((y) => y.agent !== 'shell').map((y) => ms(y.startedAt))]));
+  // What was applied last and is only on this computer.
+  const kept1 = (x) => { const s = syncOf(x.repo), w = x.list[0]; return !!s?.name && s.up > 0 && !s.aside && (w?.applied?.at(-1)?.after === s.head || w?.undone === s.head); };
   const row = (x) => {
     const terms = taskTerms(x), s = overall(terms), x0 = terms.findLast((y) => look(y) === s && !y.parent) || terms.find((y) => look(y) === s);
-    const kept = x.list.some((w) => w.accepted) && s === 'done';
-    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? saidBy(x0) || stateText(x0) : s === 'working' ? x0.status.msg || t('正在处理', 'At work') : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : x0.answer || stateText(x0);
-    const crew = [...new Set([...x.list, ...x.copies].flatMap((w) => termsOf(w.id)).filter((y) => y.agent !== 'shell').map((y) => y.agent))];
+    const kept = x.list.some((w) => w.accepted) && s === 'done', here = kept1(x);
+    // A line for what goes on. What is done is only its name.
+    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? saidBy(x0) || stateText(x0) : s === 'working' ? x0.status.msg || t('正在处理', 'At work') : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : here ? t('没上传', 'Not uploaded') : '';
+    const crew = here && s === 'done' ? [] : [...new Set([...x.list, ...x.copies].flatMap((w) => termsOf(w.id)).filter((y) => y.agent !== 'shell').map((y) => y.agent))];
     if (renaming === x.id) {
       const done = (save) => { if (renaming !== x.id) return; renaming = null; const name = input.value.trim(); if (save && name && name !== x.name) act(null, () => editTask(x, { name })); render(); };
       const input = h('input', { className: 'rename', value: x.name, maxLength: 60, 'aria-label': t('名称', 'Name'), onblur: () => done(true), onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) done(true); if (e.key === 'Escape') done(false); } });
-      return h('div', { className: 'it two', 'data-id': x.id }, mark(kept ? 'kept' : s), input);
+      return h('div', { className: 'it two' + (doing ? '' : ' flat'), 'data-id': x.id }, mark(kept ? 'kept' : s), input);
     }
-    return h('button', { type: 'button', oncontextmenu: (e) => taskMenu(e, x), style: `--n:${crew.length}`, className: 'it two' + (terms.some((y) => y.unread) ? ' unread' : ''), title: x.name, 'data-id': x.id, 'aria-current': view.task === x.id ? 'page' : null, onclick: () => openTask(x.id) }, mark(kept ? 'kept' : s),
-      h('span', { className: 'el name' }, x.name), h('time', { className: 'dim' }, x.list[0]?.pinned ? icon('pin') : '', when(x.at)),
-      h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing));
+    return h('button', { type: 'button', oncontextmenu: (e) => taskMenu(e, x), style: `--n:${crew.length}`, className: 'it two' + (doing ? '' : ' flat') + (terms.some((y) => y.unread) ? ' unread' : ''), title: [x.name, placeOf(x.repo?.scratch ? null : x.repo), when(new Date(last(x)).toISOString())].filter(Boolean).join('\n'), 'data-id': x.id, 'aria-current': view.task === x.id ? 'page' : null, onclick: () => openTask(x.id) }, mark(kept ? 'kept' : s),
+      h('span', { className: 'el name' }, x.name), h('span', { className: 'dim el of1' }, x.list[0]?.pinned ? icon('pin') : '', only ? when(new Date(last(x)).toISOString()) : x.repo?.scratch ? '' : placeOf(x.repo)),
+      doing ? [h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing)] : '');
   };
   // What is only here, or only there, in a number next to the folder.
   const syncMark = (r) => { const s = syncOf(r), up = s?.name && s.up && !s.aside, down = s?.name && s.down; return up || down ? h('button', { type: 'button', className: 'upn', title: [down ? t(`${hosted(s)} 上有 ${s.down} 个新提交`, `${s.down} new on ${hosted(s)}`) : '', up ? t(`有 ${s.up} 个提交还没上传到 ${hosted(s)}`, `${s.up} not uploaded to ${hosted(s)}`) : ''].filter(Boolean).join('\n'), onclick: () => syncDialog(r) }, down ? `↓${s.down}` : '', up ? `↑${s.up}` : '') : ''; };
-  const loose = list.filter((x) => x.repo?.scratch).reverse(), none = (text) => h('p', { className: 'nil' }, text), title = (text) => h('div', { className: 'fd' }, h('span', { className: 'g1' }, text));
+  const none = (text) => h('p', { className: 'nil' }, text), title = (text) => h('div', { className: 'fd' }, h('span', { className: 'g1' }, text));
   const panels = {
-    waiting: () => [h('div', { className: 'fd' }, h('span', { className: 'g1' }, t('等你处理', 'Waiting for you')), button('gear', t('通知设置', 'Notifications'), notifyDialog, { className: 'ib keep1' })), calls.length ? calls.slice().reverse().map(row) : none(t('现在没有要你处理的事。', 'Nothing waits for you.')), news.length ? [title(t('有新结果', 'New results')), news.slice().reverse().map(row)] : ''],
+    waiting: () => [h('div', { className: 'fd' }, h('span', { className: 'g1' }, t('等你处理', 'Waiting for you')), button('gear', t('通知设置', 'Notifications'), () => settings('notify'), { className: 'ib keep1' })), calls.length ? calls.slice().reverse().map(row) : none(t('现在没有要你处理的事。', 'Nothing waits for you.')), news.length ? [title(t('有新结果', 'New results')), news.slice().reverse().map(row)] : ''],
     away: () => [title(t('已归档', 'Archived')), away.length ? away.map(row) : none(t('还没有归档的对话。右键点一个对话，可以把它收到这里。', 'Nothing is archived. Right-click a conversation to put it here.'))],
   };
+  // The list is in the order in which one may need it: what waits, what goes on,
+  // and then by the day.
+  const mine = list.filter((x) => !only || (only === SCRATCH ? x.repo?.scratch : x.repo === only)).sort((a, b) => last(b) - last(a));
+  const today = new Date().setHours(0, 0, 0, 0), groups = [[t('等你处理', 'Waiting for you'), []], [t('正在工作', 'At work'), []], [t('置顶', 'Pinned'), []], [t('今天', 'Today'), []], [t('这几天', 'These days'), []], [t('更早', 'Earlier'), []]];
+  for (const x of mine) { const s = overall(taskTerms(x)), at = last(x); groups[s === 'blocked' ? 0 : s === 'working' ? 1 : x.list[0]?.pinned ? 2 : at >= today ? 3 : at >= today - 6 * 864e5 ? 4 : 5][1].push(x); }
+  const repos = state.repos.filter((r) => !r.scratch), pickOnly = (id) => () => { localStorage.only = id; render(); };
+  const choose = (e) => menuOf(e.currentTarget, [[only ? '' : 'kept', t('全部对话', 'All conversations'), pickOnly('')], ...repos.map((r) => [only === r ? 'kept' : state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), pickOnly(r.id)]), list.some((x) => x.repo?.scratch) && [only === SCRATCH ? 'kept' : 'chat', t('不用文件夹的', 'Without a folder'), pickOnly(SCRATCH)]]);
   paint(side, h('div', { className: 'tree' }, panels[panel] ? panels[panel]() : [
-    h('button', { type: 'button', className: 'it', 'aria-current': view.page === 'new' ? 'page' : null, onclick: () => go('new') }, icon('plus'), h('span', { className: 'g1' }, t('新对话', 'New conversation')), h('kbd', { className: 'x' }, 'N')),
-    loose.length ? [h('div', { className: 'fd' }, icon('chat'), h('span', { className: 'g1' }, t('对话', 'Conversations')), button('plus', t('新对话，不用文件夹', 'New conversation without a folder'), () => newIn(SCRATCH))), loose.map(row)] : '',
-    state.repos.filter((r) => !r.scratch).map((r) => [h('div', { className: 'fd', title: r.path, oncontextmenu: (e) => folderMenu(e, r) }, icon('fold'), h('span', { className: 'g1 el' }, r.name), syncMark(r), button('gear', t(`${r.name} 的设置`, `Settings of ${r.name}`), () => repoSettings(r)), button('plus', t(`在 ${r.name} 里开始新对话`, `New conversation in ${r.name}`), () => newIn(r.id))),
-      list.filter((x) => x.repo === r).reverse().map(row)]),
-    h('button', { type: 'button', className: 'it addf', onclick: repoDialog }, icon('fold'), h('span', {}, t('添加文件夹', 'Add folder'))),
-  ]),
-  state.accounts?.length ? quota() : '', h('footer', {}, mark(online ? 'done' : 'error'), h('span', {}, online ? t('引擎在线', 'Engine online') : t('已断开', 'Offline')), h('span', { className: 'g1' }), h('span', {}, busy ? t(`${busy} 个在工作`, `${busy} at work`) : '')));
+    h('button', { type: 'button', className: 'it', 'aria-current': view.page === 'new' ? 'page' : null, onclick: () => (only ? newIn(only.id || SCRATCH) : go('new')) }, icon('plus'), h('span', { className: 'g1' }, t('新对话', 'New conversation')), h('kbd', { className: 'x' }, 'N')),
+    list.length ? h('div', { className: 'fd only1', oncontextmenu: (e) => (only?.id ? folderMenu(e, only) : e.preventDefault()) }, h('button', { type: 'button', className: 'pill', title: t('只看哪个仓库的对话', 'Whose conversations'), onclick: choose }, only ? icon(only === SCRATCH ? 'chat' : state.sync?.[only.id]?.page ? 'github' : 'fold') : '', h('span', { className: 'el' }, only ? (only === SCRATCH ? t('不用文件夹的', 'Without a folder') : placeOf(only)) : t('全部对话', 'All conversations')), icon('pick')), h('span', { className: 'g1' }), only?.id ? [syncMark(only), button('gear', t(`${only.name} 的设置`, `Settings of ${only.name}`), () => repoSettings(only))] : '') : '',
+    groups.map(([name, l]) => (l.length ? [h('div', { className: 'gd' }, name), l.map(row)] : '')),
+    mine.length || !only ? '' : none(t('这里还没有对话。', 'No conversations here yet.')),
+  ]), quota());
   side.querySelector('.tree').scrollTop = scroll;
 }
 
@@ -2912,11 +3040,12 @@ function render() {
   board.hidden = view.page !== 'home';
   fresh.hidden = view.page !== 'new';
   work.hidden = view.page !== 'task';
-  head.hidden = view.page === 'new';
+  if (view.page === 'new' && head.firstChild) head.replaceChildren();
   if (view.page === 'home') renderHome();
   if (view.page === 'new') { fresh.firstChild.textContent = t('想让它们做什么？', 'What should they do?'); start.draw(); }
   if (view.page === 'task') renderTask(task_());
   if (accountsBox) drawAccounts();
+  settingsBox?.draw();
   syncPanes();
   // Who has never seen the page gets shown around, unless somebody is at work.
   if (!guide.first) guide.hint(); else if (!state.terminals.length) guide.tour(); else guide.later();
@@ -2925,7 +3054,7 @@ function render() {
 setInterval(() => { if (view.page === 'task' && state && !document.hidden) for (const m of members()) if (m.x && shown(m)) for (const [x, key] of [[m.x, m.key], ...crewOf(m.x).map(({ y }) => [y, y.id])]) if (look(x) === 'working') talks.get(key)?.load(); }, 1500);
 const guide = makeGuide({ h, t, icon, state: () => state, go, dialog, toast, isMac });
 let breadth = '';
-new ResizeObserver(() => { const now = panesRow.clientWidth < 760 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
+new ResizeObserver(() => { const now = panesRow.clientWidth < 820 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
 addEventListener('focus', render);
 document.documentElement.lang = lang;
 if (localStorage.token) connect(); else showLogin();

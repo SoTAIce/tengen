@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -280,6 +281,33 @@ func Merge(repo, branch, base string) error {
 	}
 	return nil
 }
+
+// Files lists what is in a working tree, without what git ignores and without
+// what is deleted. more is true if there are too many to show.
+func Files(dir string) (files []string, more bool, err error) {
+	all, err := list(dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, false, err
+	}
+	gone, err := list(dir, "ls-files", "-z", "--deleted")
+	if err != nil {
+		return nil, false, err
+	}
+	slices.Sort(all)
+	slices.Sort(gone)
+	for _, f := range slices.Compact(all) {
+		if _, no := slices.BinarySearch(gone, f); no {
+			continue
+		}
+		if len(files) == mostFiles {
+			return files, true, nil
+		}
+		files = append(files, f)
+	}
+	return files, false, nil
+}
+
+const mostFiles = 20000
 
 // Diff compares the working tree, untracked files included, with the point
 // where it left base. An empty base means HEAD.
