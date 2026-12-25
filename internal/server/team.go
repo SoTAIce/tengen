@@ -880,6 +880,8 @@ func (h *Hub) TellHelper(id, text string) error {
 		return errors.New("the agent waits for an answer first")
 	case x.Compacting:
 		return errCompacting
+	case agent.IsCommand(text) && (x.Question != "" || x.Running && x.Status.State == status.Working):
+		return errors.New("it takes commands only when its present work is done")
 	}
 	inform := func(news string) {
 		if !isLead(lead) {

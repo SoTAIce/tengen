@@ -383,6 +383,23 @@ func (t *talk) answer(s string, more bool) {
 // What the CLI itself adds to the conversation in the name of the user.
 var added = regexp.MustCompile(`^(<(command-|local-command-|bash-|task-notification|system-reminder)|\[Request interrupted)`)
 
+// A command of Claude Code that the model works on, as it is written down. Those
+// that the CLI answers itself have the name first, except for a goal.
+var ordered = regexp.MustCompile(`^(?:<command-message>[^<]*</command-message>\s*<command-name>(/[^<]+)</command-name>|<command-name>(/goal)</command-name>\s*<command-message>[^<]*</command-message>)(?:\s*<command-args>([\s\S]*?)</command-args>)?`)
+
+// commandOf is what the user typed for it, or empty.
+func commandOf(s string) string {
+	m := ordered.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	args := strings.TrimSpace(m[3])
+	if m[2] != "" && (args == "" || slices.Contains([]string{"clear", "stop", "off", "reset", "none", "cancel"}, args)) {
+		return "" // it shows or ends the goal
+	}
+	return strings.TrimSpace(m[1] + m[2] + " " + args)
+}
+
 func claude(next lines) ([]Turn, error) {
 	var t talk
 	current, seen := "", counter{}
@@ -440,8 +457,8 @@ func claude(next lines) ([]Turn, error) {
 				}
 			}
 		case "user": // tool results have no text
-			if !added.MatchString(s) {
-				t.ask(l.UUID, s, l.Timestamp)
+			if order := commandOf(s); order != "" || !added.MatchString(s) {
+				t.ask(l.UUID, cmp.Or(order, s), l.Timestamp)
 				cut = false
 			} else if strings.HasPrefix(s, "[Request interrupted") {
 				cut = true
@@ -650,6 +667,7 @@ func codex(next lines) ([]Turn, error) {
 	var total Tokens
 	started, busy := false, false // a request, and whether what it is about is known
 	cut, was := false, false      // it ended before it was done
+	review := ""                  // the turn that is about to begin as one
 	err := each(next, func(l codexLine) {
 		p := l.Payload
 		if l.Type == "compacted" {
@@ -694,8 +712,13 @@ func codex(next lines) ([]Turn, error) {
 			}
 		case "item_completed":
 			switch it := p.Item; it.Type {
+			case "EnteredReviewMode": // by its command. The work itself has another id, which the conversation does not know
+				review = cmp.Or(p.TurnID, turn)
 			case "UserMessage":
-				if s := text(it.Content); busy {
+				if s := text(it.Content); review != "" {
+					t.ask(review, "/review "+s, l.Timestamp)
+					review = ""
+				} else if busy {
 					t.heard(s)
 				} else {
 					t.ask(cmp.Or(p.TurnID, turn), s, l.Timestamp)

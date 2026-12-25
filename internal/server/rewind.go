@@ -859,7 +859,7 @@ func (h *Hub) forkBefore(ctx context.Context, t store.Terminal, before string) (
 		if e != nil {
 			return t, e
 		}
-		next.SessionID, err = h.agents.ForkCodex(ctx, t.SessionID, before, w.Path, env)
+		next.SessionID, err = h.agents.ForkCodex(ctx, t.SessionID, before, turns[i-1].ID, w.Path, env)
 	case "antigravity":
 		next.SessionID, err = h.forkAgy(ctx, t, turns[i:])
 		if err == nil {

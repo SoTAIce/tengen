@@ -197,6 +197,8 @@ type Terminal struct {
 	Asides      []Aside    `json:"asides,omitempty"`     // questions beside the work, the latest ones
 	CompactAt   int        `json:"compactAt,omitempty"`  // at how many tokens it makes a summary by itself, 0 for what its CLI does
 	CompactSet  int        `json:"compactSet,omitempty"` // the same, as it was started with
+	Effort      string     `json:"effort,omitempty"`     // how much it thinks, empty for what its CLI does
+	EffortSet   string     `json:"effortSet,omitempty"`  // the same, as it was started with
 	Dirs        []string   `json:"dirs,omitempty"`       // other folders it was started with
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`

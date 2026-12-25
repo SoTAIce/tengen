@@ -116,7 +116,9 @@ agent 不能上传靠的是 `gitx.Guard`：启动时写一份 Git 设置，用 `
 
 `internal/server/aside.go`。Claude Code 和 Antigravity 的 `/btw` 答案不写进会话记录，只显示在画面上，所以 `internal/term/aside.go` 从画面读出来，放不下时临时把行数调高，读完按 Esc 关掉；只有确认画面上是这个答案才按，否则会停掉工作。Codex 的 `/side` 会占住之后的输入，因此改用 `codex exec fork --ephemeral`，只读、不留记录。
 
-上下文用量取自会话记录里最后一次请求（Claude Code、Codex）和状态上报（Antigravity）。压缩就是输入各家自己的 `/compact`：正在工作的先按 Esc 停下，等记录里出现压缩完成，再让它接着做。这段时间状态会短暂变成空闲，引擎不把它当作做完。自动压缩的上限在启动时用参数传入。
+上下文用量取自会话记录里最后一次请求（Claude Code、Codex）和状态上报（Antigravity）。压缩就是输入各家自己的 `/compact`：正在工作的先按 Esc 停下，等记录里出现压缩完成，再让它接着做。这段时间状态会短暂变成空闲，引擎不把它当作做完。自动压缩的上限和思考深度都在启动时用参数传入，所以改了以后，空着的会先停下，下一条消息再用新的设定打开。
+
+各家自己的命令（`web/app.js` 的 `ownOrders`）原样输入。Codex 会把启动参数里的命令当成普通的话，所以它没在运行时，先打开再输入。换给另一家时，之前的对话要一起交接，命令放在里面不起作用，改用意思相同的一句话。Claude Code 把命令记成 `<command-name>`，Codex 的 `/review` 在记录里没有开始标记，`internal/result` 把它们都认作一轮；退回到 `/review` 之前时，改用它前一轮的结尾来分叉。
 
 `internal/server/stuck.go` 每分钟看一次正在工作的会话记录有没有变化；在等帮手、等回答或有子代理时不算。
 

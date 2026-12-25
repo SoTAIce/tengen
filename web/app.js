@@ -163,6 +163,7 @@ function explain(s) {
     [/another program is using files of this conversation/, () => t('有文件正被别的程序占用。关掉打开了这些文件的程序再试，现在什么都没有变。', 'Another program holds files of this conversation. Close it and try again. Nothing has changed.')],
     [/^the lead is at work with its files/, () => t('负责人正在用这些文件干活，先停下它。', 'The lead is at work with these files. Stop it first.')],
     [/^the one it works for is at work with its files/, () => t('它的上级正在用这些文件干活，等上级停下再试。', 'The one it works for is at work with these files. Try again when that one rests.')],
+    [/^it takes commands only when its present work is done/, () => t('它正在干活，等它做完手上的事再用命令。', 'It is at work. Use commands when it is done with that.')],
     [/^the lead waits for an answer first/, () => t('负责人在等你回答，先处理那个提示。', 'The lead waits for your answer. Deal with that first.')],
     [/^its own helpers have done more since then/, () => t('它自己的帮手之后又做过别的活，只能从它的第一件活开始重做。', 'Its own helpers have done more since then. Have it begin again from its first task.')],
     [/^it is not known how things were when this began/, () => t('没有存下它接这件活时的样子（旧版本里开始的，或文件太多），不能重做。可以直接告诉它要改什么。', 'How things were when this began was not kept, because it was in an older version or there were too many files. Tell it what to change instead.')],
@@ -856,15 +857,17 @@ class Mention {
     text.addEventListener('keydown', (e) => {
       if (!this.open || e.isComposing || e.keyCode === 229) return;
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (step) { this.now = (this.now + step + this.list.length) % this.list.length; this.draw(); } else if (e.key === 'Enter' && this.list[this.now].name && !this.list[this.now].more && this.word.slice(1).toLowerCase() === this.list[this.now].name) return this.close(); else if (e.key === 'Enter' && !e.shiftKey || e.key === 'Tab') this.pick(this.list[this.now]); else if (e.key === 'Escape') this.close(); else return;
+      if (step) { this.now = (this.now + step + this.list.length) % this.list.length; this.draw(); } else if (e.key === 'Enter' && this.list[this.now].name && !this.list[this.now].value && !this.list[this.now].more && !this.list[this.now].args && this.word.slice(1).toLowerCase() === this.list[this.now].name) return this.close(); else if (e.key === 'Enter' && !e.shiftKey || e.key === 'Tab') this.pick(this.list[this.now], e.key === 'Tab'); else if (e.key === 'Escape') this.close(); else return;
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
   }
   look() {
-    const orders = this.box.orders?.() || [], o = orders.length && this.box.text.value.match(/^[/／](\w*)$/);
+    const orders = this.box.orders?.() || [], o = orders.length && this.box.text.value.match(/^[/／]([\w-]*)(?:\s+(\S*))?$/);
     if (o) {
-      this.list = orders.filter((p) => p.name.startsWith(o[1].toLowerCase()));
+      // Behind a command with a few choices come these.
+      const of = o[2] != null && orders.find((p) => p.args && p.name === o[1].toLowerCase());
+      this.list = o[2] == null ? orders.filter((p) => p.name.startsWith(o[1].toLowerCase())) : of ? of.args.filter(([v]) => v.startsWith(o[2].toLowerCase())).map(([v, hint]) => ({ name: of.name, value: v, agent: of.agent, label: v, hint })) : [];
       this.word = o[0];
       if (!this.list.length) return this.close();
       this.now = 0;
@@ -884,18 +887,26 @@ class Mention {
   draw() {
     if (!this.open) this.el.showPopover();
     this.open = true;
-    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, p.name ? '' : agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member || p.name ? '' : roomMark(p.agent))), this.list[0].name ? h('p', { className: 'dim atn' }, t(`其他 / 命令会原样交给 ${agentName(this.list[0].agent)}`, `Other / commands go to ${agentName(this.list[0].agent)} as they are`)) : '');
+    const first = this.list[0], own = first.value ? -1 : this.list.findIndex((p) => p.own); // where the commands of its CLI begin
+    paint(this.el, this.list.flatMap((p, i) => [i === own ? h('p', { className: 'dim atn own1' }, agentIcon(p.agent), agentName(p.agent)) : '', h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, p.name ? '' : agentIcon(p.agent), h('b', { className: 'el' + (p.name ? ' cmd1' : '') }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member || p.name ? '' : roomMark(p.agent))]).filter(Boolean));
+    this.el.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
     const box = this.box.el.getBoundingClientRect(), [top, bottom] = caretLine(this.box.text), up = top > Math.min(330, innerHeight - bottom);
     Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : bottom + 6 + 'px', bottom: up ? innerHeight - top + 6 + 'px' : 'auto' });
   }
   close() { if (this.open && this.el.isConnected) this.el.hidePopover(); this.open = false; }
-  pick(p) {
+  pick(p, only) {
+    if (p.value) {
+      this.box.value = `/${p.name} ${p.value}`;
+      this.close();
+      this.box.focus();
+      return only || this.box.el.requestSubmit();
+    }
     if (p.name) {
-      this.box.text.value = '/' + p.name + (p.more ? ' ' : '');
+      this.box.text.value = '/' + p.name + (p.more || p.args ? ' ' : '');
       this.close();
       this.box.grow();
       this.box.text.dispatchEvent(new Event('input'));
-      this.close(); // it is written in full now
+      if (!p.args) this.close(); // it is written in full now
       return this.box.focus();
     }
     const { text } = this.box, end = text.selectionStart, from = end - this.word.length;
@@ -1489,7 +1500,7 @@ class Talk {
     this.box = new Box(() => this.send(), 1);
     this.box.words = () => this.words();
     this.box.people = (word) => this.people(word);
-    this.box.orders = () => ordersOf(this.x);
+    this.box.orders = () => { const to = this.box.to, whom = to?.member ? state.terminals.find((z) => z.id === to.member) : to ? null : this.x; return ordersOf(whom, whom === this.x && !this.child ? this : null); };
     this.write = fold(true, this.box.el);
     this.foot = h('div', { className: 'cp' + (this.child ? ' slim' : '') }, this.calls, this.queue, this.asks, this.write);
     this.chat = h('div', { className: 'face chat' }, wrap, this.foot);
@@ -1544,13 +1555,16 @@ class Talk {
 
   async send() {
     let { to, text } = this.box.letter;
-    const order = text.match(/^[/／](btw|compact)(?=\s|$)\s*([\s\S]*)$/i), whom = to?.member ? state.terminals.find((z) => z.id === to.member) : to ? null : this.x;
-    if (order && whom && ordersOf(whom).length) {
-      const [, name, rest] = order;
-      if (name.toLowerCase() === 'btw' && !rest.trim()) return toast(t('在 /btw 后面写上要问的话', 'Write your question behind /btw'), true);
-      if (await act(null, () => (name.toLowerCase() === 'btw' ? askBeside(whom, rest.trim()) : compact(whom, rest.trim())))) { this.box.value = ''; this.box.address(null); this.follow.back(); if (whom !== this.x && whom.parent) openHelper(whom.id); render(); }
+    const m = text.match(/^[/／]([\w-]+)(?:\s+([\s\S]*))?$/), whom = to?.member ? state.terminals.find((z) => z.id === to.member) : to ? null : this.x;
+    const order = m && ordersOf(whom, whom === this.x && !this.child ? this : null).find((p) => p.name === m[1].toLowerCase()), rest = m?.[2]?.trim() || '';
+    if (order?.more && !rest) return toast(order.more, true);
+    if (order?.run || order?.end && /^clear$/i.test(rest)) {
+      const done = await act(null, async () => (order.run ? order.run(rest) : order.end()));
+      if (done === 'kept') return;
+      if (done) { this.box.value = ''; this.box.address(null); if (order.shows) { this.follow.back(); if (whom !== this.x && whom.parent) openHelper(whom.id); } render(); }
       return;
     }
+    if (order) text = `/${order.name}${rest || order.usual ? ' ' + (rest || order.usual) : ''}`;
     if (/^／\w/.test(text)) text = '/' + text.slice(1);
     const named = mentioned(text, this.people('*'));
     // With more than one name the lead hands out the parts.
@@ -1599,7 +1613,9 @@ class Talk {
       await api('POST', `/terminals/${this.child}/say`, { text });
       if (!busy) this.sent = { text, after }; // otherwise the record of the team shows it
     } else {
-      const c = this.choice, queued = busy && this.changes(c);
+      const c = this.choice, queued = busy && (this.changes(c) || isOrder(text));
+      // Another agent gets it with all that was said before, where a command would be nothing but a word.
+      if (c.agent !== x.agent && isOrder(text)) { const [, name, rest] = text.match(/^\/(\S+)\s*([\s\S]*)$/), own = ownOrders(c.agent).find((p) => p.name === name); if (own) text = rest && rest !== own.usual ? own.words + '\n' + rest : own.words; }
       await api('POST', `/workspaces/${this.ws}/chat`, { text, ...c });
       this.picked = null;
       view.sel = null; // something new begins, so the page follows it
@@ -2333,10 +2349,52 @@ function askCard(y) {
 
 // ---------- beside the work ----------
 
-// ordersOf are the commands with a slash that Tengen carries out itself.
-const ordersOf = (x) => (!x || !['claude', 'codex', 'antigravity'].includes(x.agent) ? [] : [
-  { name: 'btw', agent: x.agent, more: true, label: '/btw', hint: t('顺便问一句，不打断它，也不进入对话', 'Ask on the side, without disturbing its work') },
-  { name: 'compact', agent: x.agent, label: '/compact', hint: t('压缩上下文，腾出空间', 'Summarize its context to make room') }]);
+// isOrder tells a command for a CLI from the path of a file, like IsCommand in Go.
+const isOrder = (text) => /^\/[a-z][a-z-]*(\s|$)/.test(text);
+// ownOrders are commands of the CLIs that save work and open no menu there. words
+// say the same to an agent that is only now called in.
+const ownOrders = (agent) => [
+  { name: 'goal', more: t('在 /goal 后面写上要做到什么程度', 'Write what is to be achieved behind /goal'), hint: t('定一个目标，做到完成为止', 'Set a goal, and it works until that is reached'), words: t('把下面的目标做到完全完成为止，中途不要停下来：', 'Work until this goal is completely reached, without stopping on the way:') },
+  ...({
+    claude: [{ name: 'code-review', hint: t('检查这次的改动有没有错', 'Look for bugs in the changes'), words: t('检查这次的改动，找出会出错的地方。', 'Review the changes and look for bugs.') },
+      { name: 'simplify', hint: t('把改过的代码理顺、去掉多余的', 'Clean up the changed code'), words: t('把这次改过的代码理顺，去掉重复和多余的部分，功能保持不变。', 'Clean up the changed code without changing what it does.') },
+      { name: 'verify', hint: t('真的运行一遍，确认改动有效', 'Run it to see that the change works'), words: t('真的运行一遍，确认这次的改动有效。', 'Run it to see that the change works.') }],
+    codex: [{ name: 'review', hint: t('检查这次的改动有没有错', 'Look for bugs in the changes'), usual: t('检查这个分支相对原分支的全部改动，包括还没提交的，找出会出错的地方', 'Review all changes of this branch against the one it came from, also those that are not committed, and look for bugs'), words: t('检查这次的改动，找出会出错的地方。', 'Review the changes and look for bugs.') }],
+    antigravity: [{ name: 'grill-me', more: t('在 /grill-me 后面写上想做的事', 'Write what you have in mind behind /grill-me'), hint: t('动手前先把需求问清楚', 'It asks until the plan is clear'), words: t('先别动手，一个一个问我问题，把需求问清楚：', 'Do not begin yet. Ask me one question after the other until the plan is clear:') }],
+  })[agent] || []].map((p) => ({ ...p, agent, own: true, label: '/' + p.name }));
+const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
+const usualWord = /^(default|auto|reset|默认|0)$/i;
+// ordersOf are the commands with a slash for x. Those with run are carried out by
+// Tengen itself. talk is the conversation if they are for the agent it is with:
+// then the model that is chosen there counts, and more can be done.
+function ordersOf(x, talk) {
+  if (!x || !['claude', 'codex', 'antigravity'].includes(x.agent)) return [];
+  const c = talk ? talk.choice : { agent: x.agent }, set = c.agent === x.agent && ['claude', 'codex'].includes(x.agent), room = x.context?.room || 1e6;
+  const later = () => (look(x) === 'working' ? t('，它下次启动时生效', ', from its next start on') : t('，下一条消息起生效', ', from the next message on'));
+  const now = x.compactAt || x.context?.at, steps = [100, 150, 200, 300, 400, 600, 800].filter((k) => k * 1000 < room).map((k) => [k + 'k', x.compactAt === k * 1000 ? t('现在的设定', 'Set now') : '']);
+  const general = [
+    { name: 'btw', more: t('在 /btw 后面写上要问的话', 'Write your question behind /btw'), shows: true, hint: t('顺便问一句，不打断它，也不进入对话', 'Ask on the side, without disturbing its work'), run: (rest) => askBeside(x, rest) },
+    { name: 'compact', shows: true, hint: x.agent === 'claude' ? t('压缩上下文，后面可以写要保留什么', 'Summarize its context. Add what to keep') : t('压缩上下文，腾出空间', 'Summarize its context to make room'), run: (rest) => compact(x, rest) },
+    set && { name: 'autocompact', args: [...steps, ['default', x.compactAt ? t('按工具默认', 'As usual') : t('按工具默认，现在的设定', 'As usual, set now')]], hint: t('上下文到多少自动压缩', 'When its context is summarized by itself') + (now ? t(`，现在 ${short(now)}`, `, now ${short(now)}`) : ''), run: async (rest) => {
+      const m = rest.toLowerCase().replace(/[,，\s]/g, '').match(/^(\d+(?:\.\d+)?)([km万]?)$/), at = usualWord.test(rest) ? 0 : m ? Math.round(m[1] * ({ k: 1e3, m: 1e6, 万: 1e4 }[m[2]] || 1)) : NaN;
+      if (!(at === 0 || at >= 1e5 && at <= 2e6)) { toast(t('写成 /autocompact 200k 这样，最少 100k，default 是按工具默认', 'Write it like /autocompact 200k. The least is 100k, and default is as usual'), true); return 'kept'; }
+      await api('PUT', `/terminals/${x.id}/compact`, { at });
+      toast((at ? t(`${gap(roleName(x)).trimStart()}到 ${short(at)} 时自动压缩`, `${roleName(x)} summarizes at ${short(at)}`) : t(`${gap(roleName(x)).trimStart()}按工具默认自动压缩`, `${roleName(x)} summarizes as usual`)) + later());
+    } },
+    set && { name: 'effort', args: [...EFFORTS[x.agent].map((v) => [v, x.effort === v ? t('现在的设定', 'Set now') : '']), ['default', x.effort ? t('按工具默认', 'As usual') : t('按工具默认，现在的设定', 'As usual, set now')]], hint: t('思考多深，只管这个对话', 'How much it thinks, here only') + (x.effort ? t(`，现在 ${x.effort}`, `, now ${x.effort}`) : ''), run: async (rest) => {
+      const v = usualWord.test(rest) ? '' : rest.toLowerCase();
+      if (v && !EFFORTS[x.agent].includes(v) || !rest) { toast(t(`可以选 ${EFFORTS[x.agent].join('、')}，或 default`, `Choose ${EFFORTS[x.agent].join(', ')} or default`), true); return 'kept'; }
+      await api('PUT', `/terminals/${x.id}/effort`, { effort: v });
+      toast((v ? t(`${gap(roleName(x)).trimStart()}的思考深度改为 ${v}`, `${roleName(x)} thinks with effort ${v}`) : t(`${gap(roleName(x)).trimStart()}的思考深度按工具默认`, `${roleName(x)} thinks as usual`)) + later());
+    } },
+    talk && { name: 'model', hint: t('换下一条消息用的型号', 'Choose the model for the next message'), run: () => { setTimeout(() => talk.box.right.querySelector('.pill:not(.plan)')?.click()); } },
+    talk && !x.team?.length && canPlan(c.agent) && { name: 'plan', more: t('在 /plan 后面写上要做的事', 'Write what is to be done behind /plan'), shows: true, hint: t('先只出计划，你同意了再动手', 'Only a plan until you approve'), run: (rest) => { talk.picked = { ...c, plan: true }; return talk.say(rest); } },
+  ];
+  const own = ownOrders(c.agent), goal = own.find((p) => p.name === 'goal');
+  // To give a goal up it has to stop first. Antigravity then has none any more.
+  if (c.agent === x.agent) goal.end = async () => { if (look(x) === 'working') { await api('POST', `/terminals/${x.id}/interrupt`); for (let i = 0; i < 40 && look(state.terminals.find((y) => y.id === x.id) || x) === 'working'; i++) await new Promise((r) => setTimeout(r, 200)); } if (x.agent !== 'antigravity') await api('POST', x.parent ? `/terminals/${x.id}/say` : `/workspaces/${x.workspaceId}/chat`, { text: '/goal clear' }); toast(t('目标已取消', 'The goal is given up')); };
+  return [...general.filter(Boolean).map((p) => ({ ...p, agent: x.agent, label: '/' + p.name })), ...own];
+}
 const askBeside = (x, text) => api('POST', `/terminals/${x.id}/aside`, { text });
 const compact = (x, keep = '') => api('POST', `/terminals/${x.id}/compact`, { keep });
 
@@ -2350,32 +2408,34 @@ function fullness(x) {
   const c = x.context, to = c?.at || c?.room;
   return c && to ? Math.min(100, Math.round(100 * c.used / to)) : null;
 }
-// gauge shows that as a ring, which opens what can be done about it. Inside of a
-// button it cannot be one itself.
+// gauge shows that as a ring. What it means comes up when one points at it.
 function gauge(x, small) {
   if (x.compacting) return h('span', { className: 'gauge', title: t('正在压缩上下文', 'Summarizes its context') }, mark('working', '', x.agent), small ? '' : h('span', { className: 'dim' }, t('正在压缩', 'Summarizing')));
   if (!x.context) return '';
-  const n = fullness(x), about = t('上下文', 'Context') + ' ' + (n == null ? short(x.context.used) : n + '%');
-  const open = (e) => { e.stopPropagation(); e.preventDefault(); contextMenu(e.currentTarget, x.id); };
-  return h(small ? 'span' : 'button', { ...(small ? { role: 'button', tabIndex: 0, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') open(e); } } : { type: 'button' }), className: 'gauge' + (n >= 90 ? ' red' : n >= 75 ? ' amb' : ''), title: about, 'aria-label': about, onclick: open },
-    h('i', { className: 'ring', style: `--n:${n ?? 0}` }), h('span', {}, n == null ? short(x.context.used) : n + '%'));
+  const n = fullness(x);
+  return h('span', { className: 'gauge' + (n >= 90 ? ' red' : n >= 75 ? ' amb' : ''), 'data-id': x.id, role: 'img', ...(small ? {} : { tabIndex: 0 }), 'aria-label': t(`${gap(roleName(x)).trimStart()}的上下文：`, `${roleName(x)}, context: `) + filled(x).join(t('，', ', ')) }, h('i', { className: 'ring', style: `--n:${n ?? 0}` }), h('span', {}, n == null ? short(x.context.used) : n + '%'));
 }
-function contextMenu(anchor, id) {
-  const x = state.terminals.find((y) => y.id === id), c = x.context, n = fullness(x), s = look(x), can = ['claude', 'codex'].includes(x.agent);
-  const keepIn = x.agent === 'claude' ? h('input', { type: 'text', placeholder: t('要特别保留什么？可以不填', 'Anything to keep in particular? Optional'), 'aria-label': t('要特别保留什么', 'What to keep') }) : null;
-  const go = h('button', { type: 'button', className: 'btn p', disabled: s === 'blocked', onclick: async (e) => { if (await act(e.currentTarget, () => compact(x, keepIn?.value.trim() || ''))) el.hidePopover(); } }, t('现在压缩', 'Summarize now'));
-  const steps = [100, 150, 200, 300, 400, 600, 800].filter((k) => k * 1000 < (c.room || 1e6)).map((k) => k * 1000);
-  const auto = can ? h('label', { className: 'ctxa' }, h('span', {}, t('到多少时自动压缩', 'Summarize by itself at')), h('select', { onchange: (e) => act(null, () => api('PUT', `/terminals/${x.id}/compact`, { at: +e.target.value }), look(x) === 'working' ? t('记下了，它下次启动时生效', 'Noted. It applies when it starts the next time') : t('下一条消息起生效', 'It applies from the next message on')) },
-    h('option', { value: 0, selected: !x.compactAt }, t('按工具默认', 'As usual')), [...new Set([...steps, ...(x.compactAt ? [x.compactAt] : [])])].sort((a, b) => a - b).map((k) => h('option', { value: k, selected: x.compactAt === k }, short(k)))))
-    : h('p', { className: 'dim' }, t(`什么时候自动压缩由 ${agentName(x.agent)} 决定。`, `${agentName(x.agent)} decides by itself when it does that.`));
-  const el = popup(anchor, 'ctxm', h('header', {}, h('b', {}, roleName(x)), h('span', { className: 'dim' }, t('的上下文', 'context'))),
-    h('div', { className: 'bar1' + (n >= 90 ? ' red' : n >= 75 ? ' amb' : '') }, h('i', { style: `width:${n ?? 0}%` })),
-    h('p', {}, t('已用 ', 'Uses '), h('b', {}, short(c.used)), c.at || c.room ? [' / ', short(c.at || c.room)] : '', c.at ? h('span', { className: 'dim' }, t('，到这里会自动压缩', ', where it is summarized by itself')) : ''),
-    keepIn || '', h('div', { className: 'ops' }, go),
-    h('p', { className: 'dim' }, s === 'blocked' ? t('它在等你回答，先处理那个提示。', 'It waits for your answer. Deal with that first.') : s === 'working' ? t('它正在干活：会先停下手上这一步，压缩完自动接着做。', 'It is at work: it pauses its present step and goes on by itself afterwards.') : t('之前的对话会变成一份摘要，文件不受影响。', 'The conversation so far becomes a summary. Files stay as they are.')),
-    auto);
-  return el;
+const filled = (x) => {
+  const c = x.context, n = fullness(x), used = short(c.used);
+  return [n == null ? '' : t(`${n}% 已用（剩余 ${100 - n}%）`, `${n}% used (${100 - n}% left)`), c.at ? t(`已用 ${used}，到 ${short(c.at)} 自动压缩`, `${used} used, summarized at ${short(c.at)}`) : c.room ? t(`已用 ${used}，共 ${short(c.room)}`, `${used} of ${short(c.room)} used`) : t(`已用 ${used}`, `${used} used`)].filter(Boolean);
+};
+const ctxTip = h('div', { className: 'ctxt', role: 'tooltip', popover: 'manual' });
+function showContext(at) {
+  const x = at && state.terminals.find((y) => y.id === at.dataset.id);
+  if (!x?.context) { if (ctxTip.isConnected && ctxTip.matches(':popover-open')) ctxTip.hidePopover(); ctxTip.of = null; return; }
+  const [first, ...more] = filled(x);
+  paint(ctxTip, h('span', { className: 'dim' }, t(`${gap(roleName(x)).trimStart()}的上下文`, `Context of ${roleName(x)}`)), h('b', {}, first), more.map((s) => h('span', {}, s)));
+  (at.closest('dialog') || document.body).append(ctxTip);
+  ctxTip.showPopover();
+  const a = at.getBoundingClientRect(), box = ctxTip.getBoundingClientRect();
+  ctxTip.style.left = Math.max(8, Math.min(a.left + a.width / 2 - box.width / 2, innerWidth - box.width - 8)) + 'px';
+  ctxTip.style.top = (a.top - box.height - 8 > 8 ? a.top - box.height - 8 : a.bottom + 8) + 'px';
+  ctxTip.of = x.id;
 }
+// The ring is drawn again all the time, so the page listens for it.
+for (const kind of ['pointerover', 'focusin']) document.addEventListener(kind, (e) => { const at = e.target.closest?.('.gauge[data-id]'); if (kind === 'focusin' && !at?.matches(':focus-visible')) return; if (at ? ctxTip.of !== at.dataset.id : ctxTip.of) showContext(at); });
+for (const kind of ['pointerdown', 'scroll', 'focusout']) document.addEventListener(kind, (e) => { if (ctxTip.of && !(kind === 'pointerdown' && e.target.closest?.('.gauge[data-id]'))) showContext(null); }, true);
+document.documentElement.addEventListener('pointerleave', () => showContext(null));
 
 // ---------- how a team works together ----------
 
@@ -2426,8 +2486,9 @@ function nodes(node, x, r, sec) {
   el.hidden = !can || !at.length && !r.last;
   if (el.key === key) return el;
   el.key = key;
-  if (!at.length) { paint(el, icon('undo'), h('span', { className: 'lnm dim' }, t('退回到…', 'Go back…')), h('span', { className: 'none1' }, t('帮手交回后，这里会出现圆点，点它就能退回到那一刻', 'A dot comes up here when a helper hands over. Click it to go back to then'))); return el; }
-  paint(el, icon('undo'), h('button', { type: 'button', className: 'lnm link1', title: t('列出整个团队可以退回的位置', 'All moments that the team can go back to'), onclick: () => momentsView(talk()) }, t('退回到…', 'Go back…')),
+  // All moments, also those of the user, are behind the arrow.
+  const all = button('undo', at.length ? t('列出整个团队可以退回的位置', 'All moments that the team can go back to') : t('列出可以退回的位置。帮手交回后，右边会出现圆点，点它就能退回到那一刻', 'All moments to go back to. When a helper hands over, a dot comes up here that goes back to then'), () => momentsView(talk()), { className: 'ib back1' });
+  paint(el, all, h('span'),
     h('span', { className: 'dots' }, at.map((e, i) => { const m = { mark: e.mark, kind: e.kind, helper: e.helper }, who = state.terminals.find((z) => z.id === e.helper), left = `left:max(${at.slice(Math.max(0, i - 5), i + 1).reverse().map((q, k) => `${sec(ms(q.at)).toFixed(1)} / var(--range) * 100% + ${k * 13}px`).join(',')})`; if (!e.mark) return h('span', { className: 'dot1 miss', style: left, title: atMoment(m) + '\n' + t('这一刻没能记下来，退不到这里', 'This moment was not kept, so the team cannot go back to it') }); return h('button', { type: 'button', className: `dot1 ${e.kind} ${who?.agent || ''}`, style: left, title: atMoment(m), 'aria-label': t('退回到', 'Go back to') + ' ' + atMoment(m), onclick: () => backDialog(talk(), m) }); })), h('span', { className: 'num' }), h('span', { className: 'full' }));
   return el;
 }

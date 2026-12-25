@@ -278,6 +278,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("PUT /api/terminals/{id}/compact", handle(func(r *http.Request, in struct{ At int }) (any, error) {
 		return nil, h.SetCompactAt(r.PathValue("id"), in.At)
 	}))
+	api.HandleFunc("PUT /api/terminals/{id}/effort", handle(func(r *http.Request, in struct{ Effort string }) (any, error) {
+		return nil, h.SetEffort(r.PathValue("id"), in.Effort)
+	}))
 	api.HandleFunc("POST /api/terminals/{id}/seen", handle(func(r *http.Request, _ struct{}) (any, error) {
 		h.MarkSeen(r.PathValue("id"))
 		return nil, nil

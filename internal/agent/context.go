@@ -30,6 +30,40 @@ func (r *Registry) CompactArgs(id string, at int) []string {
 // CanCompactAt tells whether the user can choose when that happens.
 func (r *Registry) CanCompactAt(id string) bool { return id == "claude" || id == "codex" }
 
+// EffortArgs let an agent think as much as that. The choice holds for its own
+// conversation, while the command of a CLI for it would change it for all.
+func (r *Registry) EffortArgs(id, effort string) []string {
+	switch {
+	case effort == "":
+	case id == "claude":
+		return []string{"--effort", effort}
+	case id == "codex":
+		return []string{"-c", `model_reasoning_effort="` + effort + `"`}
+	}
+	return nil
+}
+
+// Efforts are what the user can choose from, from little to much.
+func (r *Registry) Efforts(id string) []string {
+	switch id {
+	case "claude":
+		return []string{"low", "medium", "high", "xhigh", "max"}
+	case "codex":
+		return []string{"low", "medium", "high", "xhigh"}
+	}
+	return nil
+}
+
+var command = regexp.MustCompile(`^/[a-z][a-z-]*(\s|$)`)
+
+// IsCommand tells whether a message is a command for the CLI, like /review, and
+// not the path of a file.
+func IsCommand(text string) bool { return command.MatchString(strings.TrimSpace(text)) }
+
+// TypedOnly is true for agents that take a command for an ordinary message when
+// it is given to them at the start.
+func (r *Registry) TypedOnly(id string) bool { return id == "codex" }
+
 // Window tells how many tokens a model of Claude Code can have before it, and at
 // how many the CLI makes a summary. Others report that themselves.
 func (r *Registry) Window(id, model, account string) (room, at int) {

@@ -163,8 +163,9 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	if t.Fresh {
 		return h.beginAgain(t, m, planning)
 	}
-	same := t.Until == "" && slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && t.CompactAt == t.CompactSet && (!x.Running || t.Account == h.agents.Account(t.Agent))
-	if !same && x.Running && x.Status.State == status.Working || x.Compacting {
+	same := t.Until == "" && slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && t.CompactAt == t.CompactSet && t.Effort == t.EffortSet && (!x.Running || t.Account == h.agents.Account(t.Agent))
+	// Its CLI takes commands only when it rests.
+	if (!same || agent.IsCommand(m.Text)) && x.Running && x.Status.State == status.Working || x.Compacting {
 		m.Error = ""
 		defer h.changed()
 		return h.editTerminal(t.ID, func(t *store.Terminal) { t.Queued = &m })

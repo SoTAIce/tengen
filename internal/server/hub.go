@@ -933,6 +933,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
 	start.Extra = append(start.Extra, h.agents.AskFirst(t.Agent, ask)...)
 	start.Extra = append(start.Extra, h.agents.CompactArgs(t.Agent, t.CompactAt)...)
+	start.Extra = append(start.Extra, h.agents.EffortArgs(t.Agent, t.Effort)...)
 	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
 	if start.Delegate && t.Prompt != "" && !t.Briefed {
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
@@ -1010,7 +1011,7 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	delete(h.lastSeen, t.ID)
 	return errors.Join(h.setReady(true, prepared...), h.store.Update(func(d *store.Data) error {
 		if x := store.Find(d.Terminals, func(x *store.Terminal) bool { return x.ID == t.ID }); x != nil {
-			x.Dirs, x.CompactSet = dirs, t.CompactAt
+			x.Dirs, x.CompactSet, x.EffortSet = dirs, t.CompactAt, t.Effort
 		}
 		return nil
 	}))
@@ -1282,7 +1283,31 @@ func (h *Hub) Send(id, text string) error {
 	if t.Prompt = strings.TrimSpace(text); t.Prompt == "" {
 		return errors.New("empty message")
 	}
-	return h.relaunch(t, true)
+	if !h.agents.TypedOnly(t.Agent) || !agent.IsCommand(text) {
+		return h.relaunch(t, true)
+	}
+	t.Prompt = ""
+	if err := h.relaunch(t, true); err != nil {
+		return err
+	}
+	s, err := h.session(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(h.checks, 30*time.Second)
+	defer cancel()
+	if err := h.settled(ctx, id, s); err != nil {
+		return err
+	}
+	return s.Send(text)
+}
+
+// settled waits until an agent that was just opened takes messages.
+func (h *Hub) settled(ctx context.Context, id string, s *term.Session) error {
+	return h.until(ctx, func() bool {
+		x, ok := h.view(id)
+		return !ok || !x.Running || s.Settle(2*time.Second) == nil
+	})
 }
 
 func (h *Hub) relaunch(t store.Terminal, resume bool) error {

@@ -10,14 +10,24 @@ import (
 )
 
 // ForkCodex makes a new conversation with all that was said in another one
-// before a request, and returns its id. This asks no model.
-func (r *Registry) ForkCodex(ctx context.Context, session, before, dir string, env []string) (string, error) {
+// before a request, and returns its id. This asks no model. after is the request
+// that came right before it: Codex does not know where a review began, which its
+// own command starts, but it knows where the one before ended.
+func (r *Registry) ForkCodex(ctx context.Context, session, before, after, dir string, env []string) (string, error) {
+	id, err := r.forkCodex(ctx, session, "beforeTurnId", before, dir, env)
+	if err != nil && after != "" && strings.Contains(err.Error(), "start boundary") {
+		return r.forkCodex(ctx, session, "lastTurnId", after, dir, env)
+	}
+	return id, err
+}
+
+func (r *Registry) forkCodex(ctx context.Context, session, where, turn, dir string, env []string) (string, error) {
 	argv := r.find("codex")
 	if argv == nil {
 		return "", errors.New("codex is not installed")
 	}
 	fork, err := json.Marshal(map[string]any{"id": 2, "method": "thread/fork", "params": map[string]any{
-		"threadId": session, "beforeTurnId": before, "excludeTurns": true, "cwd": dir}})
+		"threadId": session, where: turn, "excludeTurns": true, "cwd": dir}})
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +53,7 @@ func (r *Registry) ForkCodex(ctx context.Context, session, before, dir string, e
 		}
 	})
 	if id == "" || id == session {
-		if why == "" || strings.Contains(why, "unknown variant") || strings.Contains(why, "beforeTurnId") {
+		if why == "" || strings.Contains(why, "unknown variant") || strings.Contains(why, "TurnId") {
 			why = "this version of Codex cannot go back to an earlier message, update it"
 		}
 		return "", errors.New(why)

@@ -111,10 +111,7 @@ func (h *Hub) ready(ctx context.Context, id string) (opened bool, err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return true, h.until(ctx, func() bool {
-		x, ok := h.view(id)
-		return !ok || !x.Running || s.Settle(2*time.Second) == nil
-	})
+	return true, h.settled(ctx, id, s)
 }
 
 // Aside asks an agent something that has nothing to do with the course of its
@@ -391,7 +388,33 @@ func (h *Hub) SetCompactAt(id string, at int) error {
 	if at != 0 && (at < minCompactAt || at > 2_000_000) {
 		return fmt.Errorf("choose at least %d tokens", minCompactAt)
 	}
-	if err := h.editTerminal(id, func(t *store.Terminal) { t.CompactAt = at }); err != nil {
+	return h.setUp(id, func(t *store.Terminal) { t.CompactAt = at })
+}
+
+// SetEffort chooses how much an agent thinks, empty for what its CLI does. It
+// holds from the next start on as well.
+func (h *Hub) SetEffort(id, effort string) error {
+	t, err := h.terminal(id)
+	if err != nil {
+		return err
+	}
+	if all := h.agents.Efforts(t.Agent); effort != "" && !slices.Contains(all, effort) {
+		if len(all) == 0 {
+			return fmt.Errorf("how much %s thinks cannot be chosen here", h.agents.Get(t.Agent).Name)
+		}
+		return errors.New("choose one of " + strings.Join(all, ", "))
+	}
+	return h.setUp(id, func(t *store.Terminal) { t.Effort = effort })
+}
+
+// setUp changes how an agent is started. One that rests is ended for that, and
+// the next message starts it again.
+func (h *Hub) setUp(id string, change func(*store.Terminal)) error {
+	if err := h.editTerminal(id, change); err != nil {
+		return err
+	}
+	t, err := h.terminal(id)
+	if err != nil {
 		return err
 	}
 	x, _ := h.view(id)

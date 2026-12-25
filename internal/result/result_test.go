@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -380,4 +381,49 @@ func TestHolds(t *testing.T) {
 	codex = append(codex, `{"type":"event_msg","payload":{"type":"task_started"}}`, `{"type":"compacted","payload":{"message":"x"}}`, size("6768"), `{"type":"event_msg","payload":{"type":"task_complete"}}`)
 	write(t, dir+"/sessions/r.jsonl", append(codex, "")...)
 	check("codex", 6768, 258400, 1, true) // which is no reason to take the work for done
+}
+
+// Commands that the model works on begin a turn like anything the user says.
+func TestClaudeCommands(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	line := func(s string) string {
+		return `{"type":"user","message":{"content":` + strconv.Quote(s) + `}}`
+	}
+	answer := func(id string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","content":[{"type":"text","text":"` + id + `"}]}}`
+	}
+	write(t, dir+"/projects/-x/S1.jsonl", line("go"), answer("m1"),
+		line("<command-message>simplify</command-message>\n<command-name>/simplify</command-name>\n<command-args>only a.txt</command-args>"),
+		`{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"You are improving"}]}}`, answer("m2"),
+		line("<command-message>verify</command-message>\n<command-name>/verify</command-name>"), answer("m3"),
+		line("<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>all tests pass</command-args>"),
+		line("<local-command-stdout>Goal set: all tests pass</local-command-stdout>"), answer("m4"),
+		line("<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>clear</command-args>"),
+		line("<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>high</command-args>"), "")
+	check(t, Query{Agent: "claude", Session: "S1"}, "S1", turn("go", "m1"), turn("/simplify only a.txt", "m2"), turn("/verify", "m3"), turn("/goal all tests pass", "m4"))
+}
+
+// A review of Codex is one turn of the conversation, though the work on it has
+// an id of its own.
+func TestCodexReview(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	event := func(s string) string { return `{"type":"event_msg","payload":` + s + `}` }
+	item := func(turn, s string) string {
+		return event(`{"type":"item_completed","turn_id":"` + turn + `","item":` + s + `}`)
+	}
+	write(t, dir+"/sessions/r.jsonl", `{"type":"session_meta","payload":{"id":"S1","cwd":"`+dir+`"}}`,
+		item("t1", `{"type":"EnteredReviewMode","target":{"type":"custom","instructions":"all of it"}}`),
+		event(`{"type":"task_started","turn_id":"t2"}`),
+		item("t2", `{"type":"UserMessage","content":[{"type":"text","text":"all of it"}]}`),
+		item("t1", `{"type":"ExitedReviewMode"}`),
+		item("t1", `{"type":"AgentMessage","content":[{"type":"Text","text":"No bugs."}]}`),
+		event(`{"type":"task_complete","turn_id":"t1","last_agent_message":null}`),
+		event(`{"type":"task_started","turn_id":"t3"}`),
+		item("t3", `{"type":"UserMessage","content":[{"type":"text","text":"go on"}]}`), "")
+	turns, _, err := Read(Query{Agent: "codex", Session: "S1", Dir: dir})
+	if err != nil || len(turns) != 2 || turns[0].ID != "t1" || turns[0].Ask != "/review all of it" || turns[0].Answer != "No bugs." || turns[0].Unfinished || turns[1].Ask != "go on" {
+		t.Errorf("%+v %v", turns, err)
+	}
 }
