@@ -399,7 +399,7 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 			}
 		})
 	}
-	go h.watch(lead.ID, t, 0)
+	h.watches.Go(func() { h.watch(lead.ID, t, 0) })
 	usage := h.agents.TeamUsage(lead.Team)
 	if usage != "" {
 		usage = " Usage of plans now: " + usage + "."
@@ -1002,7 +1002,7 @@ func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err er
 	if err := h.Send(t.ID, text); err != nil {
 		return "", err
 	}
-	go h.watch(lead.ID, t, len(turns))
+	h.watches.Go(func() { h.watch(lead.ID, t, len(turns)) })
 	return note, nil
 }
 

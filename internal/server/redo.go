@@ -639,7 +639,7 @@ func (h *Hub) beginPiece(r *redo, note string) error {
 	} else if err := h.Send(r.t.ID, text); err != nil {
 		return err
 	}
-	go h.watch(r.lead.ID, r.t, r.turn)
+	h.watches.Go(func() { h.watch(r.lead.ID, r.t, r.turn) })
 	return nil
 }
 

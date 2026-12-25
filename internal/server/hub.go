@@ -80,6 +80,7 @@ type Hub struct {
 	stuck    map[string]*Stuck
 	besides  besides
 	closing  bool
+	watches  sync.WaitGroup // of helpers, until their answers are written down
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
@@ -838,6 +839,13 @@ func (h *Hub) Close() {
 	h.closePages()
 	<-told
 	h.syncs.soon.Wait()
+	// What helpers have answered in this moment is not lost.
+	kept := make(chan struct{})
+	go func() { h.watches.Wait(); close(kept) }()
+	select {
+	case <-kept:
+	case <-time.After(5 * time.Second):
+	}
 	h.store.Close()
 }
 
