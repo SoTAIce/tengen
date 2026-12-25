@@ -3716,7 +3716,8 @@ function render() {
 setInterval(() => { if (view.page === 'task' && state && !document.hidden) for (const m of members()) if (m.x && shown(m)) for (const [x, key] of [[m.x, m.key], ...crewOf(m.x).map(({ y }) => [y, y.id])]) if (look(x) === 'working') talks.get(key)?.load(); }, 1500);
 const guide = makeGuide({ h, t, icon, state: () => state, go, dialog, toast, isMac });
 let breadth = '';
-new ResizeObserver(() => { const now = panesRow.clientWidth < 820 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
+// Out of sight it has no width, which says nothing about the window.
+new ResizeObserver(() => { if (!panesRow.clientWidth) return; const now = panesRow.clientWidth < 820 ? 'slim' : panesRow.clientWidth < 980 ? 'mid' : ''; if (now === breadth) return; breadth = panesRow.dataset.w = now; render(); }).observe(panesRow);
 addEventListener('focus', render);
 document.documentElement.lang = lang;
 if (localStorage.token) connect(); else showLogin();

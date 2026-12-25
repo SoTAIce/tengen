@@ -113,7 +113,7 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 .who1 { display: flex; align-items: center; gap: 8px; min-height: 28px; } .win { display: grid; grid-template-columns: 116px minmax(40px, 1fr) 38px 148px; gap: 10px; align-items: center; font-size: 13px; }
 .signbox { display: grid; gap: 7px; } .signin { height: 260px; display: flex; border-radius: 6px; overflow: hidden; } .signin .pane { flex: 1; min-width: 0; } .signin .pane > :is(.cap, .keys, form) { display: none; }
 .ready { display: flex; align-items: center; gap: 10px; border: 1px solid var(--edge); border-radius: 9px; padding: 9px 10px 9px 12px; } .ready > .icon { flex: none; } .ready b { font-weight: 500; } .ready .btn { flex: none; }
-.pill.plan { gap: 5px; } .pill.plan[aria-pressed=true] { color: var(--ink); background: var(--up); box-shadow: inset 0 0 0 1px var(--edge); }
+.pill.plan { gap: 5px; flex: none; white-space: nowrap; } .pill.plan[aria-pressed=true] { color: var(--ink); background: var(--up); box-shadow: inset 0 0 0 1px var(--edge); }
 /* Movement */
 :root { --quick: cubic-bezier(.2, 0, 0, 1); }
 .clp { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .26s var(--quick), opacity .14s linear, visibility 0s .26s; } .clp > div { min-height: 0; overflow: clip; }
