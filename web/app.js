@@ -2104,7 +2104,7 @@ const plainNote = () => h('p', { className: 'amb' }, t('这个地址没有加密
 
 // phoneSettings pairs the app of the dashboard with this computer. What it shows
 // in full is encrypted on the way.
-const PHONE_DID = () => ({ allow: t('允许了', 'Allowed'), deny: t('拒绝了', 'Denied'), answer: t('回答了', 'Answered'), agree: t('同意了分工', 'Agreed to the plan'), return: t('退回了分工', 'Sent back the plan'), stop: t('停止了', 'Stopped') });
+const PHONE_DID = () => ({ allow: t('允许了', 'Allowed'), deny: t('拒绝了', 'Denied'), answer: t('回答了', 'Answered'), agree: t('同意了分工', 'Agreed to the plan'), return: t('退回了分工', 'Sent back the plan'), stop: t('停止了', 'Stopped'), say: t('说了', 'Said'), go: t('同意了计划', 'Agreed to the plan') });
 function phoneSettings(d, box) {
   let now = null, quiet = true, drawn = '', timer = 0;
   const top = h('header', {}), info = h('div', { className: 'board' }), part = h('section', { hidden: true, 'aria-label': t('手机 App', 'The app on the phone') }, top, info);
@@ -2141,9 +2141,9 @@ function phoneSettings(d, box) {
       f?.moved ? h('p', { className: 'amb' }, t('看板地址换过了，这部手机是通过原来的看板配对的，请重新配对。', 'The dashboard has another address now. This phone was paired through the old one, so pair it again.')) : '',
       f && !f.lock ? h('p', { className: 'amb' }, t('这部手机配对时没有设锁屏，只能看、拒绝和停止。设好锁屏后重新配对，才能批准。', 'This phone had no screen lock when it was paired. It can only look, deny and stop. Set one and pair it again to allow things.')) : '',
       bad,
-      f ? h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: !f.off, onchange: (e) => did(e.target, 'PUT', '/remote', { off: !e.target.checked }) }), h('span', {}, t('允许手机回应', 'The phone may answer'), h('span', { className: 'dim' }, t('批准一次、拒绝、回答提问、确认分工和停止。批准要先在手机上验证指纹或锁屏密码；删除文件、改系统设置这类有风险的，仍只能在电脑上允许。关掉后只能看。', 'Allow once, deny, answer questions, decide on plans, and stop. To allow something takes a finger or the code of the screen lock. What can do harm, such as deleting files, can still only be allowed here. Without this it only shows them.')))) : '',
+      f ? h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: !f.off, onchange: (e) => did(e.target, 'PUT', '/remote', { off: !e.target.checked }) }), h('span', {}, t('允许手机回应', 'The phone may answer'), h('span', { className: 'dim' }, t('批准一次、拒绝、回答提问、确认分工、发消息和停止。除了拒绝和停止，都要先在手机上验证指纹或锁屏密码；删除文件、改系统设置这类有风险的，仍只能在电脑上允许。关掉后只能看。', 'Allow once, deny, answer questions, decide on plans, send messages, and stop. All but to deny and to stop takes a finger or the code of the screen lock. What can do harm, such as deleting files, can still only be allowed here. Without this it only shows them.')))) : '',
       f?.log?.length ? h('div', { className: 'acts1' }, h('p', { className: 'dim' }, t('最近在手机上做的', 'Done on the phone lately')), f.log.toReversed().map((l) => h('p', {}, h('time', { className: 'dim' }, clock(l.at)), ' ', PHONE_DID()[l.do] || l.do, l.why ? h('span', { className: 'dim' }, t('（没有执行）', ' (not done)')) : '', l.about ? h('span', { className: 'dim el', title: l.about }, ' ' + l.about) : ''))) : '',
-      h('p', { className: 'dim' }, t('在看板 App 里看等你处理的完整命令、改动、提问和分工，并直接回应。内容在电脑和手机之间加密，看板服务器看不懂，也造不出你的回应。', 'Shows whole commands, changes, questions and plans that wait for you in the app of the dashboard, and lets you answer them. All of it is encrypted between computer and phone: the server of the dashboard can neither read it nor make up an answer.'))].filter(Boolean));
+      h('p', { className: 'dim' }, t('在看板 App 里看等你处理的完整命令、改动、提问和分工，直接回应，也能看对话、和负责人说话。内容在电脑和手机之间加密，看板服务器看不懂，也造不出你的回应。', 'Shows whole commands, changes, questions and plans that wait for you in the app of the dashboard, and lets you answer them, read conversations and talk to the lead. All of it is encrypted between computer and phone: the server of the dashboard can neither read it nor make up an answer.'))].filter(Boolean));
   }
   const load = async () => { try { now = await api('GET', '/remote'); if (d.open) draw(); } catch { /* as above */ } again(); };
   function again() { clearTimeout(timer); if (d.open) timer = setTimeout(load, now?.pair ? 700 : 3000); }

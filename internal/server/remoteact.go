@@ -34,16 +34,20 @@ const (
 type remoteAct struct {
 	ID      string `json:"id"` // of its own, and the same if it is sent again
 	Mark    string `json:"mark"`
-	Do      string `json:"do"`             // allow, deny, answer, agree, return or stop
+	Do      string `json:"do"`             // allow, deny, answer, agree, return, stop, say or go
 	Item    string `json:"item"`           // the ID of a remoteItem
 	Hash    string `json:"hash"`           // of all that was shown of it
-	Card    string `json:"card,omitempty"` // to stop: the conversation
+	Card    string `json:"card,omitempty"` // to stop, say or go: the conversation
+	Who     string `json:"who,omitempty"`  // to say or go: to whom
 	Options []int  `json:"options"`
 	Text    string `json:"text"`
 }
 
 // remoteDid is what became of it. Why is empty if it was done, or answered,
-// changed, computer (it can only be done there), late, lock, off or failed.
+// changed, computer (it can only be done there), late, lock, off or failed. What
+// was said can also be too long, a command, or have come while it asks something
+// first, is busy, has another one in the queue, or is gone. Detail is "queued"
+// if it is told later.
 type remoteDid struct {
 	ID     string `json:"id"`
 	OK     bool   `json:"ok"`
@@ -109,9 +113,13 @@ func (r *remote) act(p paired, says remoteSays) {
 	case needsLock(a.Do) && !unlocked(p.Sign, p.ID, says.Body, says.Sig):
 		why = "lock"
 	default:
-		r.acting.Lock()
+		if a.Do != "stop" { // which must not have to wait for anything
+			r.acting.Lock()
+		}
 		about, why, detail = r.do(a)
-		r.acting.Unlock()
+		if a.Do != "stop" {
+			r.acting.Unlock()
+		}
 	}
 	r.mu.Lock()
 	for i := range r.did {
@@ -121,13 +129,16 @@ func (r *remote) act(p paired, says remoteSays) {
 	}
 	r.keepLog(remoteLog{At: r.now(), Do: a.Do, About: about, Why: why})
 	r.mu.Unlock()
-	nudge(r.wake)
+	r.reread()
 	r.h.changed()
 }
 
 // do carries out what is still in order.
 func (r *remote) do(a remoteAct) (about, why, detail string) {
 	h := r.h
+	if a.Do == "say" || a.Do == "go" {
+		return r.say(a)
+	}
 	if a.Do == "stop" {
 		t, err := h.terminal(a.Card)
 		if err != nil {

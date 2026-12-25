@@ -60,8 +60,8 @@ type remotePart struct {
 }
 
 const (
-	mostText = 60_000  // characters of one thing
-	mostSent = 180_000 // bytes of all of them; the dashboard takes 256 KiB, and encryption makes it a third longer
+	mostText = 40_000  // characters of one thing
+	mostSent = 120_000 // bytes of all of them. With mostTalk it has to fit into the 256 KiB that the dashboard takes, and encryption makes it a third longer
 )
 
 // remoteItems lists what waits for the user, the oldest question of each

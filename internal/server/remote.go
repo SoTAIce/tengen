@@ -75,6 +75,7 @@ type remote struct {
 	retryAt       time.Time
 	acting        sync.Mutex // one after the other
 	did           []remoteDid
+	talk          openTalk // that the phone looks at
 	log           []remoteLog
 	over          string // what became of the last try to pair: "expired" or "cancelled"
 }
@@ -300,11 +301,14 @@ type remoteState struct {
 	Acts    bool        `json:"acts"`    // the phone may answer
 	Lock    bool        `json:"lock"`    // and allow things: it had a screen lock when it was paired
 	Did     []remoteDid `json:"did,omitempty"`
+	Talk    *remoteTalk `json:"talk,omitempty"` // that it has asked for
 }
 
 type remoteSays struct {
 	Type string `json:"t"` // watch or act
 	Mark string `json:"mark,omitempty"`
+	Card string `json:"card,omitempty"` // the conversation that it shows, and whose part
+	Who  string `json:"who,omitempty"`
 	Body string `json:"body,omitempty"` // of an act: a remoteAct, as it was signed
 	Sig  string `json:"sig,omitempty"`
 }
@@ -433,6 +437,7 @@ func (r *remote) tell(ctx context.Context) {
 	s := remoteState{Type: "state", Device: cmp.Or(c.Device, thisDevice()), Watched: watched, Items: []string{}}
 	if watched {
 		s.Items, _ = r.shownItems()
+		s.Talk = r.talkFor()
 	}
 	r.mu.Lock()
 	if p := r.phone; p != nil {
@@ -621,6 +626,9 @@ func (r *remote) hear(pair string, n note) {
 	r.seenAt = r.now()
 	if says.Type == "watch" {
 		r.watched = r.now().Add(watchFor)
+		if r.talk.card != says.Card || r.talk.who != says.Who {
+			r.talk = openTalk{card: says.Card, who: says.Who}
+		}
 	}
 	nudge(r.wake)
 	if first {
