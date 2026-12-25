@@ -753,12 +753,13 @@ class Mention {
     }, true);
   }
   look() {
-    const { text } = this.box, m = this.box.people && text.value.slice(0, text.selectionStart).match(/(^|\s)[@＠]([^\s@＠]{0,24})$/);
-    const word = (m?.[2] || '').toLowerCase(), all = m ? this.box.people(word) : [];
-    // The beginning of a word counts more than its middle.
-    const rank = (p) => { const l = `${p.label} ${p.agent}`.toLowerCase(); return !word || l.startsWith(word) || l.split(/[\s·-]+/).some((w) => w.startsWith(word)) ? 0 : l.includes(word) ? 1 : 2; };
-    this.list = all.filter((p) => rank(p) < 2).sort((a, b) => rank(a) - rank(b)).slice(0, 8);
-    this.word = m && m[0].trimStart();
+    const { text } = this.box, m = this.box.people && text.value.slice(0, text.selectionStart).match(/(^|[^\w.])([@＠]([^\s@＠]{0,24}))$/); // not in an address, but Chinese has no space before it
+    const word = (m?.[3] || '').toLowerCase(), all = m ? this.box.people(word) : [];
+    // The beginning of a name counts more than that of a later word in it, and
+    // both more than the middle of a word: @cod is Codex, not Claude Code.
+    const rank = (p) => { const l = `${p.label} ${p.agent}`.toLowerCase(); return !word || l.startsWith(word) || p.agent.startsWith(word) ? 0 : l.split(/[\s·-]+/).some((w) => w.startsWith(word)) ? 1 : l.includes(word) ? 2 : 3; };
+    this.list = all.filter((p) => rank(p) < 3).sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+    this.word = m && m[2];
     if (!this.list.length) return this.close();
     this.now = 0;
     this.draw();
@@ -767,8 +768,8 @@ class Mention {
     if (!this.open) this.el.showPopover();
     this.open = true;
     paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member ? '' : roomMark(p.agent))));
-    const box = this.box.el.getBoundingClientRect(), up = box.top > 330;
-    Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : box.top + 44 + 'px', bottom: up ? innerHeight - box.top + 6 + 'px' : 'auto' });
+    const box = this.box.el.getBoundingClientRect(), [top, bottom] = caretLine(this.box.text), up = top > Math.min(330, innerHeight - bottom);
+    Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : bottom + 6 + 'px', bottom: up ? innerHeight - top + 6 + 'px' : 'auto' });
   }
   close() { if (this.open && this.el.isConnected) this.el.hidePopover(); this.open = false; }
   pick(p) {
@@ -776,7 +777,7 @@ class Mention {
     // At the beginning it says who the message is for. Further on, or where
     // several can be named, it stays in the text.
     const inline = this.box.inline || this.box.to || text.value.slice(0, from).trim(), name = inline ? `@${handle(p)} ` : '';
-    text.value = text.value.slice(0, from) + name + text.value.slice(end).trimStart();
+    text.value = text.value.slice(0, from) + name + (name || !from ? text.value.slice(end).replace(/^ +/, '') : text.value.slice(end));
     text.setSelectionRange(from + name.length, from + name.length);
     this.close();
     this.box.grow();
@@ -786,6 +787,18 @@ class Mention {
   }
 }
 
+// caretLine is where the line with the caret is on the screen, top and bottom. A
+// copy of the text field finds that out.
+function caretLine(text) {
+  const css = getComputedStyle(text), at = h('span', {}, '\u200b'), copy = h('div', { style: 'position:fixed;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;top:0;left:0' }, text.value.slice(0, text.selectionStart), at);
+  for (const k of ['font', 'letterSpacing', 'lineHeight', 'padding', 'boxSizing']) copy.style[k] = css[k];
+  copy.style.width = text.clientWidth + 'px';
+  document.body.append(copy);
+  const r = text.getBoundingClientRect(), y = at.offsetTop, tall = at.offsetHeight;
+  copy.remove();
+  const top = Math.min(Math.max(r.top + y - text.scrollTop, r.top), r.bottom - tall);
+  return [top, top + tall];
+}
 // handle is a name as it stands behind an @.
 const handle = (p) => p.label.replace(/\s+/g, '-');
 const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for a regular expression
