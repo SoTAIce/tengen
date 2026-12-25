@@ -47,6 +47,7 @@ type crew struct {
 	guarded map[string]bool     // helpers whose lead decides
 	judging map[string]*pending // permissions that helpers ask for now
 	stopped map[string]bool     // helpers that their lead has stopped
+	redoing map[string]bool     // helpers whose work is put away, so nobody is told how it ended
 	spoken  map[string][]string // by the user to a lead that waits for its helpers
 	starts  map[string]bool     // leads to start again for news, because the user is involved
 }
@@ -57,7 +58,7 @@ type question struct {
 }
 
 func newCrew() *crew {
-	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, stopped: map[string]bool{}, spoken: map[string][]string{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
+	return &crew{news: map[string][]string{}, reading: map[string]int{}, waking: map[string]bool{}, active: map[string]bool{}, asks: map[string]*question{}, said: map[string][]string{}, starts: map[string]bool{}, stopped: map[string]bool{}, redoing: map[string]bool{}, spoken: map[string][]string{}, judging: map[string]*pending{}, guarded: map[string]bool{}}
 }
 
 func (c *crew) question(id string) string {
@@ -78,7 +79,7 @@ func (h *Hub) note(lead, helper, kind, text string) {
 		return // helpers that end now were stopped by us, not by a failure
 	}
 	switch kind {
-	case "you", "you-reply", "you-more", "answer": // the words of the user, which others are told
+	case "you", "you-reply", "you-more", "redo", "answer": // the words of the user, which others are told
 		text = cutAt(strings.TrimSpace(text), 20000)
 	default:
 		text = shorten(strings.Join(strings.Fields(text), " "), 400)
@@ -444,6 +445,7 @@ func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after [
 			x.Team[i].As = "" // the parts are given out
 		}
 	}
+	h.markPiece(x)
 	t, err := h.OpenTerminal(x, repo.Setup)
 	if err != nil {
 		h.RemoveWorkspace(copied.ID, true)
@@ -462,9 +464,13 @@ func (h *Hub) markStart(w store.Workspace, helper ...string) error {
 	if len(helper) > 0 {
 		id = helper[0]
 	}
+	return h.editWorkspace(id, func(x *store.Workspace) { x.From = head })
+}
+
+func (h *Hub) editWorkspace(id string, f func(*store.Workspace)) error {
 	return h.store.Update(func(d *store.Data) error {
 		if x := store.Find(d.Workspaces, func(x *store.Workspace) bool { return x.ID == id }); x != nil {
-			x.From = head
+			f(x)
 		}
 		return nil
 	})
@@ -494,6 +500,14 @@ func (h *Hub) watch(lead string, t store.Terminal, seen int) {
 		return // it did not fail, see recallNews
 	}
 	h.crew.mu.Lock()
+	if h.crew.redoing[t.ID] {
+		delete(h.crew.redoing, t.ID)
+		delete(h.crew.asks, t.ID)
+		delete(h.crew.said, t.ID)
+		h.crew.mu.Unlock()
+		h.changed()
+		return
+	}
 	stopped := h.crew.stopped[t.ID] && err != nil
 	if stopped { // else stopHelper sees that it was too late
 		delete(h.crew.stopped, t.ID)
@@ -583,6 +597,10 @@ func (h *Hub) wake(lead string) {
 		idle := c.reading[lead] == 0
 		stopped := ok && !x.Running
 		quiet := ok && (x.Halted || x.Limit) && !c.starts[lead] // the user has stopped it, or it cannot work
+		if ok && x.Rewinding {
+			c.mu.Unlock()
+			continue
+		}
 		if !ok || quiet || stopped && !c.starts[lead] || len(c.news[lead]) == 0 || tries == 3 {
 			if !ok {
 				h.setNews(lead, nil)
@@ -932,8 +950,11 @@ func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err er
 	if err != nil {
 		return "", err
 	}
+	if now, err := h.terminal(t.ID); err == nil {
+		h.markPiece(now)
+	}
 	if now, err := h.terminal(lead.ID); err == nil {
-		text += h.changedBrief(now, t)
+		text += h.changedBrief(now, t, time.Now())
 	}
 	if err := h.Send(t.ID, text); err != nil {
 		return "", err
@@ -975,11 +996,17 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = h.store.Update(func(d *store.Data) error {
-		if x := store.Find(d.Workspaces, func(x *store.Workspace) bool { return x.ID == copied.ID }); x != nil {
-			x.Merged = head
+	took := store.Took{At: time.Now(), Before: before, Head: head}
+	if len(conflicts) == 0 {
+		if took.After, err = gitx.Head(w.Path); err != nil {
+			return "", err
 		}
-		return nil
+		gitx.Keep(w.Path, copied.ID+"/took-"+took.After, took.After)
+	}
+	err = h.editWorkspace(copied.ID, func(x *store.Workspace) {
+		if x.Merged = head; took.After != before {
+			x.Took = append(slices.Clip(x.Took), took)
+		}
 	})
 	h.changed()
 	if err != nil {

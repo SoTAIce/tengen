@@ -20,16 +20,28 @@ const markRefs = "refs/tengen/marks/"
 func Mark(dir, name string, limit time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
+	commit, err := present(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return commit, Keep(dir, name, commit)
+}
+
+func present(ctx context.Context, dir string) (string, error) {
 	tree, err := treeIn(ctx, dir)
 	if err != nil {
 		return "", err
 	}
-	commit, err := quiet(dir, "commit-tree", tree, "-p", "HEAD", "-m", "What was here before a message")
-	if err != nil {
-		return "", err
-	}
-	_, err = git(dir, "update-ref", markRefs+name, commit)
-	return commit, err
+	return quiet(dir, "commit-tree", tree, "-p", "HEAD", "-m", "What was here before a message")
+}
+
+// Present is a mark without a name, which is only good for a moment.
+func Present(dir string) (string, error) { return present(context.Background(), dir) }
+
+// Keep gives a commit a name like that of a mark.
+func Keep(dir, name, commit string) error {
+	_, err := git(dir, "update-ref", markRefs+name, commit)
+	return err
 }
 
 // DropMarks forgets a mark, or all of a folder of names if name ends with a slash.

@@ -162,7 +162,13 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return nil, h.Send(r.PathValue("id"), in.Text)
 	}))
 	api.HandleFunc("GET /api/terminals/{id}/result", handle(func(r *http.Request, _ struct{}) (any, error) {
-		return h.Result(r.PathValue("id"))
+		return h.Pieces(r.PathValue("id"))
+	}))
+	api.HandleFunc("GET /api/terminals/{id}/redo", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return h.CanRedo(r.PathValue("id"), RedoTo{Turn: r.FormValue("turn"), Back: r.FormValue("back") != ""})
+	}))
+	api.HandleFunc("POST /api/terminals/{id}/redo", handle(func(r *http.Request, in RedoTo) (any, error) {
+		return nil, h.Redo(r.PathValue("id"), in)
 	}))
 	api.HandleFunc("GET /api/terminals/{id}/tools", handle(func(r *http.Request, _ struct{}) (any, error) {
 		t, err := h.terminal(r.PathValue("id"))

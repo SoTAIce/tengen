@@ -47,6 +47,14 @@ type Applied struct {
 	Entry  string    `json:"entry,omitempty"` // in the record of the project
 }
 
+// Took is one time that a lead has taken over the files of a helper.
+type Took struct {
+	At     time.Time `json:"at"`
+	Before string    `json:"before"` // commits of the lead
+	After  string    `json:"after"`  // empty if there were conflicts, which it had to resolve first
+	Head   string    `json:"head"`   // of the helper
+}
+
 // Member is an agent of a team, and the model it should use if not its default.
 type Member struct {
 	Agent string `json:"agent"`
@@ -101,6 +109,7 @@ type Workspace struct {
 	Ready      bool       `json:"ready,omitempty"`      // its setup has been run there
 	From       string     `json:"from,omitempty"`       // the commit a helper got its current task on
 	Merged     string     `json:"merged,omitempty"`     // last commit of a helper that its lead has taken
+	Took       []Took     `json:"took,omitempty"`       // the times that this happened
 	Accepted   bool       `json:"accepted"`             // its changes were merged at least once
 	AcceptedAt *time.Time `json:"acceptedAt,omitempty"` // the last time
 	Applied    []Applied  `json:"applied,omitempty"`    // what was accepted and not taken back
@@ -116,8 +125,9 @@ type Workspace struct {
 // Rewound tells that a part of a conversation is put away. It can come back.
 type Rewound struct {
 	At    time.Time `json:"at"`
-	Turns int       `json:"turns"` // how many requests
-	Files bool      `json:"files"` // the files went back as well
+	Turns int       `json:"turns"`           // how many requests
+	Files bool      `json:"files"`           // the files went back as well
+	Again bool      `json:"again,omitempty"` // a helper does something again
 }
 
 // Part is a piece of a task that a lead wants to give to a helper.

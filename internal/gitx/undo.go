@@ -62,44 +62,86 @@ func Undo(repo, base, before, after, message, name string) (again string, err er
 	if !isAncestor(repo, after, "HEAD") {
 		return "", errors.New("the history has changed since then, so this cannot be taken back here")
 	}
-	inverse, err := quiet(repo, "commit-tree", before+"^{tree}", "-p", after, "-m", message)
+	undone, conflicts, err := TakeOut(repo, "HEAD", [][2]string{{before, after}}, message)
 	if err != nil {
 		return "", err
 	}
-	// Not in the main checkout, which would be left half done if it failed.
-	tmp, err := os.MkdirTemp("", "tengen-undo-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmp)
-	place := filepath.Join(tmp, "copy")
-	if _, err := git(repo, "worktree", "add", "-q", "--detach", place, "HEAD"); err != nil {
-		return "", err
-	}
-	defer git(repo, "worktree", "remove", "--force", place)
-	if _, err := quiet(place, "cherry-pick", "-n", inverse); err != nil {
-		conflicts, _ := list(place, "diff", "--name-only", "--diff-filter=U", "-z")
-		if len(conflicts) == 0 {
-			return "", err
-		}
+	if len(conflicts) > 0 {
 		return "", fmt.Errorf("the same places were changed since then: %s", strings.Join(conflicts, ", "))
 	}
-	tree, err := git(place, "write-tree")
-	if err != nil {
-		return "", err
-	}
-	if now, err := git(repo, "rev-parse", "HEAD^{tree}"); err != nil || now == tree {
-		return "", errors.Join(err, errors.New("none of it is there any more"))
-	}
-	undone, err := git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message)
-	if err != nil {
-		return "", err
+	if undone == "HEAD" {
+		return "", errors.New("none of it is there any more")
 	}
 	if again, err = git(repo, "commit-tree", "HEAD^{tree}", "-p", undone, "-m", name); err != nil {
 		return "", err
 	}
 	return again, advance(repo, undone)
 }
+
+// TakeOut returns a commit on top of another, in which what came with some
+// changes is gone again. Each of them is what lies between two commits, the
+// latest first. What was changed since then stays; if that is in the same
+// places, they are named and there is no commit. It is on itself if nothing of
+// the changes is left there. No branch and no file is touched.
+func TakeOut(dir, on string, changes [][2]string, message string) (commit string, conflicts []string, err error) {
+	// Not in the worktree itself, which would be left half done if it failed.
+	tmp, err := os.MkdirTemp("", "tengen-undo-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(tmp)
+	place := filepath.Join(tmp, "copy")
+	if _, err := git(dir, "worktree", "add", "-q", "--detach", place, on); err != nil {
+		return "", nil, err
+	}
+	defer git(dir, "worktree", "remove", "--force", place)
+	for _, c := range changes {
+		inverse, err := quiet(dir, "commit-tree", c[0]+"^{tree}", "-p", c[1], "-m", message)
+		if err != nil {
+			return "", nil, err
+		}
+		if _, err := quiet(place, "cherry-pick", "-n", inverse); err != nil {
+			conflicts, _ := list(place, "diff", "--name-only", "--diff-filter=U", "-z")
+			if len(conflicts) == 0 {
+				return "", nil, err
+			}
+			return "", conflicts, nil
+		}
+	}
+	tree, err := git(place, "write-tree")
+	if err != nil {
+		return "", nil, err
+	}
+	if now, err := git(dir, "rev-parse", on+"^{tree}"); err != nil || now == tree {
+		return on, nil, err
+	}
+	commit, err = git(dir, "commit-tree", tree, "-p", on, "-m", message)
+	return commit, nil, err
+}
+
+// Again returns a commit on top of another that has the files of a third.
+func Again(dir, on, files, message string) (string, error) {
+	return git(dir, "commit-tree", files+"^{tree}", "-p", on, "-m", message)
+}
+
+// Advance moves a worktree with nothing uncommitted on to a commit that
+// builds on the one it is on.
+func Advance(dir, commit string) error { return advance(dir, commit) }
+
+// MergeOf finds the commit with which a worktree has taken over another one,
+// after a commit of its own.
+func MergeOf(dir, after, other string) string {
+	out, _ := git(dir, "rev-list", "--merges", "--parents", after+"..HEAD")
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) > 2 && f[1] == after && f[2] == other {
+			return f[0]
+		}
+	}
+	return ""
+}
+
+// Contains tells whether a commit builds on another one.
+func Contains(dir, commit, other string) bool { return isAncestor(dir, other, commit) }
 
 // Follow brings a commit into a worktree. If that does not work out, the
 // worktree stays as it was.

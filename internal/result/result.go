@@ -74,6 +74,7 @@ type Query struct {
 	Dir     string          // where the agent runs
 	Session string          // conversation id, if known
 	Since   time.Time       // when the agent was started
+	Now     bool            // it has ended, so what it was asked in is its conversation, also without an answer
 	Taken   map[string]bool // conversations that belong to other terminals
 	Ask     string          // if set, only a conversation that began with this
 	Forks   []Fork          // which conversations go on from another one
@@ -835,7 +836,9 @@ func discover(q Query, dir string, parse parser, begin func(Query, []byte) start
 		if q.Session == "" && slices.ContainsFunc(turns, func(t Turn) bool { return t.Answer != "" || len(t.Steps) > 0 || t.Holds > 0 }) {
 			return turns, f.id, nil
 		}
-		last = turns
+		if last = turns; q.Now && len(turns) > 0 {
+			return turns, f.id, nil
+		}
 	}
 	return last, q.Session, nil
 }

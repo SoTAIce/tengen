@@ -264,7 +264,7 @@ func (h *Hub) wayForth(w *way) error {
 			return errors.New("the earlier conversation is not there any more")
 		}
 		for _, x := range turns {
-			there[turnKey(t, x)] = true
+			there[turnKey(t.ID, x.ID, x.Start)] = true
 		}
 	}
 	for _, t := range w.now {
@@ -273,7 +273,7 @@ func (h *Hub) wayForth(w *way) error {
 			return err
 		}
 		for _, x := range turns {
-			if !there[turnKey(t, x)] {
+			if !there[turnKey(t.ID, x.ID, x.Start)] {
 				w.view.Turns++
 			}
 		}
@@ -284,8 +284,8 @@ func (h *Hub) wayForth(w *way) error {
 	return nil
 }
 
-func turnKey(t store.Terminal, x result.Turn) string {
-	return t.ID + " " + x.ID + " " + strconv.FormatInt(x.Start.UnixNano(), 10)
+func turnKey(terminal, id string, start time.Time) string {
+	return terminal + " " + id + " " + strconv.FormatInt(start.UnixNano(), 10)
 }
 
 // Back tells what it would mean to go back to before a request.
@@ -397,23 +397,16 @@ func (h *Hub) halt(all []store.Terminal) {
 func (h *Hub) goBack(w *way, to BackTo, files bool) (err error) {
 	id := w.home.ID
 	s := &shelf{ID: store.NewID(), Turns: w.view.Turns, Marks: w.known.Marks}
-	before := map[string]result.Turn{}
-	var order []string
-	from := map[string]store.Terminal{}
 	for _, t := range w.now {
 		if t, err = h.terminal(t.ID); err != nil { // its session may have been found only now
 			return err
 		}
 		t.Queued = nil
-		s.Terminals = append(s.Terminals, t)
-		turns, err := h.raw(t, w.known)
-		if err != nil {
-			return err
-		}
-		for _, x := range turns {
-			k := turnKey(t, x)
-			before[k], from[k], order = x, t, append(order, k)
-		}
+		s.Terminals = append(s.Terminals, h.pinned(t))
+	}
+	before, err := h.spentIn(s.Terminals, w.known)
+	if err != nil {
+		return err
 	}
 	if files {
 		if s.Places, err = h.markPlaces(id, s.ID, 2*time.Minute); err != nil {
@@ -445,20 +438,11 @@ func (h *Hub) goBack(w *way, to BackTo, files bool) (err error) {
 			}
 		}
 	}
-	for _, t := range w.next {
-		turns, err := h.raw(t, w.known)
-		if err != nil {
-			return err
-		}
-		for _, x := range turns {
-			delete(before, turnKey(t, x))
-		}
+	after, err := h.spentIn(w.next, w.known)
+	if err != nil {
+		return err
 	}
-	for _, k := range order {
-		if x, ok := before[k]; ok {
-			s.Spent = append(s.Spent, spentOn(from[k], x))
-		}
-	}
+	s.Spent = without(before, after)
 
 	next := history{Marks: w.marks, Shelf: s, Spent: w.known.Spent, Undone: w.known.Undone}
 	old := w.known.Shelf
@@ -511,6 +495,44 @@ func (h *Hub) goBack(w *way, to BackTo, files bool) (err error) {
 	h.settle(id, next, old, s.ID, s.Places)
 	h.freshen(append(slices.Clone(w.now), w.next...))
 	return nil
+}
+
+// pinned is an agent that has ended, with the id of its conversation even if it
+// has said nothing in it. Else that is not told from the one that comes next.
+func (h *Hub) pinned(t store.Terminal) store.Terminal {
+	if t.SessionID != "" || !result.Supported(t.Agent) {
+		return t
+	}
+	t.SessionID = "-"
+	if w, _, err := h.workspace(t.WorkspaceID); err == nil {
+		if _, id, err := result.Read(result.Query{Agent: t.Agent, Dir: w.Path, Since: t.StartedAt, Now: true}); err == nil && id != "" {
+			t.SessionID = id
+		}
+	}
+	return t
+}
+
+// spentIn lists all requests in the transcripts of terminals.
+func (h *Hub) spentIn(all []store.Terminal, known history) (out []spentTurn, err error) {
+	for _, t := range all {
+		turns, err := h.raw(t, known)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range turns {
+			out = append(out, spentOn(t, x))
+		}
+	}
+	return
+}
+
+func without(all, some []spentTurn) (out []spentTurn) {
+	key := func(x spentTurn) string { return turnKey(x.From, x.ID, x.Start) }
+	there := map[string]bool{}
+	for _, x := range some {
+		there[key(x)] = true
+	}
+	return append(out, slices.DeleteFunc(slices.Clone(all), func(x spentTurn) bool { return there[key(x)] })...)
 }
 
 func talksIn(t *store.Terminal, workspaceID string) bool {
@@ -566,6 +588,11 @@ func (h *Hub) settle(id string, next history, old *shelf, name string, places ma
 		})
 		h.forgetShelved(id, &gone)
 	}
+	for at, p := range places { // of others, which were marked in case this fails
+		if next.Shelf != nil && next.Shelf.ID == name && next.Shelf.Places[at].Commit == "" {
+			h.dropMark(name, map[string]place{at: p})
+		}
+	}
 }
 
 // freshen forgets what was known of the latest turn of agents, and looks again.
@@ -594,6 +621,11 @@ func (h *Hub) freshen(all []store.Terminal) {
 func (h *Hub) turnBack(places map[string]place, undone []undone) error {
 	h.teamMu.Lock()
 	defer h.teamMu.Unlock()
+	return h.turnBackNow(places, undone)
+}
+
+// turnBackNow is for who holds teamMu.
+func (h *Hub) turnBackNow(places map[string]place, undone []undone) error {
 	h.repoMu.Lock()
 	defer h.repoMu.Unlock()
 	for _, id := range slices.Sorted(maps.Keys(places)) {
@@ -604,6 +636,12 @@ func (h *Hub) turnBack(places map[string]place, undone []undone) error {
 		}
 		if err := gitx.GoBack(w.Path, p.Commit, p.Branch); err != nil {
 			return err
+		}
+		if w.Parent != "" {
+			err := h.editWorkspace(id, func(w *store.Workspace) { w.From, w.Merged, w.Took = p.From, p.Merged, p.Took })
+			if err != nil {
+				return err
+			}
 		}
 		// What was applied then and taken back since is here again. The project
 		// must not take that out once more when it is brought up to date.

@@ -73,7 +73,7 @@ func Known(id string) string {
 }
 
 // Every note begins with one of these, by which WithoutNote finds it.
-var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, reposEN, reposZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH}
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, reposEN, reposZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH, onceEN, onceZH, overEN, overZH}
 
 const (
 	newBriefEN = "[Tengen] The brief of your team has changed since your last task. This one holds now:"
@@ -81,6 +81,39 @@ const (
 	pastHeadEN = "[Tengen] What was done in this project before."
 	pastHeadZH = "[Tengen] 这个项目之前做过的事。"
 )
+
+const (
+	againEN = "Now that you do this again: "
+	againZH = "这次重做，请注意："
+	onceEN  = "[Tengen] While this was done the first time, this was said as well. It still holds:"
+	onceZH  = "[Tengen] 第一次做这件事时还说过下面这些，仍然有效："
+	overEN  = "[Tengen] The files already have an earlier attempt at this, on which others have built since. Do the task by changing what is there."
+	overZH  = "[Tengen] 文件里已经有上一次做的结果，而且别人在它上面继续改过。请在现有文件上修改来完成这件事。"
+)
+
+// DoAgain is a request that a helper gets once more: with what the user has to
+// say about that, and what others said while it was done before.
+func DoAgain(request, note string, said []string, over bool) string {
+	ask, _, _ := strings.Cut(WithoutNote(request), "\n\n"+againEN)
+	ask, _, _ = strings.Cut(ask, "\n\n"+againZH)
+	rest, zh := "", isChinese(ask+note)
+	pick := func(en, chinese string) string {
+		if zh {
+			return chinese
+		}
+		return en
+	}
+	if note != "" {
+		ask += "\n\n" + pick(againEN, againZH) + note
+	}
+	if over {
+		rest += "\n\n" + pick(overEN, overZH)
+	}
+	if len(said) > 0 {
+		rest += "\n\n" + pick(onceEN, onceZH) + "\n\n- " + strings.Join(said, "\n- ")
+	}
+	return ask + rest
+}
 
 const renamed = "[Tengen] The command narwhal is called tengen now."
 

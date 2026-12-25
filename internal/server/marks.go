@@ -44,6 +44,7 @@ type Mark struct {
 	Lead     store.Terminal   `json:"lead"`            // the one the user talks to, without what is long
 	Helpers  []store.Terminal `json:"helpers,omitempty"`
 	Places   map[string]place `json:"places,omitempty"` // by workspace; nil if the files could not be marked
+	Said     []string         `json:"said,omitempty"`   // of a piece that a helper does again: what was said about it before
 }
 
 // place is the state of one copy of the files.
@@ -51,6 +52,10 @@ type place struct {
 	Commit  string      `json:"commit"` // see gitx.Mark
 	Branch  string      `json:"branch,omitempty"`
 	Applied []time.Time `json:"applied,omitempty"`
+	// Of the copy of a helper, see store.Workspace.
+	From   string       `json:"from,omitempty"`
+	Merged string       `json:"merged,omitempty"`
+	Took   []store.Took `json:"took,omitempty"`
 }
 
 // shelf has a whole conversation as it was before the user went back, or
@@ -64,6 +69,14 @@ type shelf struct {
 	Then      map[string]place `json:"then,omitempty"`   // the files right after going back
 	Marks     []*Mark          `json:"marks"`
 	Spent     []spentTurn      `json:"spent"` // what is not in the conversation now
+	// Of a helper that does a piece again, see redo.go: the helpers of its own
+	// that it had for that, and the commit with which its lead has the earlier
+	// result again, if it had taken that over. Took is what the lead got from
+	// this shelf when the present state came back, and gives up in return.
+	Crew   []store.Terminal  `json:"crew,omitempty"`
+	Copies []store.Workspace `json:"copies,omitempty"`
+	Again  string            `json:"again,omitempty"`
+	Took   []store.Took      `json:"took,omitempty"`
 }
 
 // spentTurn is a request that is not in the conversation any more.
@@ -162,7 +175,14 @@ func (m *marks) forget(id string) {
 // mark is called right before a message of the user begins a new turn. It never
 // keeps the message from being sent: the user cannot go back to there then.
 func (h *Hub) mark(t store.Terminal) {
-	if t.Parent != "" || !result.Supported(t.Agent) {
+	if t.Parent == "" {
+		h.markPiece(t)
+	}
+}
+
+// markPiece does so for a helper as well, before it begins with something.
+func (h *Hub) markPiece(t store.Terminal) {
+	if !result.Supported(t.Agent) {
 		return
 	}
 	m := &Mark{ID: store.NewID(), Terminal: t.ID, Lead: t}
@@ -198,18 +218,26 @@ func (h *Hub) markPlaces(id, name string, limit time.Duration) (map[string]place
 		if w.Main {
 			return nil, nil // the folder of the user is not ours to turn back
 		}
-		commit, err := gitx.Mark(w.Path, w.ID+"/"+name, time.Until(end))
+		p, err := h.markPlace(w, name, time.Until(end))
 		if err != nil {
 			h.dropMark(name, out)
 			return nil, err
 		}
-		p := place{Commit: commit, Branch: gitx.CurrentBranch(w.Path)}
-		for _, a := range w.Applied {
-			p.Applied = append(p.Applied, a.At)
-		}
 		out[w.ID] = p
 	}
 	return out, nil
+}
+
+func (h *Hub) markPlace(w store.Workspace, name string, limit time.Duration) (place, error) {
+	commit, err := gitx.Mark(w.Path, w.ID+"/"+name, limit)
+	if err != nil {
+		return place{}, err
+	}
+	p := place{Commit: commit, Branch: gitx.CurrentBranch(w.Path), From: w.From, Merged: w.Merged, Took: w.Took}
+	for _, a := range w.Applied {
+		p.Applied = append(p.Applied, a.At)
+	}
+	return p, nil
 }
 
 func (h *Hub) dropMark(name string, places map[string]place) {
@@ -229,14 +257,34 @@ func (h *Hub) forgetMarks(w store.Workspace, repo store.Repo) {
 	gitx.DropMarks(h.gitDir(repo), w.ID+"/")
 }
 
-// forgetShelved drops what is known of terminals that only a shelf still has.
+// forgetShelved drops what is known of terminals that only a shelf still has,
+// and their copies of the files.
 func (h *Hub) forgetShelved(workspaceID string, s *shelf) {
-	here := h.talkers(workspaceID)
-	for _, t := range s.Terminals {
-		if !slices.ContainsFunc(here, func(x store.Terminal) bool { return x.ID == t.ID }) {
+	for _, t := range append(slices.Clone(s.Terminals), s.Crew...) {
+		if _, err := h.terminal(t.ID); err != nil {
 			h.tokens.forget(t.ID)
 			h.feed.forget(t.ID)
 			os.RemoveAll(h.looksOf(t.ID))
+		}
+	}
+	for _, w := range s.Copies {
+		repo, err := h.repo(w.RepoID)
+		if _, _, there := h.workspace(w.ID); there == nil || err != nil {
+			continue
+		}
+		h.forgetMarks(w, repo)
+		h.removeGuard(w.ID)
+		h.repoMu.Lock()
+		_, err = gitx.RemoveWorktree(h.gitDir(repo), w.Path, w.Branch, w.Base, true)
+		gitx.DeleteBranch(h.gitDir(repo), w.Branch)
+		h.repoMu.Unlock()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tengen: the copy of a helper was not removed:", err)
+		}
+	}
+	if s.Again != "" {
+		if _, repo, err := h.workspace(workspaceID); err == nil {
+			gitx.DropMarks(h.gitDir(repo), workspaceID+"/"+s.ID+againMark)
 		}
 	}
 }
@@ -252,6 +300,8 @@ func (h *Hub) apart(t store.Terminal, turns []result.Turn) (kept []result.Turn, 
 		x = h.marks.of(t.WorkspaceID)
 		all := h.talkers(t.WorkspaceID)
 		first = len(all) == 0 || all[0].ID == t.ID
+	} else if h.hasCopy(t) {
+		x = h.marks.of(t.WorkspaceID)
 	}
 	away := x.Spent
 	if x.Shelf != nil {

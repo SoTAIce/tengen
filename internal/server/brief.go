@@ -489,11 +489,11 @@ func (h *Hub) stands(t store.Terminal) string {
 }
 
 // changedBrief is what a helper that goes on has to be told about the brief, if
-// that is newer than its latest task.
-func (h *Hub) changedBrief(lead, t store.Terminal) string {
+// that is newer than its latest task before some time.
+func (h *Hub) changedBrief(lead, t store.Terminal, before time.Time) string {
 	told := t.CreatedAt
 	for _, e := range lead.Log {
-		if e.Helper == t.ID && (e.Kind == "more" || e.Kind == "you-more") {
+		if e.Helper == t.ID && e.At.Before(before) && (e.Kind == "more" || e.Kind == "you-more" || e.Kind == "redo") {
 			told = e.At
 		}
 	}
@@ -540,7 +540,10 @@ func (h *Hub) userWords(top store.Terminal) (out []string) {
 			switch e.Kind {
 			case "answer":
 				add(e.At, e.Text)
-			case "you", "you-reply", "you-more":
+			case "you", "you-reply", "you-more", "redo":
+				if e.Text == "" {
+					break
+				}
 				add(e.At, "@"+names[e.Helper]+": "+e.Text)
 			}
 		}
