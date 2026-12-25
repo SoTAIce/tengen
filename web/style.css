@@ -288,7 +288,7 @@ details summary { cursor: pointer; color: var(--dim); list-style: none; display:
 .dg { width: min(500px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 18px 20px; border: 1px solid var(--rim); border-radius: 10px; background: var(--float); color: var(--ink); box-shadow: 0 16px 48px #0005; }
 .dg::backdrop { background: light-dark(#0003, #0009); } .dg h2 { font-size: 14.5px; margin-bottom: 12px; overflow-wrap: anywhere; } .dg form { display: grid; gap: 14px; }
 .field { display: grid; gap: 5px; } .field small { line-height: 1.5; }
-.pathrow { display: flex; gap: 6px; margin-bottom: 2px; }
+.pathrow { display: flex; align-items: center; gap: 10px; margin-bottom: 2px; } .pathrow button { flex: none; white-space: nowrap; color: var(--mute); } .pathrow button:hover { color: var(--ink); } .pathrow button:disabled { opacity: .4; }
 .folders { height: 250px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; padding: 4px; } .folders p { padding: 8px; }
 .pal { margin-top: 12vh; padding: 0; width: min(580px, calc(100vw - 32px)); overflow: hidden; } .pal input[type=text] { height: 46px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 0 16px; font-size: 14.5px; background: none; outline: 0; } .pal .opts { padding: 6px; max-height: 50vh; } .pal .opts button { min-height: 34px; }
 .login { max-width: 420px; margin: 20vh auto; padding: 0 24px; display: grid; gap: 12px; } .login h1 { font-size: 18px; } .login form { display: flex; gap: 8px; }
