@@ -1429,6 +1429,32 @@ func TestRealDashboard(t *testing.T) {
 				t.Errorf("behind %v: %s: %+v", behind, key, l)
 			}
 		}
+		// A dashboard with a trend of the quotas has them there as well.
+		if req, _ := http.NewRequest("GET", base+"/api/quota-trend?tz=UTC", nil); req != nil {
+			req.Header.Set("Authorization", "Bearer "+viewer)
+			if resp, err := http.DefaultClient.Do(req); err != nil {
+				t.Error(err)
+			} else {
+				var trend struct {
+					Days []map[string]json.RawMessage `json:"days"`
+				}
+				err := json.NewDecoder(resp.Body).Decode(&trend)
+				resp.Body.Close()
+				if resp.StatusCode != 404 { // an older one
+					for _, key := range []string{"claude", "codex", "gemini"} {
+						if !slices.ContainsFunc(trend.Days, func(d map[string]json.RawMessage) bool {
+							var x struct {
+								Short *int `json:"five_hour"`
+								Long  *int `json:"seven_day"`
+							}
+							return json.Unmarshal(d[key], &x) == nil && x.Short != nil && *x.Short > 0 && x.Long != nil && *x.Long > 0
+						}) {
+							t.Errorf("behind %v: no trend for %s: %d %v", behind, key, resp.StatusCode, err)
+						}
+					}
+				}
+			}
+		}
 		for key, prompt := range map[string]string{"claude:" + a: "fix it", "codex:" + c: "do y", "gemini:" + g: "do z"} {
 			if x := s.Sessions[key]; x.Status != "running" || x.Project != "shop-api" || x.Prompt != prompt {
 				t.Errorf("behind %v: %s: %+v", behind, key, x)
