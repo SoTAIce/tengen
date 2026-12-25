@@ -36,7 +36,7 @@ func testRecord(t *testing.T, folder bool) {
 	}
 	e.ok("", "brief", ToolArgs{Brief: "# For travellers\nMoney is in cents.", DoneWhen: "adds up to 0"})
 	os.WriteFile(filepath.Join(e.ws.Path, "index.html"), []byte("v1"), 0o644)
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	first := get().Text
@@ -45,7 +45,7 @@ func testRecord(t *testing.T, folder bool) {
 		t.Error(first)
 	}
 	// Nothing new, no entry.
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil || get().Text != first {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil || get().Text != first {
 		t.Error(err, get().Text)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, "record.md")); err == nil {
@@ -60,7 +60,7 @@ func testRecord(t *testing.T, folder bool) {
 	if x.Recalled != 1 {
 		t.Error(x.Recalled)
 	}
-	if _, err := e.hub.Accept(x.WorkspaceID, false); err != nil {
+	if _, err := e.hub.AcceptAll(x.WorkspaceID, false); err != nil {
 		t.Fatal(err)
 	}
 	both := get().Text
@@ -90,7 +90,7 @@ func testRecord(t *testing.T, folder bool) {
 		t.Error(said)
 	}
 	before := get()
-	if _, err := e.hub.Accept(x.WorkspaceID, false); err != nil || get() != before || !before.Off {
+	if _, err := e.hub.AcceptAll(x.WorkspaceID, false); err != nil || get() != before || !before.Off {
 		t.Error("written though it is off", err)
 	}
 
@@ -120,7 +120,7 @@ func TestLeadWritesRecord(t *testing.T) {
 	if get().Text != "" {
 		t.Error("written before it was applied")
 	}
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	first := get().Text
@@ -132,7 +132,7 @@ func TestLeadWritesRecord(t *testing.T) {
 	}
 	// What it wrote belongs to that result, and not to the next.
 	os.WriteFile(filepath.Join(e.ws.Path, "b.txt"), []byte("b"), 0o644)
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil || strings.Count(get().Text, "double click") != 1 || strings.Count(get().Text, "\n## ") != 1 {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil || strings.Count(get().Text, "double click") != 1 || strings.Count(get().Text, "\n## ") != 1 {
 		t.Error(err, get().Text)
 	}
 	has := func(id string) bool {

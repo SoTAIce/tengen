@@ -286,6 +286,7 @@ func cmdNew(c *client, args []string) error {
 	decides := fl.Bool("decide", true, "with --lead: the lead decides on harmless and ordinary permissions of its helpers")
 	autoModel := fl.Bool("auto-model", true, "with --lead: the lead chooses models by how hard a part is, where none is named")
 	repoKey := fl.String("repo", "", "repository name or id (default: the current one)")
+	with := fl.String("with", "", "other repositories it is about as well, by name or id, such as web,docs")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -320,6 +321,13 @@ func cmdNew(c *client, args []string) error {
 		list = []server.AgentCount{{Agent: st.Agents[0].ID, Count: 1}}
 	}
 	req.RepoID, req.Name, req.Prompt, req.Agents = repo.ID, *name, strings.Join(fl.Args(), " "), list
+	for _, key := range strings.FieldsFunc(*with, func(r rune) bool { return r == ',' }) {
+		other, err := pickRepo(st, key)
+		if err != nil {
+			return err
+		}
+		req.More = append(req.More, other.ID)
+	}
 	var made []store.Workspace
 	err = c.call("POST", "/api/workspaces", req, &made)
 	if err != nil {

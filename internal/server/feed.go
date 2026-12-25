@@ -283,7 +283,7 @@ func (h *Hub) feedNow(tell bool) []*FeedTask {
 	order := []*FeedTask{}
 	for _, w := range s.Workspaces {
 		places[w.ID] = w
-		if w.Main || w.Parent != "" || w.Archived {
+		if w.Main || w.Parent != "" || w.With != "" || w.Archived {
 			continue
 		}
 		id := cmp.Or(w.TaskID, w.ID)
@@ -354,7 +354,7 @@ func (h *Hub) feedNow(tell bool) []*FeedTask {
 	}
 	for _, w := range s.Workspaces {
 		x := tasks[cmp.Or(w.TaskID, w.ID)]
-		if x == nil || w.Parent != "" {
+		if x == nil || w.Parent != "" || w.With != "" {
 			continue
 		}
 		is, was := workState{applied: len(w.Applied)}, f.works[w.ID]

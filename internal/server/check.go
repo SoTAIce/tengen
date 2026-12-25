@@ -155,17 +155,33 @@ func (h *Hub) checked(t store.Terminal) bool {
 	if t.Parent != "" || t.Planning {
 		return false
 	}
-	w, repo, err := h.workspace(t.WorkspaceID)
-	return err == nil && !w.Main && !repo.Scratch && strings.TrimSpace(repo.Check) != ""
+	for _, w := range h.places(t.WorkspaceID) {
+		if repo, err := h.repo(w.RepoID); err == nil && !w.Main && !repo.Scratch && strings.TrimSpace(repo.Check) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // checkFails checks what t has made. If that fails for the first time since the
-// user has asked, it returns what t is told about it.
-func (h *Hub) checkFails(t store.Terminal, asked time.Time) string {
-	w, repo, err := h.workspace(t.WorkspaceID)
-	if err != nil {
-		return ""
+// user has asked, it returns what t is told about it, and where that was.
+func (h *Hub) checkFails(t store.Terminal, asked time.Time) (text, workspaceID string) {
+	all := h.places(t.WorkspaceID)
+	for i, w := range all {
+		repo, err := h.repo(w.RepoID)
+		if err != nil || strings.TrimSpace(repo.Check) == "" {
+			continue
+		}
+		if s := h.checkFailsIn(t, w, repo, asked); s != "" && text == "" { // the others are checked too, for the user
+			if text, workspaceID = s, w.ID; i > 0 {
+				text = "In " + w.Path + ": " + s
+			}
+		}
 	}
+	return
+}
+
+func (h *Hub) checkFailsIn(t store.Terminal, w store.Workspace, repo store.Repo, asked time.Time) string {
 	if d, err := gitx.Diff(w.Path, w.Base); err != nil || len(d.Files) == 0 {
 		return ""
 	}
@@ -228,6 +244,8 @@ func guessCheck(dir string) string {
 type AcceptResult struct {
 	Accepted bool         `json:"accepted"`
 	Check    *store.Check `json:"check,omitempty"`
+	// WorkspaceID is where that was, if there are several repositories.
+	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 
 // passes checks a result as it will be in the project, together with what has
@@ -236,38 +254,40 @@ func (h *Hub) passes(w store.Workspace, repo store.Repo) (*store.Check, error) {
 	if strings.TrimSpace(repo.Check) == "" {
 		return nil, nil
 	}
-	team := len(h.copies(w.ID)) > 0
-	err := func() error {
-		h.teamMu.Lock()
-		defer h.teamMu.Unlock()
-		h.repoMu.Lock()
-		defer h.repoMu.Unlock()
-		if repo.Folder {
-			if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
-				return err
-			}
-		}
-		behind, err := gitx.Behind(w.Path, w.Base)
-		if err != nil || !behind {
-			return err
-		}
-		if team {
-			if err := gitx.Save(w.Path); err != nil {
-				return err
-			}
-		} else if dirty, err := gitx.Dirty(w.Path); err != nil {
-			return err
-		} else if dirty {
-			if err := gitx.Commit(w.Path, w.Name); err != nil {
-				return err
-			}
-		}
-		return gitx.Update(w.Path, w.Base)
-	}()
-	if err != nil {
+	if err := h.refresh(w, repo); err != nil {
 		return nil, err
 	}
 	return h.check(w, repo)
+}
+
+// refresh brings into a result what has come into the project meanwhile.
+func (h *Hub) refresh(w store.Workspace, repo store.Repo) error {
+	team := len(h.copies(w.ID)) > 0
+	h.teamMu.Lock()
+	defer h.teamMu.Unlock()
+	h.repoMu.Lock()
+	defer h.repoMu.Unlock()
+	if repo.Folder {
+		if err := gitx.Snapshot(h.gitDir(repo)); err != nil {
+			return err
+		}
+	}
+	behind, err := gitx.Behind(w.Path, w.Base)
+	if err != nil || !behind {
+		return err
+	}
+	if team {
+		if err := gitx.Save(w.Path); err != nil {
+			return err
+		}
+	} else if dirty, err := gitx.Dirty(w.Path); err != nil {
+		return err
+	} else if dirty {
+		if err := gitx.Commit(w.Path, w.Name); err != nil {
+			return err
+		}
+	}
+	return gitx.Update(w.Path, w.Base)
 }
 
 // Undo takes back what was applied last from a conversation. Its files are
@@ -280,7 +300,8 @@ func (h *Hub) Undo(id string) error {
 	if len(w.Applied) == 0 {
 		return errors.New("nothing of this conversation can be taken back")
 	}
-	for _, t := range append(h.talkers(id), h.crewIn(id)...) {
+	conversation := cmp.Or(w.With, w.ID)
+	for _, t := range append(h.talkers(conversation), h.crewIn(conversation)...) {
 		if v, ok := h.view(t.ID); ok && v.Running && v.Status.State == "working" {
 			return errors.New("an agent is still at work in this conversation, stop it first")
 		}
@@ -321,7 +342,7 @@ func (h *Hub) Undo(id string) error {
 	if gitx.IsUploaded(repo.Path, repo.BaseBranch, last.After) && !repo.Folder {
 		undone, _ = gitx.Head(repo.Path)
 	}
-	h.lookSoon(repo)
+	defer h.lookSoon(repo)                             // when it is noted down
 	if err := gitx.Follow(w.Path, again); err != nil { // the project is right, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the copy did not follow what was taken back:", err)
 	}

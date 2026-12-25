@@ -47,7 +47,7 @@ const teamUsage = `usage, for agents that work in a team:
   tengen team look <page> ["script"]                     see index.html or http://localhost:3000 in pictures,
                                                           after a script has pressed or measured something
   tengen team start --part N [--after H,H] "task"        as agreed in the plan
-  tengen team start [--name N] [--model M --why W] [--after H,H] <agent> "task"
+  tengen team start [--name N] [--model M --why W] [--after H,H] [--repo R] <agent> "task"
   tengen team wait                                       for news from helpers
   tengen team message [--model M --why W] <helper> "text" answer it or ask for more
   tengen team merge <helper>                             take over its files
@@ -75,6 +75,7 @@ func cmdTeam(c *client, args []string) error {
 		fl.StringVar(&a.Name, "name", "", "")
 		fl.StringVar(&a.Model, "model", "", "")
 		fl.StringVar(&a.After, "after", "", "")
+		fl.StringVar(&a.Repo, "repo", "", "")
 		fl.StringVar(&a.Why, "why", "", "")
 		fl.StringVar(&a.Part, "part", "", "")
 		fl.StringVar(&a.Agent, "agent", "", "")

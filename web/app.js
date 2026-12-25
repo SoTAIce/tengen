@@ -113,7 +113,7 @@ async function api(method, path, body) {
     body: method === 'POST' || method === 'PATCH' || method === 'PUT' ? JSON.stringify(body || {}) : undefined,
   });
   const out = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(out.error || res.statusText), { status: res.status, code: out.code, detail: out.detail });
+  if (!res.ok) throw Object.assign(new Error(out.error || res.statusText), { status: res.status, code: out.code, detail: out.detail, repo: out.repo });
   return out;
 }
 
@@ -179,7 +179,7 @@ async function act(button, work, doneText) {
     return out ?? true;
   } catch (e) {
     if (e.code === 'who' && await askWho()) return act(button, work, doneText);
-    toast(e.code ? syncWords(e) : explain(e.message), true);
+    toast((e.repo ? e.repo + t('：', ': ') : '') + (e.code ? syncWords(e) : explain(e.message)), true);
     return null;
   } finally {
     if (button) button.disabled = false;
@@ -255,7 +255,7 @@ const taskIdOf = (w) => w.taskId || w.id;
 function tasks() {
   const all = new Map();
   for (const w of state.workspaces) {
-    if (w.main && !termsOf(w.id).length) continue;
+    if (w.main && !termsOf(w.id).length || w.with) continue; // the last are other repositories of a conversation, see placesOf
     const id = taskIdOf(w);
     if (!all.has(id)) all.set(id, { id, name: w.main ? (repoOf(w)?.folder ? t('原文件夹', 'Original folder') : t('主仓库', 'Main checkout')) : w.name, repo: state.repos.find((r) => r.id === w.repoId), list: [], copies: [], at: w.createdAt });
     // The copies of helpers belong to the result of their lead.
@@ -264,6 +264,10 @@ function tasks() {
   }
   return [...all.values()];
 }
+// A conversation can be about several repositories. Each has a copy, the first is
+// where the agent runs.
+const placesOf = (w) => [w, ...state.workspaces.filter((y) => y.with === w.id)];
+const reposOf = (x) => [...new Set(x.list.flatMap(placesOf).map(repoOf))].filter((r) => r && !r.scratch);
 const taskOf = (id) => tasks().find((x) => x.id === id);
 // What a helper made or failed at is for its lead; only its work and its questions count here.
 const taskTerms = (task) => [...task.list, ...task.copies].flatMap((w) => termsOf(w.id)).filter((x) => !x.parent || ['blocked', 'working'].includes(look(x)));
@@ -596,16 +600,17 @@ async function fileBody(ws, path) {
 // fileList shows what came out of the work. Many files are one line that can be
 // opened; only those that people look at, such as a page, stand below it.
 const RESULTS = /\.(html?|pdf|png|jpe?g|gif|webp|svg|csv|xlsx?|docx?|pptx?)$/i;
-function fileList(ws, files, onpick, mind, ...tools) {
+function fileList(files, onpick, mind, rows, ...tools) {
+  const several = new Set(files.map((f) => f.ws)).size > 1;
   const row = (f) => h('li', {},
-    h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f.path) }, icon('file'), h('span', { className: 'g1 el' }, f.path), counts(f), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
-    f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(ws, f.path), f.path.split('/').pop()))));
+    h('button', { type: 'button', disabled: f.status === 'deleted', title: f.path, onclick: () => onpick(f) }, icon('file'), h('span', { className: 'g1 el' }, several ? h('span', { className: 'dim' }, placeOf(repoOf(wsOf(f.ws) || {})) + '/') : '', f.path), counts(f), h('span', { className: 'dim' }, FILE_STATES()[f.status])),
+    f.status === 'deleted' ? '' : button('down', t(`下载 ${f.path}`, `Download ${f.path}`), (e) => act(e.currentTarget, async () => save(await fetchFile(f.ws, f.path), f.path.split('/').pop()))));
   const many = files.length > 4, list = h('ul', {}), sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0), first = files.filter((f) => f.status !== 'deleted' && RESULTS.test(f.path)).sort((a, b) => (b.status === 'added') - (a.status === 'added')).slice(0, 2);
   const words = [h('span', {}, t(`改了 ${files.length} 个文件`, `${files.length} file${files.length > 1 ? 's' : ''} changed`)), counts({ added: sum('added'), removed: sum('removed') })];
   const head = many ? h('button', { type: 'button', className: 'sum2', onclick: () => { mind.filesOpen = !mind.filesOpen; draw(); } }, icon('chev'), words) : h('div', { className: 'sum2' }, words);
   const draw = () => { if (many) head.setAttribute('aria-expanded', String(!!mind.filesOpen)); list.className = many && mind.filesOpen ? 'all' : ''; list.replaceChildren(...(!many || mind.filesOpen ? files : first).map(row)); };
   draw();
-  return h('div', { className: 'fl' }, h('header', {}, head, h('span', { className: 'g1' }), tools), list);
+  return h('div', { className: 'fl' }, h('header', {}, head, h('span', { className: 'g1' }), tools), rows ? h('div', { className: 'rrs' }, rows) : '', list);
 }
 const counts = (f) => (f.added || f.removed ? h('span', { className: 'num' }, h('span', { className: 'plus' }, '+' + f.added), ' ', h('span', { className: 'minus' }, '−' + f.removed)) : '');
 const FILE_STATES = () => ({ added: t('新增', 'new'), deleted: t('已删除', 'deleted'), renamed: t('改名', 'renamed'), modified: t('修改', 'changed') });
@@ -638,6 +643,8 @@ class Browser {
     this.el = h('div', { className: 'face' }, this.bar, this.nav, this.body);
     this.visited = []; // pages that were opened by hand
   }
+  // at goes to the files of another repository.
+  at(ws) { if (ws !== this.ws) Object.assign(this, { ws, site: null, path: '', key: '' }); }
   visit(text) {
     const url = webAddress(text);
     if (url) { this.visited = [url, ...this.visited.filter((u) => u !== url)].slice(0, 4); this.open(url); } else if (text.trim()) { this.asked = true; this.open(text.trim().replace(/^[./\\]+/, '').replaceAll('\\', '/')); }
@@ -1127,15 +1134,15 @@ function eventRow(r, y, x, live) {
 async function accept(w, b, talk, anyway = false) {
   const out = await act(b, () => api('POST', `/workspaces/${w.id}/accept`, { anyway }));
   if (!out) return false;
-  if (!out.accepted) { checkDialog(w, out.check, talk); return false; }
-  toast(t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`) + (repoOf(w)?.noRecord ? '' : t('，并记进项目记录', ' and noted in the project record')));
+  if (!out.accepted) { checkDialog(out.workspaceId ? wsOf(out.workspaceId) : w, out.check, talk); return false; }
+  toast(t('已采用', 'Applied') + (repoOf(w)?.noRecord ? '' : t('，并记进项目记录', ' and noted in the project record')));
   return true;
 }
 function checkDialog(w, c, talk) {
   const applied = w.accepted && !talk.files.length, busy = look(talk.x) === 'working';
   const fix = h('button', { type: 'button', className: 'btn p', onclick: async (e) => { if (await act(e.currentTarget, () => talk.say(t('项目的检查没有通过，请找出原因并改好，不要为了通过而改动检查本身。', 'The check of the project failed. Find out why and put it right, without changing the check itself to make it pass.') + '\n\n`' + c.command + '`\n\n' + (c.output || '').slice(-1500)))) d.close(); } }, t('让 AI 改好', 'Let the agent fix it'));
-  const go1 = h('button', { type: 'button', className: 'btn', onclick: async (e) => { if (await accept(w, e.currentTarget, talk, true)) d.close(); } }, t('仍然采用', 'Apply anyway'));
-  const d = dialog(c.ok ? t('检查通过', 'The check passed') : t('检查没有通过', 'The check failed'), [
+  const go1 = h('button', { type: 'button', className: 'btn', onclick: async (e) => { if (await accept(wsOf(w.with) || w, e.currentTarget, talk, true)) d.close(); } }, t('仍然采用', 'Apply anyway'));
+  const d = dialog((wsOf(w.with) || placesOf(w).length > 1 ? placeOf(repoOf(w)) + t('：', ': ') : '') + (c.ok ? t('检查通过', 'The check passed') : t('检查没有通过', 'The check failed')), [
     h('p', { className: 'dim' }, c.ok ? t('Tengen 在这个对话的副本里运行了项目的检查命令。', 'Tengen has run the check of the project in the copy of this conversation.') : c.code === 127 || c.code === 126 ? t('没有找到检查命令要用的程序，所以没法检查。请先在电脑上装好它，或在文件夹的设置里改检查命令。', 'The program that the check needs was not found. Install it, or change the check in the settings of the folder.') : c.code < 0 ? t('检查没能正常结束。', 'The check did not end by itself.') : applied ? t('这个结果已经采用了，可以撤销，或让 AI 改好再采用。', 'This result is applied already. Undo it, or let the agent fix it and apply that.') : t('这次没有采用，原来的文件没有变。', 'Nothing was applied, and your files are as they were.')),
     h('p', {}, h('code', {}, c.command), h('span', { className: 'dim' }, ' ', span(c.seconds * 1000))),
     c.output ? h('pre', { className: 'chko' }, c.output) : '',
@@ -1143,8 +1150,8 @@ function checkDialog(w, c, talk) {
   const pre = d.querySelector('.chko'); if (pre) pre.scrollTop = pre.scrollHeight;
 }
 function undoDialog(w) {
-  const last = w.applied.at(-1);
-  dialog(t('撤销这次采用？', 'Undo what was applied?'), [h('p', { style: 'margin:0' }, t(`会把 ${clock(last.at)} 采用的改动从${goal(w)}里拿出来，之后的其他改动会保留。这个对话里的文件还在，改好后可以再采用。`, `Takes what was applied at ${clock(last.at)} out of ${goal(w)}. Other changes since then stay. The files of this conversation are there still and can be applied again.`))],
+  const all = placesOf(w).filter((p) => p.applied?.length), last = all.map((p) => p.applied.at(-1)).sort((a, b) => ms(b.at) - ms(a.at))[0], both = all.filter((p) => ms(p.applied.at(-1).at) === ms(last.at)), from = both.length > 1 ? both.map((p) => placeOf(repoOf(p))).join(t('、', ', ')) : goal(both[0]);
+  dialog(t('撤销这次采用？', 'Undo what was applied?'), [h('p', { style: 'margin:0' }, t(`会把 ${clock(last.at)} 采用的改动从${/^\w/.test(from) ? ' ' : ''}${from}${/\w$/.test(from) ? ' ' : ''}里拿出来，之后的其他改动会保留。这个对话里的文件还在，改好后可以再采用。`, `Takes what was applied at ${clock(last.at)} out of ${from}. Other changes since then stay. The files of this conversation are there still and can be applied again.`))],
     t('撤销采用', 'Undo'), (b) => act(b, () => api('POST', `/workspaces/${w.id}/undo`), t('已撤销', 'Taken back')));
 }
 
@@ -1174,15 +1181,15 @@ const updateIt = (r, cls) => h('button', { type: 'button', className: cls, oncli
 const followIt = (r, e, cls) => (e.detail ? h('button', { type: 'button', className: cls, onclick: (ev) => act(ev.currentTarget, async () => { const s = await api('POST', `/repos/${r.id}/follow`, { to: e.detail }); if (s.error) throw s.error; }, t(`以后用 ${e.detail}`, `Uses ${e.detail} from now on`)) }, t(`改用 ${e.detail}`, `Use ${e.detail}`)) : '');
 
 // syncLines say on the page for a new conversation what an agent would not know.
-function syncLines(r) {
-  const s = syncOf(r), out = [];
+function syncLines(r, named) {
+  const s = syncOf(r), out = [], own = named ? h('b', {}, placeOf(r)) : '';
   if (!s) return out;
-  if (['gone', 'nobase'].includes(s.error?.code)) return [h('p', {}, h('span', {}, syncWords(s.error)), followIt(r, s.error, 'link1'))];
+  if (['gone', 'nobase'].includes(s.error?.code)) return [h('p', {}, own, h('span', {}, syncWords(s.error)), followIt(r, s.error, 'link1'))];
   const latest = (s.downs || []).map((c) => c.subject).join('\n');
-  if (s.down && s.up) out.push(h('p', { title: latest }, h('span', {}, t(`${hosted(s)} 和你的电脑上都有新的提交（${s.down} 个和 ${s.up} 个），这次先用电脑上的。`, `Both ${hosted(s)} and your computer have new commits (${s.down} and ${s.up}). This uses those on your computer.`))));
-  else if (s.down) out.push(h('p', { title: latest }, h('span', {}, t(`${hosted(s)} 上有 ${s.down} 个新提交。不更新就用电脑上的开始。`, `${s.down} new commit${s.down > 1 ? 's' : ''} on ${hosted(s)}. Without an update this starts from what is on your computer.`)), updateIt(r, 'link1')));
-  else if (s.error) out.push(h('p', { title: s.error.detail || '' }, h('span', { className: 'dim' }, s.error.code === 'login' ? t(`登录后才能检查 ${hosted(s)} 上有没有更新。`, `Sign in to see whether there is something new on ${hosted(s)}.`) : t(`没能检查 ${hosted(s)} 上有没有更新，先用电脑上的。`, `Could not see whether there is something new on ${hosted(s)}.`)), s.error.code === 'login' ? signIn(r) : ''));
-  if (s.unsaved) out.push(h('p', {}, h('span', {}, t(`有 ${s.unsaved} 个文件的修改还没提交，AI 看不到它们。`, `${s.unsaved} file${s.unsaved > 1 ? 's have' : ' has'} changes that are not committed. Agents do not see them.`))));
+  if (s.down && s.up) out.push(h('p', { title: latest }, own, h('span', {}, t(`${hosted(s)} 和你的电脑上都有新的提交（${s.down} 个和 ${s.up} 个），这次先用电脑上的。`, `Both ${hosted(s)} and your computer have new commits (${s.down} and ${s.up}). This uses those on your computer.`))));
+  else if (s.down) out.push(h('p', { title: latest }, own, h('span', {}, t(`${hosted(s)} 上有 ${s.down} 个新提交。不更新就用电脑上的开始。`, `${s.down} new commit${s.down > 1 ? 's' : ''} on ${hosted(s)}. Without an update this starts from what is on your computer.`)), updateIt(r, 'link1')));
+  else if (s.error) out.push(h('p', { title: s.error.detail || '' }, own, h('span', { className: 'dim' }, s.error.code === 'login' ? t(`登录后才能检查 ${hosted(s)} 上有没有更新。`, `Sign in to see whether there is something new on ${hosted(s)}.`) : t(`没能检查 ${hosted(s)} 上有没有更新，先用电脑上的。`, `Could not see whether there is something new on ${hosted(s)}.`)), s.error.code === 'login' ? signIn(r) : ''));
+  if (s.unsaved) out.push(h('p', {}, own, h('span', {}, t(`有 ${s.unsaved} 个文件的修改还没提交，AI 看不到它们。`, `${s.unsaved} file${s.unsaved > 1 ? 's have' : ' has'} changes that are not committed. Agents do not see them.`))));
   return out;
 }
 
@@ -1210,12 +1217,14 @@ function uploadCard(r, w, done) {
     }
     all.forEach((x) => { x.disabled = false; }); b.textContent = was;
   };
+  const others = (s.of || []).filter((id) => id !== w?.id).map((id) => wsOf(id)?.name).filter(Boolean);
   const facts = [s.files ? t(`改了 ${s.files} 个文件`, `${s.files} file${s.files > 1 ? 's' : ''} changed`) : t('文件没有变化', 'No file is different'), w?.check?.ok ? t('检查通过', 'check passed') : ''].filter(Boolean).join(t('，', ', '));
   return h('div', { className: 'share up1' },
     h('header', {}, h('b', {}, t(`上传到 ${over}`, `Upload to ${over}`)), s.to ? h('span', { className: 'dim' }, s.to) : s.page ? h('a', { className: 'dim', href: s.page, target: '_blank', rel: 'noopener' }, s.name) : ''),
     undone ? h('p', {}, t(`已经撤销，但 ${over} 上还是撤销前的内容。上传后那里也会撤销。`, `It is taken back here, but ${over} still has it. Upload this to take it back there too.`)) : '',
     h('ul', {}, (s.ups || []).map((c) => h('li', {}, h('span', { className: 'el g1' }, c.subject), h('time', { className: 'dim' }, when(c.at)))), n > (s.ups || []).length ? h('li', { className: 'dim' }, t(`还有 ${n - s.ups.length} 个更早的`, `and ${n - s.ups.length} earlier`)) : ''),
     h('p', { className: 'dim' }, facts + t('。如果仓库是公开的，上传后谁都能看到。', '. In a public repository anybody can see it.')),
+    w && others.length ? h('p', { className: 'dim' }, alsoWords(others)) : '',
     s.secrets ? h('p', { className: 'amb' }, t(`里面有可能放着密码的文件：${s.secrets.join('、')}。先确认能不能公开。`, `Some files may have passwords in them: ${s.secrets.join(', ')}. Make sure that others may see them.`)) : '',
     s.buried ? h('p', { className: 'amb' }, t(`这些文件可能放着密码，后来删掉了，但上传后别人仍能在历史里看到：${s.buried.join('、')}。`, `These files may have passwords in them. They were deleted, but anybody can still read them in the history once this is uploaded: ${s.buried.join(', ')}.`)) : '',
     s.here ? h('p', { className: 'dim' }, t(`电脑上的 ${s.here} 对应那里的 ${main}。`, `${s.here} on this computer goes to ${main} there.`)) : '',
@@ -1225,6 +1234,41 @@ function uploadCard(r, w, done) {
       w ? h('button', { type: 'button', className: 'btn', onclick: () => { notNow(r.id, s.head); done?.(); render(); } }, t('暂不上传', 'Not now')) : '',
       h('button', { type: 'button', className: 'btn' + (s.down ? ' p' : ''), title: t('不影响 ' + main + '，之后在 GitHub 上看过再合进去', 'Leaves ' + main + ' alone until it is merged on GitHub'), onclick: send(true) }, t('先放到新分支', 'To a new branch')),
       s.down ? '' : h('button', { type: 'button', className: 'btn p', onclick: send(false) }, t(`上传到 ${main}`, `Upload to ${main}`)))));
+}
+const alsoWords = (names) => t(`还包括另外 ${names.length} 个对话采用的改动：${names.slice(0, 3).map((n) => `“${n}”`).join('、')}${names.length > 3 ? ' 等' : ''}。`, `This has what was applied from ${names.length} other conversation${names.length > 1 ? 's' : ''} too: ${names.slice(0, 3).map((n) => `“${n}”`).join(', ')}.`);
+
+// uploadAll is for what was applied to several repositories. Each is uploaded by
+// itself, so that one can be done while another one is not.
+function uploadAll(up) {
+  const say = new Map(), went = new Set(), el = h('div', { className: 'share up1 upall' });
+  let busy = false;
+  const send = (list, aside) => async () => {
+    busy = el.begun = true;
+    for (const { r, s: seen } of list) {
+      const s = syncOf(r) || seen;
+      if (went.has(r.id)) continue;
+      say.set(r.id, { busy: true }); draw();
+      try { await api('POST', `/repos/${r.id}/upload`, { head: s.head, aside }); went.add(r.id); say.delete(r.id); } catch (e) { say.set(r.id, { e }); if (e.code === 'behind') { looked.delete(r.id); lookAt(r); } }
+      draw();
+    }
+    busy = false; draw();
+    if (went.size) toast(aside ? t('已放到新分支', 'It is on a branch of its own now') : t(`已上传 ${went.size} 个仓库`, `Uploaded ${went.size} repositor${went.size > 1 ? 'ies' : 'y'}`));
+  };
+  const row = (x) => {
+    const { w, r, s } = x, now = say.get(r.id), e = now?.e, others = (s.of || []).filter((id) => id !== w.id).map((id) => wsOf(id)?.name).filter(Boolean), ways = s.down ? true : false;
+    const right = went.has(r.id) ? [icon('kept'), h('span', {}, t('已上传', 'Uploaded'))] : now?.busy ? h('span', { className: 'dim' }, t('正在上传…', 'Uploading…')) : s.aside ? h('span', { className: 'dim' }, t('已在新分支', 'On a branch')) : e ? [h('span', { className: 'red' }, t('没传上', 'Not uploaded')), h('button', { type: 'button', className: 'btn', disabled: busy, onclick: send([x], ways) }, t('重试', 'Try again'))] : [h('span', { className: 'dim' }, s.down ? t('两边都改过', 'Both changed') : t('没上传', 'Not uploaded')), h('button', { type: 'button', className: 'link1', disabled: busy, onclick: send([x], ways) }, ways ? t('放到新分支', 'To a new branch') : t('只传这个', 'Only this one'))];
+    return h('div', { className: 'ur1', 'data-id': r.id }, h('div', {}, repoIcon(r), s.page ? h('a', { href: s.page, target: '_blank', rel: 'noopener', className: 'el' }, h('b', {}, placeOf(r))) : h('b', { className: 'el' }, placeOf(r)), h('span', { className: 'dim el' }, [s.files ? t(`${s.files} 个文件`, `${s.files} files`) : '', t(`到 ${s.branch}`, `to ${s.branch}`)].filter(Boolean).join(t('，', ', '))), h('span', { className: 'g1' }), right),
+      e ? h('p', { className: 'amb' }, e.code ? syncWords(e) : explain(e.message), e.code === 'login' ? [' ', signIn(r)] : '') : '', went.has(r.id) ? '' : [others.length ? h('p', { className: 'dim' }, alsoWords(others)) : '',
+        s.secrets ? h('p', { className: 'amb' }, t(`有可能放着密码的文件：${s.secrets.join('、')}。`, `Files that may have passwords in them: ${s.secrets.join(', ')}.`)) : '', s.buried ? h('p', { className: 'amb' }, t(`删掉了，但历史里还能看到：${s.buried.join('、')}。`, `Deleted, but still in the history: ${s.buried.join(', ')}.`)) : '', w.undone === s.head ? h('p', { className: 'dim' }, t('这是撤销，那里还是撤销前的内容。', 'This takes back what is there.')) : '']);
+  };
+  const draw = () => {
+    const left = up.filter(({ r, s }) => !went.has(r.id) && !s.aside), direct = left.filter(({ s }) => !s.down);
+    el.replaceChildren(h('header', {}, h('b', {}, t('上传到 GitHub', 'Upload to GitHub')), h('span', { className: 'dim' }, t('每个仓库分别上传。公开的仓库，上传后谁都能看到。', 'Each repository by itself. In a public one anybody can see it.'))), ...up.map(row),
+      left.length ? h('footer', {}, h('span', { className: 'g1' }), h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn q', disabled: busy, onclick: () => { for (const { r, s } of left) notNow(r.id, s.head); render(); } }, t('暂不上传', 'Not now')), h('button', { type: 'button', className: 'btn', disabled: busy, onclick: send(left, true) }, t('都放到新分支', 'All to new branches')),
+        direct.length ? h('button', { type: 'button', className: 'btn p', disabled: busy, onclick: send(direct, false) }, direct.length > 1 ? t(`上传 ${direct.length} 个仓库`, `Upload ${direct.length} repositories`) : t(`上传 ${placeOf(direct[0].r)}`, `Upload ${placeOf(direct[0].r)}`)) : '')) : '');
+  };
+  draw();
+  return el;
 }
 const compareLink = (s) => (s.page ? `${s.page}/compare/${encodeURIComponent(s.branch)}...${s.aside.split('/').map(encodeURIComponent).join('/')}?expand=1` : '');
 const asideLine = (s) => h('p', { className: 'dim aside1' }, t(`已放到 ${hosted(s)} 的新分支 ${s.aside}，还没进 ${s.branch}。`, `It is on the branch ${s.aside} of ${hosted(s)}, not in ${s.branch} yet.`), s.page ? [' ', h('a', { href: compareLink(s), target: '_blank', rel: 'noopener' }, t('去 GitHub 合并', 'Merge it on GitHub'))] : '');
@@ -1276,13 +1320,13 @@ class Talk {
     this.strip = h('div', { className: 'fb', role: 'tablist' });
     this.host = h('div', { className: 'host' });
     this.preview = new Browser(this.ws);
-    this.diff = new Files(this.ws);
+    this.diff = new Repos(this.ws);
     this.flow = new Flow();
     this.panel = h('div', { className: 'panel' }, this.strip, this.host, this.preview.el, this.diff.el);
     this.split = h('div', { className: 'split' }, this.chat, this.panel);
     this.el = h('section', { className: 'talk', 'data-id': m.key }, this.head, this.split);
     this.turns = null; // null until the first load
-    this.files = [];
+    this.files = []; // of all repositories; each knows its workspace
     this.open = new Map(); // which parts the user has folded or unfolded
     this.sent = null; // a message the agent has not written down yet
   }
@@ -1292,19 +1336,19 @@ class Talk {
     if (removing.has(this.ws) || removing.has(wsOf(this.ws)?.parent) || !wsOf(this.ws) || this.child && !state.terminals.some((x) => x.id === this.child)) return;
     this.loading = true;
     const who = this.child && state.terminals.find((x) => x.id === this.child);
-    const [turns, diff] = await Promise.all([
+    const places1 = this.child ? [wsOf(this.ws)] : placesOf(wsOf(this.ws));
+    const [turns, ...diffs] = await Promise.all([
       this.child ? api('GET', `/terminals/${this.child}/result`).then((l) => l.map((y) => ({ ...y, agent: who.agent, terminal: who.id })), () => this.turns) : api('GET', `/workspaces/${this.ws}/chat`).catch(() => this.turns),
-      api('GET', `/workspaces/${this.ws}/diff`).catch(() => null),
+      ...places1.map((w) => api('GET', `/workspaces/${w.id}/diff`).catch(() => null)),
     ]);
     this.loading = false;
     if (this.again) { this.again = false; setTimeout(() => this.load()); }
     this.turns = turns;
     if (this.sent && turns && (turns.length > this.sent.after || turns.at(-1)?.steps?.some((p) => p.kind === 'you' && sameText(p.text, this.sent.text)))) this.sent = null;
-    if (diff) {
-      const files = diff.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed, binary: f.binary }));
-      files.stamp = JSON.stringify(diff.files.map((f) => [f.path, f.status, f.added, f.removed, brief(JSON.stringify(f.hunks))])) + (diff.files.some((f) => f.binary) ? Date.now() : '');
-      this.files = files;
-      this.diff.set(diff);
+    if (diffs.every(Boolean)) {
+      this.files = diffs.flatMap((diff, i) => diff.files.map((f) => ({ ws: places1[i].id, path: f.path, status: f.status, added: f.added, removed: f.removed, binary: f.binary })));
+      this.files.stamp = JSON.stringify(diffs.map((d, i) => [places1[i].id, d.files.map((f) => [f.path, f.status, f.added, f.removed, brief(JSON.stringify(f.hunks))])])) + (diffs.some((d) => d.files.some((f) => f.binary)) ? Date.now() : '');
+      diffs.forEach((d, i) => this.diff.set(places1[i].id, d));
     }
     render();
   }
@@ -1385,7 +1429,7 @@ class Talk {
   // track loads the conversation again when something has happened to it.
   track(x) {
     const s = x ? look(x) : 'stopped';
-    const news = JSON.stringify([x?.id, s, x?.answer, wsOf(this.ws).accepted, wsOf(this.ws).applied?.length, x?.halted, x?.queued, x?.log?.length]);
+    const news = JSON.stringify([x?.id, s, x?.answer, placesOf(wsOf(this.ws)).map((w) => [w.id, w.accepted, w.applied?.length]), x?.halted, x?.queued, x?.log?.length]);
     if (news === this.news) return;
     this.news = news;
     this.since = Date.now();
@@ -1397,12 +1441,13 @@ class Talk {
   // settle has what is to be decided about the whole work: at the end of the
   // conversation, and above it if several stand side by side.
   settle(x, many) {
-    const w = wsOf(this.ws), s = x ? look(x) : 'stopped', applied = w.accepted && !this.files.length && s !== 'working';
-    const files = this.files.length && s !== 'working' && !w.main && !repoOf(w)?.scratch && !this.child && !w.parent;
+    const w = wsOf(this.ws), all = placesOf(w), s = x ? look(x) : 'stopped', done = all.filter((p) => p.applied?.length), applied = all.some((p) => p.accepted) && !this.files.length && s !== 'working';
+    const files = this.files.some((f) => !repoOf(wsOf(f.ws))?.scratch) && s !== 'working' && !w.main && !this.child && !w.parent;
+    const where = done.length > 1 ? t(` ${done.length} 个仓库`, `${done.length} repositories`) : t(`${/^\w/.test(goal(done[0] || w)) ? ' ' : ''}${goal(done[0] || w)}`, goal(done[0] || w));
     return [
-      files || applied && w.check ? this.checkState(w, s) : '',
-      applied ? [h('span', { className: 'dim' }, t(`已采用到${/^\w/.test(goal(w)) ? ' ' : ''}${goal(w)}`, `Applied to ${goal(w)}`)), w.applied?.length ? h('button', { type: 'button', className: 'undo1', title: t('把这次采用的改动从项目里拿出来，这个对话里的文件还在', 'Takes the applied changes out of the project. The files of this conversation stay'), onclick: () => undoDialog(w) }, t('撤销', 'Undo')) : '']
-        : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t(`把这些文件写进${goal(w)}`, `Writes these files into ${goal(w)}`), onclick: (e) => accept(w, e.currentTarget, this) }, t('采用', 'Apply')) : ''];
+      all.length < 2 && (files || applied && w.check) ? this.checkState(w, s) : '',
+      applied ? [h('span', { className: 'dim' }, t(`已采用到${where}`, `Applied to ${where}`)), done.length ? h('button', { type: 'button', className: 'undo1', title: t('把这次采用的改动从项目里拿出来，这个对话里的文件还在', 'Takes the applied changes out of the project. The files of this conversation stay'), onclick: () => undoDialog(w) }, t('撤销', 'Undo')) : '']
+        : files ? h('button', { type: 'button', className: 'btn applyb' + (many ? '' : ' p'), title: t('把这些文件写进原来的文件夹', 'Writes these files into the original folder'), onclick: (e) => accept(w, e.currentTarget, this) }, t('采用', 'Apply')) : ''];
   }
   // bits are for the bar above one of several conversations.
   bits(m, many) {
@@ -1477,9 +1522,10 @@ class Talk {
     h('span', { className: 'g1' }),
     many || slim || !readable ? '' : [button(view.wide ? 'small' : 'big', view.wide ? t('同时显示对话', 'Show the conversation too') : t('只看这一边', 'Only this side'), () => { view.wide = !view.wide; render(); }), button('x', t('收起', 'Close the panel'), () => setPanel(''))]);
     if (this.cliShown) places.set(at.id, this.host);
-    if (panel === 'prev') this.preview.show(this.files, this.said(x));
+    if (panel === 'prev') this.preview.show(this.filesIn(this.preview.ws), this.said(x));
     if (panel === 'diff') this.diff.update(this.files);
   }
+  filesIn(ws) { const list = this.files.filter((f) => f.ws === ws); list.stamp = this.files.stamp; return list; }
   said(x) { return this.child || !x ? this.turns : [...(this.turns || []), ...crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || [])]; }
   // pages tells whether there is something for the browser.
   pages(x) { return this.preview.visited.length > 0 || this.files.some((f) => f.status !== 'deleted' && /\.html?$/i.test(f.path)) || addresses(this.said(x)).length > 0; }
@@ -1523,15 +1569,18 @@ class Talk {
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
     // What came out, and what is to be done with it, is one card.
-    const over = this.child || w.parent ? '' : this.many ? '' : JSON.stringify([w.accepted, w.applied?.length, w.check, state.checking?.includes(w.id), this.turns?.at(-1)?.start]);
+    const homes = this.child || w.parent ? [w] : placesOf(w), still = s !== 'working' && s !== 'blocked';
+    const over = this.child || w.parent || this.many ? '' : JSON.stringify(homes.map((p) => [p.id, p.accepted, p.applied?.length, p.check, state.checking?.includes(p.id)]).concat(this.turns?.at(-1)?.start)) + lang;
     const seeAll = () => h('button', { type: 'button', className: 'link1', onclick: () => { this.diff.open(''); this.many ? (view.face = 'diff', render()) : setPanel('diff'); } }, t('看改动', 'See changes'));
-    if (this.files.length && s !== 'working' && s !== 'blocked' && !this.child) entries.push(['files', this.files.stamp + over + lang, () => fileList(this.ws, this.files, (path) => this.see(path), this, this.many ? '' : [this.settle(x).slice(0, 1), seeAll(), this.settle(x).slice(1)])]);
-    else if (over && w.accepted && s !== 'working' && s !== 'blocked' && !this.files.length) entries.push(['files', over + lang, () => h('div', { className: 'fl' }, h('header', {}, h('div', { className: 'sum2' }, mark('done'), this.settle(x)[1][0]), h('span', { className: 'g1' }), this.settle(x)[0], this.settle(x)[1][1]))]);
-    const sync = this.child ? null : syncOf(repoOf(w));
-    if (sync?.name && sync.up && s !== 'working' && s !== 'blocked' && (w.accepted && w.applied?.at(-1)?.after === sync.head || w.undone === sync.head) && notNow(w.repoId) !== sync.head) {
-      lookAt(repoOf(w));
-      entries.push(['upload', JSON.stringify([sync.head, sync.up, sync.down, sync.aside, sync.branch, sync.to, sync.buried, w.undone, w.check?.ok]) + lang, () => (sync.aside ? asideLine(sync) : uploadCard(repoOf(w), w))]);
-    }
+    if (this.files.length && still && !this.child) entries.push(['files', this.files.stamp + over + lang, () => fileList(this.files, (f) => this.see(f.path, f.ws), this, homes.length > 1 && !this.many ? this.rows(homes, s) : '', this.many ? '' : [this.settle(x).slice(0, 1), seeAll(), this.settle(x).slice(1)])]);
+    else if (over && homes.some((p) => p.accepted) && still && !this.files.length) entries.push(['files', over, () => h('div', { className: 'fl' }, h('header', {}, h('div', { className: 'sum2' }, mark('done'), this.settle(x)[1][0]), h('span', { className: 'g1' }), this.settle(x)[0], this.settle(x)[1][1]))]);
+    // What of it is not on GitHub yet.
+    const up = this.child || !still ? [] : homes.map((p) => ({ w: p, r: repoOf(p), s: syncOf(repoOf(p)) })).filter(({ w: p, s: y }) => y?.name && y.up && y.of?.includes(p.id) && notNow(p.repoId) !== y.head);
+    for (const { r } of up) lookAt(r);
+    // A card at work stays until all is there, or something new comes.
+    const since = JSON.stringify([homes.map((p) => [p.id, p.applied?.length, p.undone]), turns.length]);
+    if (this.up?.el.begun && this.up.since === since) entries.push(['upload', 'same', () => this.up.el]);
+    else if (up.length) entries.push(['upload', JSON.stringify(up.map(({ w: p, s: y }) => [p.id, y.head, y.up, y.down, y.aside, y.branch, y.to, y.buried, y.of, p.undone, p.check?.ok])) + lang, () => (up.length > 1 ? (this.up = { since, el: uploadAll(up) }).el : up[0].s.aside ? asideLine(up[0].s) : uploadCard(up[0].r, up[0].w))]);
     if (planning) entries.push(['plan', x.proposal?.at + lang, () => this.decide(x)]);
     else if (s === 'blocked' && !menu) say('stuck', x.status.msg || (x.status.kind === 'setup' ? t('它在等你登录或确认，在' + place + '操作即可。登录只需要一次。', `It waits for a sign-in or a confirmation. Answer it ${place}. You sign in only once.`) : t('它在等你回答，在' + place + '操作即可。', `It waits for your answer ${place}.`)), 'amb');
     else if (lost) say('lost', s === 'stopped' ? t('它已停止，还没有给出结果。', 'It has stopped without a result.') : t('没有读到回答，请看' + place + '的命令行。', `No answer was found. See its command line ${place}.`));
@@ -1592,11 +1641,17 @@ class Talk {
     }]));
   }
 
+  // rows says for each of several repositories what is different and whether it works.
+  rows(all, s) {
+    return all.map((p) => {
+      const mine = this.files.filter((f) => f.ws === p.id), sum = (k) => mine.reduce((n, f) => n + (f[k] || 0), 0);
+      return !mine.length ? '' : h('div', { className: 'rr1' }, repoIcon(repoOf(p)), h('b', { className: 'el' }, placeOf(repoOf(p)) || t('这个对话', 'This conversation')), h('span', { className: 'dim' }, t(`${mine.length} 个文件`, `${mine.length} file${mine.length > 1 ? 's' : ''}`)), counts({ added: sum('added'), removed: sum('removed') }), h('span', { className: 'g1' }), this.checkState(p, s));
+    });
+  }
   // see shows a file: as a page if it is one, or else what is different in it.
-  see(path) {
-    if (RESULTS.test(path)) { this.preview.open(path); return showFile(); }
-    this.diff.open(path);
-    this.diff.text = /\.(md|markdown|txt)$/i.test(path); // is there to be read
+  see(path, ws = this.ws) {
+    if (RESULTS.test(path)) { this.preview.at(ws); this.preview.open(path); return showFile(); }
+    this.diff.open(path, ws, /\.(md|markdown|txt)$/i.test(path)); // the last are there to be read
     if (this.many) { view.face = 'diff'; render(); } else setPanel('diff');
   }
 
@@ -1643,7 +1698,7 @@ class Talk {
       const with1 = +q.by > 0, off = q.by === 'nobody', who = q.by === 'lead' ? x.agent : q.agent;
       const said = with1 ? t('同一个人', 'Same helper') : q.by === 'lead' ? t('负责人', 'Lead') : off ? t('不做', 'Left out') : [agentName(q.agent), q.model ? modelLabel(q.agent, q.model) : usualModel(q.agent)].filter(Boolean).join(' · ');
       return h('li', { className: with1 ? 'with1' : off ? 'off' : '' }, h('span', { className: 'gi' }, with1 || off ? '' : agentIcon(who)),
-        h('div', {}, h('b', {}, q.name), h('p', {}, q.what, q.by ? '' : h('span', { className: 'dim' }, q.why))),
+        h('div', {}, h('b', {}, q.name, q.repo ? h('span', { className: 'dim in2' }, t(`在 ${q.repo}`, `in ${q.repo}`)) : ''), h('p', {}, q.what, q.by ? '' : h('span', { className: 'dim' }, q.why))),
         h('button', { type: 'button', className: 'pill', 'data-part': i, 'aria-label': t(`“${q.name}”由谁做：${said}`, `Who does “${q.name}”: ${said}`), title: with1 || q.by || q.model ? '' : modelName(q.agent, ''), onclick: (e) => choose(i, e.currentTarget) }, h('span', { className: 'el' }, said), icon('pick')),
         q.by ? h('span', {}) : button('x', t(`去掉这个帮手，“${q.name}”由负责人做`, `Remove this helper, the lead does “${q.name}”`), () => set(i, 'lead')));
     };
@@ -2017,7 +2072,18 @@ function askCard(y) {
   let ready = null;
   const cli = button('term', t('在命令行里看', 'See the command line'), () => { if (y.parent) openHelper(y.id, 'cli'); else if (sideBySide()) { view.face = 'cli'; render(); } else setPanel('cli'); });
   const top = (what, more) => h('header', {}, agentIcon(y.agent), h('span', { className: 'el' }, name, ' ', what), h('span', { className: 'g1' }), more || '', cli);
-  const mine = asksFirst(repoOf(wsOf(y.workspaceId) || {}), m.text + '\n' + (y.status.msg || ''));
+  const at = wsOf(y.workspaceId), places1 = at ? placesOf(at) : [];
+  // Claude Code asks about each folder that it gets besides its own.
+  const bare = m.text.replace(/\s+/g, ''), into = /Addinganewdirectory/i.test(bare) && places1.find((p) => bare.includes(p.path)), no1 = m.options.findIndex((o) => /^no\b/i.test(o.label)), yes1 = m.options.findIndex((o) => /^yes\b/i.test(o.label));
+  if (into && no1 >= 0 && yes1 >= 0) {
+    const what = placeOf(repoOf(into));
+    el.setAttribute('aria-label', t(`信任 ${what} 吗`, `Trust ${what}?`));
+    el.append(top(t('问你一件事', 'asks you')), h('p', { className: 'q0' }, t(`信任 ${what} 这个仓库吗？`, `Do you trust the repository ${what}?`)),
+      h('p', { className: 'why' }, t('信任后，它能读取、修改和运行里面的文件。只对这个对话有效；单独在这个仓库里用过一次 Claude Code 并选择信任，以后就不再问。', 'It can then read, change and run files in it. This holds for this conversation. Once you have used Claude Code in this repository alone and trusted it there, it does not ask again.')),
+      h('footer', {}, h('span', { className: 'yesno' }, h('button', { type: 'button', className: 'btn q', onclick: () => answer({ option: no1 }, 'deny', what) }, t('不信任，停下', 'No, stop')), h('button', { type: 'button', className: 'btn p', onclick: () => answer({ option: yes1 }, 'allow', what) }, t('信任并继续', 'Trust it and go on')))));
+    return el;
+  }
+  const mine = places1.some((p) => asksFirst(repoOf(p), m.text + '\n' + (y.status.msg || '')));
   const judge = (y.judge || mine) && h('p', { className: 'why note3' }, mine && y.judge !== 'lead' ? t('你设过：这类命令一律先问你。', 'You have set that such commands are for you to decide.') : y.judge === 'lead' ? t('负责人正在判断。你也可以直接决定。', 'The lead is deciding. You can do so yourself.') : y.judge === 'risk' ? t('这一步可能有风险，只能由你决定。', 'This may do harm, so only you can decide.') : y.judge === 'late' ? t('负责人一直没有决定，请你来定。', 'The lead has not decided. Please do.') : y.judge === 'unsure' ? t('负责人拿不准，请你来定。', 'The lead is not sure. Please decide.') : t('负责人请你决定：', 'The lead asks you: ') + y.judge);
   const cut = m.cut ? h('p', { className: 'amb warn1' }, t('内容较长，上面还有一部分没有显示。请在命令行里看完整内容再决定。', 'This is longer than shown. See all of it in the command line before you decide.')) : '';
 
@@ -2092,7 +2158,8 @@ class Lane {
     this.el.dataset.s = now.s;
     this.el.setAttribute('aria-current', String(on));
     this.el.title = boss ? t(`${roleName(boss)} 的帮手`, `Helper of ${roleName(boss)}`) : agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '') + (y.why ? (lang === 'zh' ? '，' : ', ') + y.why : '');
-    this.kind.textContent = y.why ? modelOf(y) : '';
+    const home = wsOf(y.workspaceId), several = home && !home.with && placesOf(wsOf(topOf(y).workspaceId) || home).length > 1;
+    this.kind.textContent = [several && y.parent ? placeOf(repoOf(home)) : '', y.why ? modelOf(y) : ''].filter(Boolean).join(' · ');
     paint(this.icon, agentIcon(y.agent));
     this.name.textContent = roleName(y);
     this.name.parentNode.style.paddingInlineStart = depth ? depth * 10 + 'px' : '';
@@ -2280,13 +2347,13 @@ const shown = (m) => (view.solo && members().some((y) => y.key === view.solo) ? 
 
 function renderTask(task) {
   const now = members().filter(shown), one = now.length === 1, crew = one && crewed(task), w = task.list[0];
-  const talksNow = now.map(talkOf), repo = task.repo?.scratch ? null : task.repo;
+  const talksNow = now.map(talkOf);
   if (crew) renderCrew(now[0], talksNow[0]);
   else { put(panesRow, talksNow); now.forEach((m, i) => talksNow[i].update(m, { alone: one, face: one ? '' : view.face })); }
   const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.face === id), onclick: () => { view.face = id; render(); } }, label);
   const open = one && panelOn();
   paint(head, h('h1', { className: 'el', title: task.name, 'data-id': task.id }, task.name),
-    repo ? h('button', { type: 'button', className: 'repo1', title: [repo.path, w.main ? t('直接在原文件夹里工作', 'Works in the folder itself') : t('在它的副本里工作', 'Works on a copy of it')].join('\n'), oncontextmenu: (e) => folderMenu(e, repo), onclick: () => (one ? setPanel('diff') : (view.face = 'diff', render())) }, repoIcon(repo), h('span', { className: 'el' }, placeOf(repo))) : '',
+    reposOf(task).slice(0, 2).map((repo) => h('button', { type: 'button', className: 'repo1', title: [repo.path, w.main ? t('直接在原文件夹里工作', 'Works in the folder itself') : t('在它的副本里工作', 'Works on a copy of it')].join('\n'), oncontextmenu: (e) => folderMenu(e, repo), onclick: () => (one ? setPanel('diff') : (view.face = 'diff', render())) }, repoIcon(repo), h('span', { className: 'el' }, placeOf(repo)))), reposOf(task).length > 2 ? h('span', { className: 'dim', title: reposOf(task).slice(2).map(placeOf).join('\n') }, '+' + (reposOf(task).length - 2)) : '',
     h('span', { className: 'g1' }),
     one ? '' : h('div', { className: 'seg', role: 'tablist', 'aria-label': t('看什么', 'Show') }, tab('chat', t('对话', 'Chat')), tab('cli', 'CLI'), tab('prev', t('浏览器', 'Browser')), tab('diff', t('仓库', 'Files'))),
     one && view.solo ? button('small', t('恢复并排', 'Side by side'), () => { view.solo = null; render(); }) : '',
@@ -2348,13 +2415,14 @@ const start = {
   bar: h('div', { className: 'bar1' }),
   extra: h('div', { className: 'more' }),
   news: h('div', { className: 'news1' }),
+  not: new Set(), // repositories that the text names, but that are not meant
   ways: h('div', { className: 'ways', role: 'radiogroup' }),
   load() {
     const old = JSON.parse(localStorage.start || '{}'), can = usable();
     const known = (m) => m && can.some((a) => a.id === m.agent);
     const first = { agent: (can.find((a) => a.installed) || can[0])?.id, model: '' };
     this.now = {
-      at: {}, repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
+      at: {}, more: [], repo: old.repo, way: old.way || 'one', one: known(old.one) ? old.one : first,
       each: (old.each || []).filter(known), lead: known(old.lead) ? old.lead : first, team: (old.team || []).filter(known),
       plan: old.plan !== false, decides: old.decides !== false, auto: old.auto !== false, deep: old.deep === true, planning: !!old.planning, subagents: old.subagents !== false, delegate: old.delegate !== false,
     };
@@ -2367,6 +2435,8 @@ const start = {
     const n = this.now, repos = state.repos.filter((r) => !r.scratch), eff = this.asked(), named = eff.who.length;
     if (n.repo !== SCRATCH && !repos.some((r) => r.id === n.repo)) n.repo = repos[0]?.id || SCRATCH;
     const repo = repos.find((r) => r.id === n.repo);
+    n.more = repo ? n.more.filter((id) => id !== n.repo && repos.some((r) => r.id === id)) : [];
+    const free = repo ? repos.filter((r) => r !== repo && !n.more.includes(r.id)) : [];
     const set = (f) => { f(); localStorage.start = JSON.stringify(n); render(); };
     const ways = { one: [t('一个 AI', 'One AI'), t('直接对话，由它完成', 'Talk to it, it does the work')], many: [t('各做一份', 'Each on its own'), t('几个 AI 做同一件事，由你比较', 'Several do the same, you compare')], team: [t('团队协作', 'A team'), t('一个负责，分工给其他几个', 'One leads and hands out the work')] };
     this.ways.setAttribute('aria-label', t('怎么做', 'How'));
@@ -2376,14 +2446,16 @@ const start = {
     this.box.ghost.place(t('描述你想要的结果，Enter 开始', 'Describe the result you want, Enter to start'));
     this.box.people = this.people;
     this.box.inline = true;
-    this.box.changed = () => { const key = JSON.stringify(this.asked().who); if (key !== this.key) { this.key = key; render(); } };
+    this.box.changed = () => { const key = JSON.stringify([this.asked().who, namedRepos(this.box.value).map((r) => r.id)]); if (key !== this.key) { this.key = key; render(); } };
     this.box.text.setAttribute('aria-label', t('要做什么', 'What should be done'));
     this.box.tools([
       h('button', { type: 'button', className: 'pill', title: repo ? repo.path + '\n' + t('在副本里工作，点“采用”之前，原来的文件不会变。', 'Works on a copy. Your files stay as they are until you apply a result.') : t('不碰你的任何文件夹。做出来的文件可以在对话里下载。', 'Touches none of your folders. Files it makes can be downloaded from the conversation.'), onclick: (e) => menuOf(e.currentTarget, [
         ['chat', t('不用文件夹，只是聊聊', 'No folder, just talk'), () => set(() => { n.repo = SCRATCH; })],
         ...repos.map((r) => [state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), () => set(() => { n.repo = r.id; })]),
         ['plus', t('添加文件夹…', 'Add a folder…'), repoDialog],
-      ]) }, repo ? repoIcon(repo) : icon('chat'), h('span', { className: 'el' }, repo ? placeOf(repo) : t('不用文件夹', 'No folder')), icon('pick'))],
+      ]) }, repo ? repoIcon(repo) : icon('chat'), h('span', { className: 'el' }, repo ? placeOf(repo) : t('不用文件夹', 'No folder')), icon('pick')),
+      n.more.map((id) => { const r = repos.find((y) => y.id === id); return h('span', { className: 'mem rm1', title: r.path }, h('span', {}, repoIcon(r), h('span', { className: 'el' }, placeOf(r))), button('x', t(`不带 ${placeOf(r)}`, `Without ${placeOf(r)}`), () => set(() => { n.more = n.more.filter((y) => y !== id); }))); }),
+      free.length ? h('button', { type: 'button', className: 'pill', title: t('这个对话还要改别的仓库', 'This is about another repository too'), 'aria-label': t('再加一个仓库', 'Add a repository'), onclick: (e) => menuOf(e.currentTarget, free.map((r) => [state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), () => set(() => { n.more.push(r.id); })])) }, icon('plus'), n.more.length ? '' : h('span', { className: 'el' }, t('仓库', 'Repository'))) : ''],
     [eff.way === 'one' ? (named ? model(eff.one, usable().filter((a) => a.id === eff.one.agent), (m) => this.choose(eff.who[0], m.model), t('型号', 'Model')) : model(n.one, usable(), (m) => { n.one = m; n.at = {}; }, t('型号', 'Model'))) : eff.way === 'team' ? [h('span', { className: 'dim lead1' }, t('负责人', 'Lead')), model(eff.lead, crew, (m) => { if (n.way === 'one') n.one = m; else n.lead = m; }, t('负责人', 'Lead'))] : '',
       h('button', { className: 'go p', title: t('开始', 'Start'), 'aria-label': t('开始', 'Start') }, icon('send'))]);
     // Who works on it, each in a word. A click changes one; what it has used of
@@ -2402,8 +2474,12 @@ const start = {
     const choices = () => (eff.way === 'team' ? [tick('plan', t('先看分工', 'Plan first'), t('同意后才开始', 'It starts when you approve')), tick('decides', t('负责人代为批准', 'The lead approves'), t('有风险的仍会问你', 'Risky ones still come to you')), tick('auto', t('按难度选型号', 'Models by difficulty'), t('没指定型号的帮手，由负责人来选', 'The lead chooses where you have named none')), tick('deep', t('帮手可以再找帮手', 'Helpers may have helpers'), t('最多 4 层', 'Up to 4 levels'))]
       : [plans ? tick('planning', t('先出计划', 'Plan first'), t('同意后才动手', 'It starts when you approve')) : '', tick('subagents', t('允许建立子代理', 'Allow subagents'), t('把大任务拆开并行做', 'To do parts of a large task at once')), tick('delegate', t('允许委托其他模型', 'Allow other models'), t('把合适的部分交给别家', 'To hand suitable parts to them'))]);
     paint(this.bar, this.ways, h('button', { type: 'button', className: 'pill opts1', onclick: (e) => popup(e.currentTarget, 'optm', h('div', { className: 'optl' }, choices())) }, plans && n.planning ? t('选项 · 先出计划', 'Options · plan first') : t('选项', 'Options'), icon('pick')));
-    lookAt(repo);
-    paint(this.news, repo ? syncLines(repo) : []);
+    const with1 = repo ? [repo, ...n.more.map((id) => repos.find((r) => r.id === id))] : [];
+    with1.forEach(lookAt);
+    // A repository that the text names, but which is not chosen.
+    const said = namedRepos(this.box.value).filter((r) => !with1.includes(r) && !this.not.has(r.id));
+    paint(this.news, said.slice(0, 2).map((r) => h('p', { className: 'also1' }, h('span', { className: 'g1' }, repo ? t('也要改 ', 'Change ') : t('要在 ', 'Work in '), h('b', {}, placeOf(r)), repo ? t(' 吗？', ' as well?') : t(' 里做吗？', '?')), button('x', t('不用', 'No'), () => { this.not.add(r.id); render(); }), h('button', { type: 'button', className: 'btn', onclick: () => set(() => { if (repo) n.more.push(r.id); else n.repo = r.id; }) }, repo ? t('加入', 'Add') : t('在那里做', 'Work there')))),
+      with1.map((r) => syncLines(r, with1.length > 1)));
     paint(this.extra, eff.way === 'one' ? '' : h('div', { className: 'mems' }, h('span', { className: 'dim' }, named ? t('按你 @ 的分工', 'As you said with @') : eff.way === 'team' ? t('帮手', 'Helpers') : t('谁来做', 'Who')), who),
       spent.length ? h('p', { className: 'low1' }, spent.map((m) => { const u = roomOf(m.agent), when = u.resets ? inTime(u.resets) : ''; return h('span', {}, u.used >= 99.5 ? t(`${agentName(m.agent)} 的额度已用完${when ? '，' + when : ''}`, `The plan of ${agentName(m.agent)} is used up. ${when}`) : t(`${agentName(m.agent)} 的额度快用完了${when ? '，' + when : ''}`, `Little is left of the plan of ${agentName(m.agent)}. ${when}`)); })) : '');
   },
@@ -2414,18 +2490,24 @@ const start = {
     if (this.busy) return;
     this.busy = true;
     if (!host && notifyMode() !== 'off' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, prompt: words,
+    const made = await act(this.box.right.querySelector('.go'), () => api('POST', '/workspaces', { repoId: n.repo, more: n.more, prompt: words,
       ...(n.way === 'team' ? { lead: n.lead, team: n.team, planFirst: n.plan, decides: n.decides, autoModel: n.auto, levels: n.deep ? 4 : 1 } : { agents: (n.way === 'one' ? [n.one] : n.each).map((m) => ({ ...m, count: 1 })), subagents: n.subagents, delegate: n.delegate, planning: n.planning && (n.way === 'one' ? [n.one] : n.each).every((m) => canPlan(m.agent)) }) }));
     this.busy = false;
     if (!made) return;
     this.box.value = '';
-    this.now.at = {};
+    Object.assign(this.now, { at: {}, more: [] });
+    this.not.clear();
     this.key = '';
     state = await api('GET', '/state');
     view.face = 'chat';
     openTask(made[0].taskId);
   },
 };
+// namedRepos finds the repositories that a text names, with the owner or alone.
+function namedRepos(text) {
+  const low = text.toLowerCase(), has = (name) => name.length > 2 && new RegExp(`(^|[^\\w./-])${literal(name.toLowerCase())}(?![\\w-])`).test(low);
+  return (state?.repos || []).filter((r) => { if (r.scratch) return false; const s = state.sync?.[r.id]; return s?.page && has(s.name) || has(placeOf(r)) || has(r.name); });
+}
 function newIn(repo) { if (!start.now) start.load(); start.now.repo = repo; go('new'); }
 
 // ---------- overview ----------
@@ -2461,11 +2543,11 @@ function agentNames(task) {
 class Diff {
   constructor(ws) { this.ws = ws; this.el = h('div', { className: 'face review' }); this.message = ''; }
   set(data) { const s = JSON.stringify(data); if (s !== this.raw) { this.raw = s; this.data = data; this.key = ''; } }
-  load() { return talks.get(this.ws)?.load() || [...talks.values()].find((x) => x.ws === this.ws)?.load(); }
+  load() { const ws = wsOf(this.ws)?.with || this.ws; return talks.get(ws)?.load() || [...talks.values()].find((x) => x.ws === ws)?.load(); }
   // Rebuilding the page would drop half-typed text, so only do it when what it shows changed.
   sync() {
     const notes = state.notes.filter((n) => n.workspaceId === this.ws);
-    const targets = termsOf(this.ws).filter((x) => x.running && x.agent !== 'shell');
+    const targets = termsOf(wsOf(this.ws)?.with || this.ws).filter((x) => x.running && x.agent !== 'shell');
     const key = JSON.stringify([notes, targets.map((x) => x.id), this.draft && this.draft.at, !!this.data, this.only, lang]);
     if (key === this.key) return;
     this.key = key;
@@ -2558,45 +2640,77 @@ class Diff {
   }
 }
 
-// Files is what an agent works with: the repository as a folder, with what is
-// different in it on top. A click shows one file, with a way back.
-class Files {
+// Repos shows the repositories of a conversation as folders, with what is
+// different in them on top. A click shows one file, with a way back.
+class Repos {
   constructor(ws) {
     this.ws = ws;
-    this.changes = new Diff(ws);
     this.find = h('input', { type: 'text', spellcheck: false, oninput: () => this.draw() });
+    this.bar = h('div', { className: 'nav1' });
     this.list = h('div', { className: 'bd flist' });
+    this.main = h('div', { className: 'face' }, this.bar, this.list);
+    this.el = h('div', { className: 'face' }, this.main);
+    this.parts = new Map(); // by workspace
+  }
+  part(ws) { if (!this.parts.has(ws)) { const f = new Files(ws, this); this.parts.set(ws, f); this.el.append(f.el); } return this.parts.get(ws); }
+  set(ws, data) { this.part(ws).set(data); }
+  // open is called with a file, with * for all changes, or with nothing for the list.
+  open(path, ws = this.ws, text = false) { for (const f of this.parts.values()) f.path = null; Object.assign(this.part(ws), { path: path || null, text }); }
+  get places() { const w = wsOf(this.ws); return !w ? [] : w.parent ? [w] : placesOf(w); }
+  update(files) {
+    const all = this.places;
+    for (const [id, f] of this.parts) if (!all.some((w) => w.id === id)) { f.el.remove(); this.parts.delete(id); }
+    for (const w of all) this.part(w.id).take(files.filter((f) => f.ws === w.id), files.stamp);
+    this.draw();
+  }
+  draw() {
+    const all = this.places, open = [...this.parts.values()].find((f) => f.path);
+    this.main.hidden = !!open;
+    for (const f of this.parts.values()) f.el.hidden = f !== open;
+    if (open) return open.draw();
+    const w = wsOf(this.ws), q = this.find.value.trim().toLowerCase();
+    this.find.placeholder = t('筛选文件', 'Filter files'); this.find.setAttribute('aria-label', t('筛选文件', 'Filter files'));
+    const can = w && !w.main && !w.parent, free = can ? state.repos.filter((r) => !r.scratch && !all.some((p) => p.repoId === r.id)) : [];
+    if (!this.find.parentNode) this.bar.replaceChildren(this.find, this.more = h('span', { className: 'navt' }));
+    paint(this.more, free.length ? button('plus', t('让这个对话也能改别的仓库', 'Let this conversation change another repository too'), (e) => menuOf(e.currentTarget, free.map((r) => [state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), () => act(null, () => api('POST', `/workspaces/${this.ws}/repos`, { repoId: r.id }), t(`已加入 ${placeOf(r)}，下一条消息起 AI 就能改它`, `Added ${placeOf(r)}. The agent can change it from the next message on`))]))) : '');
+    const top = this.list.scrollTop, bodies = all.map((p) => this.part(p.id).rows(q, all.length > 1));
+    paint(this.list, bodies);
+    this.list.scrollTop = top;
+  }
+}
+
+class Files {
+  constructor(ws, home) {
+    this.ws = ws;
+    this.home = home;
+    this.changes = new Diff(ws);
     this.bar = h('div', { className: 'nav1' });
     this.body = h('div', { className: 'bd pvw' });
-    this.el = h('div', { className: 'face' }, this.bar, this.list, this.changes.el, this.body);
+    this.el = h('div', { className: 'face', hidden: true }, this.bar, this.changes.el, this.body);
     this.dirs = new Set(); // that are unfolded
     this.path = null; // the open file, or * for all that is different
     this.message = '';
+    this.files = [];
   }
   set(data) { this.changes.set(data); this.data = data; }
-  // open is called with a file, with * for all changes, or with nothing for the list.
-  open(path) { this.path = path || null; this.text = false; }
-  update(files) {
+  take(files, stamp) {
     this.files = files;
-    if (this.stamp !== files.stamp) { this.stamp = files.stamp; this.load(); }
-    this.draw();
+    if (this.stamp !== stamp) { this.stamp = stamp; this.load(); }
   }
   load() {
     api('GET', `/workspaces/${this.ws}/files`).then((x) => { this.all = x; render(); }, () => {});
   }
+  show(path) { this.home.open(path, this.ws); render(); }
   draw() {
     const one = this.path && this.path !== '*' ? this.path : '', f = one && this.files.find((x) => x.path === one), text = !!one && (!f || this.text) && f?.status !== 'deleted';
-    this.list.hidden = !!this.path;
-    this.changes.el.hidden = !this.path || text;
+    this.changes.el.hidden = text;
     this.body.hidden = !text;
-    const back = () => button('back', t('回到文件列表', 'Back to the files'), () => { this.open(''); render(); });
-    if (!this.path) { this.find.placeholder = t('筛选文件', 'Filter files'); this.find.setAttribute('aria-label', t('筛选文件', 'Filter files')); if (this.find.parentNode !== this.bar || this.bar.children.length > 1) this.bar.replaceChildren(this.find); return this.drawList(); }
     const seg = (on, label, set) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(on), onclick: () => { this.text = set; render(); } }, label);
-    paint(this.bar, back(), h('span', { className: 'el g1', title: one }, one ? pathOf(one) : t('全部改动', 'All changes')), f ? counts(f) : '',
+    paint(this.bar, button('back', t('回到文件列表', 'Back to the files'), () => this.show('')), h('span', { className: 'el g1', title: one }, one ? pathOf(one) : t('全部改动', 'All changes')), f ? counts(f) : '',
       f && f.status !== 'deleted' ? h('div', { className: 'seg', role: 'tablist' }, seg(!text, t('改动', 'Changes'), false), seg(text, t('全文', 'Whole file'), true)) : '',
       one && f?.status !== 'deleted' ? button('down', t(`下载 ${one}`, `Download ${one}`), (e) => act(e.currentTarget, async () => save(await fetchFile(this.ws, one), one.split('/').pop()))) : '');
     if (!text) { this.changes.only = one; return this.changes.sync(); }
-    const key = one + (f ? this.files.stamp : '') + lang;
+    const key = one + (f ? this.stamp : '') + lang;
     if (key === this.key) return;
     this.key = key;
     fileBody(this.ws, one).then((x) => {
@@ -2606,27 +2720,31 @@ class Files {
       this.body.replaceChildren(h('div', { className: 'paper' }, x.body));
     }, (e) => { if (key === this.key) this.body.replaceChildren(h('p', { className: 'nil' }, e.message)); });
   }
-  drawList() {
-    const w = wsOf(this.ws), repo = repoOf(w), q = this.find.value.trim().toLowerCase(), all = this.all?.files || [], show = (path) => { this.open(path); render(); };
+  // rows is this repository in the list. q is what the user looks for.
+  rows(q, several) {
+    const w = wsOf(this.ws), repo = repoOf(w), all = this.all?.files || [], show = (path) => this.show(path);
+    if (several && repo?.scratch && !this.files.length) return '';
     const row = (path, f, depth = 0) => h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, title: path, onclick: () => show(path) }, icon('file'), h('span', { className: 'el g1' }, f || q ? pathOf(path) : path.split('/').pop()), f ? [f.status === 'modified' ? '' : h('span', { className: 'dim' }, FILE_STATES()[f.status]), counts(f)] : '');
     const has = (path) => !q || path.toLowerCase().includes(q);
     const changed = this.files.filter((f) => has(f.path)), notes = state.notes.filter((n) => n.workspaceId === this.ws);
     const tree = (dir, depth) => {
       const dirs = new Set(), files = [];
       for (const p of all) if (p.startsWith(dir)) { const rest = p.slice(dir.length), i = rest.indexOf('/'); if (i < 0) files.push(p); else dirs.add(rest.slice(0, i)); }
-      return [...[...dirs].map((d) => { const full = dir + d + '/', on = this.dirs.has(full); return [h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, 'aria-expanded': String(on), onclick: () => { if (!this.dirs.delete(full)) this.dirs.add(full); this.drawList(); } }, icon('chev', 'turnc'), h('span', { className: 'el g1' }, d)), on ? tree(full, depth + 1) : '']; }), ...files.slice(0, 300).map((p) => row(p, null, depth)), files.length > 300 ? h('p', { className: 'nil' }, t(`还有 ${files.length - 300} 个，用上面的筛选找`, `${files.length - 300} more, use the filter above`)) : ''];
+      return [...[...dirs].map((d) => { const full = dir + d + '/', on = this.dirs.has(full); return [h('button', { type: 'button', className: 'frow', style: `--d:${depth}`, 'aria-expanded': String(on), onclick: () => { if (!this.dirs.delete(full)) this.dirs.add(full); this.home.draw(); } }, icon('chev', 'turnc'), h('span', { className: 'el g1' }, d)), on ? tree(full, depth + 1) : '']; }), ...files.slice(0, 300).map((p) => row(p, null, depth)), files.length > 300 ? h('p', { className: 'nil' }, t(`还有 ${files.length - 300} 个，用上面的筛选找`, `${files.length - 300} more, use the filter above`)) : ''];
     };
     const hits = q ? all.filter((p) => has(p) && !changed.some((f) => f.path === p)) : [];
-    const s = syncOf(repo), said = s ? syncWord(s) : '';
-    const top = this.list.scrollTop;
-    paint(this.list, repo?.scratch ? '' : h('div', { className: 'frepo', oncontextmenu: (e) => folderMenu(e, repo) }, repoIcon(repo), h('span', { className: 'el', title: repo.path }, repoFull(repo)), said ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(repo) }, said) : '', h('span', { className: 'g1' }), h('span', { className: 'dim' }, this.files.length ? t(`改了 ${this.files.length} 个`, `${this.files.length} changed`) : ''), button('more', t(`${repo.name} 的更多操作`, `More for ${repo.name}`), (e) => folderMenu(e, repo))),
-      notes.length ? h('button', { type: 'button', className: 'frow note4', onclick: () => show('*') }, icon('edit'), h('span', { className: 'g1' }, t(`${notes.length} 条批注还没发给 AI`, `${notes.length} note${notes.length > 1 ? 's' : ''} not sent yet`))) : '',
-      changed.map((f) => row(f.path, f)), changed.length > 1 && !q ? h('button', { type: 'button', className: 'frow all1 dim', onclick: () => show('*') }, t('一起看全部改动', 'See all changes together')) : '',
-      changed.length && (q ? hits.length : all.length) ? h('hr') : '',
-      q ? [hits.slice(0, 200).map((p) => row(p)), hits.length > 200 ? h('p', { className: 'nil' }, t(`还有 ${hits.length - 200} 个，再写具体一点`, `${hits.length - 200} more, write more of the name`)) : '', !hits.length && !changed.length ? h('p', { className: 'nil' }, t('没有这样的文件。', 'No such file.')) : ''] : tree('', 0),
-      !this.all ? h('p', { className: 'nil' }, t('正在读取…', 'Reading…')) : !all.length && !this.files.length ? h('p', { className: 'nil' }, t('还没有文件。', 'No files yet.')) : '', this.all?.more && !q ? h('p', { className: 'nil' }, t('文件太多，只列出前 20000 个。', 'Too many files, these are the first 20000.')) : '',
-      w.main && !repo?.folder && this.data?.dirty ? this.keep() : '');
-    this.list.scrollTop = top;
+    if (several && q && !hits.length && !changed.length) return '';
+    const s = syncOf(repo), said = s ? syncWord(s) : '', shut = several && !q && this.shut;
+    // One that came along can go again, as long as nothing was done in it.
+    const items = (e) => folderMenu(e, repo, w.with && !this.files.length && !w.accepted ? [['x', t('从这个对话里去掉', 'Take it out of this conversation'), () => act(null, () => api('DELETE', `/workspaces/${w.id}`))]] : []);
+    const name = [repoIcon(repo), h('span', { className: 'el', title: repo?.path }, repo ? repoFull(repo) : '')];
+    return h('section', { 'data-id': this.ws }, repo?.scratch ? '' : h('div', { className: 'frepo', oncontextmenu: items }, several ? h('button', { type: 'button', className: 'el fold2', 'aria-expanded': String(!shut), onclick: () => { this.shut = !this.shut; this.home.draw(); } }, icon('chev', 'turnc'), name) : name, said ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(repo) }, said) : '', h('span', { className: 'g1' }), h('span', { className: 'dim' }, this.files.length ? t(`改了 ${this.files.length} 个`, `${this.files.length} changed`) : ''), button('more', t(`${repo.name} 的更多操作`, `More for ${repo.name}`), items)),
+      shut ? '' : [notes.length ? h('button', { type: 'button', className: 'frow note4', onclick: () => show('*') }, icon('edit'), h('span', { className: 'g1' }, t(`${notes.length} 条批注还没发给 AI`, `${notes.length} note${notes.length > 1 ? 's' : ''} not sent yet`))) : '',
+        changed.map((f) => row(f.path, f)), changed.length > 1 && !q ? h('button', { type: 'button', className: 'frow all1 dim', onclick: () => show('*') }, t('一起看全部改动', 'See all changes together')) : '',
+        changed.length && (q ? hits.length : all.length) ? h('hr') : '',
+        q ? [hits.slice(0, 200).map((p) => row(p)), hits.length > 200 ? h('p', { className: 'nil' }, t(`还有 ${hits.length - 200} 个，再写具体一点`, `${hits.length - 200} more, write more of the name`)) : '', !hits.length && !changed.length ? h('p', { className: 'nil' }, t('没有这样的文件。', 'No such file.')) : ''] : tree('', 0),
+        !this.all ? h('p', { className: 'nil' }, t('正在读取…', 'Reading…')) : !all.length && !this.files.length ? h('p', { className: 'nil' }, t('还没有文件。', 'No files yet.')) : '', this.all?.more && !q ? h('p', { className: 'nil' }, t('文件太多，只列出前 20000 个。', 'Too many files, these are the first 20000.')) : '',
+        w?.main && !repo?.folder && this.data?.dirty ? this.keep() : '']);
   }
   // keep is for the folder of the user itself, where nothing is applied later.
   keep() {
@@ -2924,14 +3042,15 @@ function taskMenu(e, x) {
   ]);
 }
 
-function folderMenu(e, r) {
+function folderMenu(e, r, more = []) {
   menuAt(e, [
+    ...more,
     ['plus', t('新对话', 'New conversation'), () => newIn(r.id)],
     ['copy', t('复制路径', 'Copy the path'), () => act(null, () => navigator.clipboard.writeText(r.path), t('已复制', 'Copied'))],
     ['list', t('项目记录', 'Project record'), () => recordView(r)],
     !r.folder && ['web', t('和 GitHub 同步…', 'GitHub…'), () => syncDialog(r)],
     ['gear', t('设置', 'Settings'), () => repoSettings(r)],
-  ]);
+  ].filter(Boolean));
 }
 
 // menuAt opens a menu at the pointer, or at the element for the keyboard.
@@ -2977,7 +3096,8 @@ function renderFrame() {
   const only = state.repos.find((r) => r.id === localStorage.only && !r.scratch) || (localStorage.only === SCRATCH ? SCRATCH : null); // whose conversations the list has
   const last = (x) => Math.max(ms(x.at), ...x.list.flatMap((w) => [ms(w.acceptedAt), ...termsOf(w.id).filter((y) => y.agent !== 'shell').map((y) => ms(y.startedAt))]));
   // What was applied last and is only on this computer.
-  const kept1 = (x) => { const s = syncOf(x.repo), w = x.list[0]; return !!s?.name && s.up > 0 && !s.aside && (w?.applied?.at(-1)?.after === s.head || w?.undone === s.head); };
+  const kept1 = (x) => x.list.flatMap(placesOf).some((w) => { const s = syncOf(repoOf(w)); return !!s?.name && s.up > 0 && !s.aside && !!s.of?.includes(w.id); });
+  const names1 = (x) => { const l = reposOf(x); return l.length ? placeOf(l[0]) + (l.length > 1 ? ` +${l.length - 1}` : '') : ''; };
   const row = (x) => {
     const terms = taskTerms(x), s = overall(terms), x0 = terms.findLast((y) => look(y) === s && !y.parent) || terms.find((y) => look(y) === s);
     const kept = x.list.some((w) => w.accepted) && s === 'done', here = kept1(x);
@@ -2989,8 +3109,8 @@ function renderFrame() {
       const input = h('input', { className: 'rename', value: x.name, maxLength: 60, 'aria-label': t('名称', 'Name'), onblur: () => done(true), onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) done(true); if (e.key === 'Escape') done(false); } });
       return h('div', { className: 'it two' + (doing ? '' : ' flat'), 'data-id': x.id }, mark(kept ? 'kept' : s), input);
     }
-    return h('button', { type: 'button', oncontextmenu: (e) => taskMenu(e, x), style: `--n:${crew.length}`, className: 'it two' + (doing ? '' : ' flat') + (terms.some((y) => y.unread) ? ' unread' : ''), title: [x.name, placeOf(x.repo?.scratch ? null : x.repo), when(new Date(last(x)).toISOString())].filter(Boolean).join('\n'), 'data-id': x.id, 'aria-current': view.task === x.id ? 'page' : null, onclick: () => openTask(x.id) }, mark(kept ? 'kept' : s),
-      h('span', { className: 'el name' }, x.name), h('span', { className: 'dim el of1' }, x.list[0]?.pinned ? icon('pin') : '', only ? when(new Date(last(x)).toISOString()) : x.repo?.scratch ? '' : placeOf(x.repo)),
+    return h('button', { type: 'button', oncontextmenu: (e) => taskMenu(e, x), style: `--n:${crew.length}`, className: 'it two' + (doing ? '' : ' flat') + (terms.some((y) => y.unread) ? ' unread' : ''), title: [x.name, ...reposOf(x).map(placeOf), when(new Date(last(x)).toISOString())].filter(Boolean).join('\n'), 'data-id': x.id, 'aria-current': view.task === x.id ? 'page' : null, onclick: () => openTask(x.id) }, mark(kept ? 'kept' : s),
+      h('span', { className: 'el name' }, x.name), h('span', { className: 'dim el of1' }, x.list[0]?.pinned ? icon('pin') : '', only ? when(new Date(last(x)).toISOString()) : names1(x)),
       doing ? [h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing)] : '');
   };
   // What is only here, or only there, in a number next to the folder.
@@ -3002,7 +3122,7 @@ function renderFrame() {
   };
   // The list is in the order in which one may need it: what waits, what goes on,
   // and then by the day.
-  const mine = list.filter((x) => !only || (only === SCRATCH ? x.repo?.scratch : x.repo === only)).sort((a, b) => last(b) - last(a));
+  const mine = list.filter((x) => !only || (only === SCRATCH ? !reposOf(x).length : reposOf(x).includes(only))).sort((a, b) => last(b) - last(a));
   const today = new Date().setHours(0, 0, 0, 0), groups = [[t('等你处理', 'Waiting for you'), []], [t('正在工作', 'At work'), []], [t('置顶', 'Pinned'), []], [t('今天', 'Today'), []], [t('这几天', 'These days'), []], [t('更早', 'Earlier'), []]];
   for (const x of mine) { const s = overall(taskTerms(x)), at = last(x); groups[s === 'blocked' ? 0 : s === 'working' ? 1 : x.list[0]?.pinned ? 2 : at >= today ? 3 : at >= today - 6 * 864e5 ? 4 : 5][1].push(x); }
   const repos = state.repos.filter((r) => !r.scratch), pickOnly = (id) => () => { localStorage.only = id; render(); };

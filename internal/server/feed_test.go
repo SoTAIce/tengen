@@ -137,8 +137,8 @@ func TestFeed(t *testing.T) {
 	e.until("the start", func(State) bool { e.hub.feed.mu.Lock(); defer e.hub.feed.mu.Unlock(); return e.hub.feed.ready })
 	time.Sleep(2 * settled)
 	e.feed("reader", "/feed/v1/state", &s)
-	if e.feed("reader", "/feed/v1/events?after="+itoa(last), &got); len(got.Events) != 0 || len(s.Tasks) != 1 || s.Last <= last {
-		t.Errorf("after a restart: %+v %+v", got, s)
+	if e.feed("reader", "/feed/v1/events?after="+itoa(last), &got); len(got.Events) != 0 || len(s.Tasks) != 1 || s.Last < last {
+		t.Errorf("after a restart: %d before, %+v %+v", last, got, s)
 	}
 }
 

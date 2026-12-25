@@ -85,6 +85,8 @@ type Workspace struct {
 	Base       string     `json:"base"`
 	Main       bool       `json:"main"`
 	Parent     string     `json:"parent,omitempty"`     // for the copy of a helper, the workspace of its lead
+	With       string     `json:"with,omitempty"`       // for another repository of a conversation, the workspace of its agent
+	Ready      bool       `json:"ready,omitempty"`      // its setup has been run there
 	From       string     `json:"from,omitempty"`       // the commit a helper got its current task on
 	Merged     string     `json:"merged,omitempty"`     // last commit of a helper that its lead has taken
 	Accepted   bool       `json:"accepted"`             // its changes were merged at least once
@@ -106,7 +108,8 @@ type Part struct {
 	Model string `json:"model,omitempty"`
 	// By tells who does it instead of a helper of its own: "lead", "nobody", or
 	// the number of the part whose helper does this one as well.
-	By string `json:"by,omitempty"`
+	By   string `json:"by,omitempty"`
+	Repo string `json:"repo,omitempty"` // in which it is done, if there are several
 }
 
 // Proposal is how a lead wants to split a task, or whom it wants to add.
@@ -157,6 +160,7 @@ type Terminal struct {
 	Command     string     `json:"command,omitempty"`  // what our program was called when it was started, if it is told to run it
 	Recalled    int        `json:"recalled,omitempty"` // how many earlier results of the project it was told
 	Queued      *Message   `json:"queued,omitempty"`
+	Dirs        []string   `json:"dirs,omitempty"` // other folders it was started with
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	StartedAt   time.Time  `json:"startedAt"` // when its current conversation began

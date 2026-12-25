@@ -118,7 +118,7 @@ func TestReworkIsMissed(t *testing.T) {
 	}
 
 	// Applying puts all into one commit. That does not make it look unmerged.
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(left()) != 0 {

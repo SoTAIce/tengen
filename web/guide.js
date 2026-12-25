@@ -98,6 +98,7 @@ export default function guide({ h, t, icon, state, go, dialog, toast, isMac }) {
         ['team', t('团队协作', 'A team'), t('一个负责人分工、答疑、汇总，派活时照顾各家用量。分工先给你看。', 'A lead hands out the work with an eye on the usage of each plan, answers questions and puts it together. You see its plan first.')],
         ['plan', t('先出计划', 'Plan first'), t('只看不改，等你同意再动手。', 'It only looks, and starts when you approve.')]]],
       [t('工作时', 'While they work'), [
+        ['github', t('加仓库', 'Add a repository'), t('一个对话可以改几个仓库。新对话里点“＋ 仓库”，或在右侧“仓库”面板里加。', 'A conversation can change several repositories. Click “+ Repository” in a new one, or add it under Files on the right.')],
         ['chat', t('随时插话', 'Say something'), t('对负责人说，或点开某个帮手直接说。', 'To the lead, or to a helper when you open it.')],
         ['at', t('打 @ 编排', 'Hand out with @'), t('写明谁做哪部分，提到的几个会组成团队。在对话里也能直接 @ 某个帮手。', 'Say who does which part, and those you name become a team. In a conversation it also reaches a helper directly.')],
         ['kept', t('批准', 'Permissions'), t('团队里先由负责人判断，有风险的才问你。在对话的 ⋯ 菜单里可以关掉。', 'In a team the lead decides, and what is risky comes to you. Switch it off in the ⋯ menu.')],

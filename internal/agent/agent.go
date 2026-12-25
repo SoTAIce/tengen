@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -318,10 +319,12 @@ type Start struct {
 	Model                  string
 	Role                   string // Lead or Helper in a team
 	Team                   []store.Member
-	Context                string // what a helper is told about the task as a whole
-	Check, AskFirst        string // of the project, see store.Repo
-	Past                   string // what was done in the project before
-	Usage                  string // of the plans of the team, see TeamUsage
+	Context                string   // what a helper is told about the task as a whole
+	Check, AskFirst        string   // of the project, see store.Repo
+	Dirs                   []string // other folders in which it may work
+	Repos                  []Repo   // of the task, if there are several
+	Past                   string   // what was done in the project before
+	Usage                  string   // of the plans of the team, see TeamUsage
 	PlanFirst              bool
 	Agreed                 bool   // the user has approved a plan already
 	Remote                 bool   // the repository is somewhere else too, such as on GitHub
@@ -365,6 +368,20 @@ func (r *Registry) Argv(o Start) ([]string, error) {
 		argv = append(argv, d.WorkArgs...)
 	}
 	argv = append(argv, o.Extra...)
+	if len(o.Dirs) > 0 && !d.canDelegate {
+		return nil, fmt.Errorf("%s can work in one folder only", d.Name)
+	}
+	if id == "codex" && o.Resume && len(o.Dirs) > 0 { // it does not take the option then
+		roots, err := json.Marshal(append(writableRoots(), o.Dirs...))
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
+	} else {
+		for _, dir := range o.Dirs {
+			argv = append(argv, "--add-dir="+dir) // in one word, because Claude Code takes all words after it
+		}
+	}
 	if o.Model != "" {
 		if err := r.CheckModel(id, o.Model); err != nil {
 			return nil, err
@@ -403,6 +420,36 @@ func (r *Registry) Argv(o Start) ([]string, error) {
 		add(d.PromptArgs)
 	}
 	return argv, nil
+}
+
+var (
+	rootsLine = regexp.MustCompile(`(?s)\[sandbox_workspace_write\][^\[]*?writable_roots\s*=\s*\[(.*?)\]`)
+	quoted    = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`)
+)
+
+// writableRoots are the folders that the user lets Codex write to anyway. What
+// is said on the command line takes the place of them.
+func writableRoots() (out []string) {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".codex")
+	}
+	raw, _ := os.ReadFile(filepath.Join(home, "config.toml"))
+	m := rootsLine.FindSubmatch(raw)
+	if m == nil {
+		return nil
+	}
+	for _, q := range quoted.FindAllString(string(m[1]), -1) {
+		s := q[1 : len(q)-1]
+		if q[0] == '"' {
+			if json.Unmarshal([]byte(q), &s) != nil {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return
 }
 
 // hasOption tells whether a CLI knows an option that only newer versions have.

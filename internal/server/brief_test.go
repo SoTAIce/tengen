@@ -84,7 +84,7 @@ func TestStopsTooEarly(t *testing.T) {
 		t.Error("told already:", open())
 	}
 	see()
-	if _, err := e.hub.Accept(e.ws.ID, false); err != nil || e.hub.looksLike(must(e.hub.terminal(e.lead))) != "" {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err != nil || e.hub.looksLike(must(e.hub.terminal(e.lead))) != "" {
 		t.Error("nothing is new after it was applied", err)
 	}
 }

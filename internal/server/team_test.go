@@ -19,7 +19,7 @@ import (
 const fakeHelper = `#!/bin/bash
 say() { printf '\033]7501;state=%s\033\\' "$1"; }
 echo "$@" >> "$CODEX_HOME/argv"
-while [ $# -gt 0 ]; do case "$1" in -c|--model) shift 2;; *) break;; esac; done
+while [ $# -gt 0 ]; do case "$1" in -c|--model) shift 2;; --add-dir=*) shift;; *) break;; esac; done
 if [ "$1" = resume ]; then id=$2; shift 2; else id=$TENGEN_TERMINAL_ID; fi
 [ "$1" = -- ] && shift
 task=${1%%$'\n'*}
@@ -149,7 +149,7 @@ func testTeam(t *testing.T, folder bool) {
 	e.ok("one.txt", "merge", ToolArgs{Helper: one})
 	e.ok("changed on both sides: a.txt", "merge", ToolArgs{Helper: two})
 	e.refused("conflict markers in a.txt", "start", ToolArgs{Agent: "codex", Task: "true"})
-	if _, err := e.hub.Accept(e.ws.ID, false); err == nil {
+	if _, err := e.hub.AcceptAll(e.ws.ID, false); err == nil {
 		t.Error("applied conflict markers")
 	}
 	os.WriteFile(filepath.Join(e.ws.Path, "a.txt"), []byte("one and two\n2\n3\n4\nfive\n"), 0o644)

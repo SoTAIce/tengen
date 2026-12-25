@@ -39,6 +39,7 @@ type ToolArgs struct {
 	Script   string `json:"script,omitempty"`
 	After    string `json:"after,omitempty"`
 	Part     string `json:"part,omitempty"`
+	Repo     string `json:"repo,omitempty"`
 	Record   string `json:"record,omitempty"`
 	Why      string `json:"why,omitempty"`
 }
@@ -103,6 +104,12 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			pick.about = "Which model does it, by how hard the part is. " + open + models
 			better = append(better, param{name: "model", about: "A stronger model of the same agent, or default. For one that has finished and did not reach the conditions with a lighter model: do not try that a second time", optional: true}, why)
 		}
+		names := h.repoNames(t.WorkspaceID)
+		in := param{name: "repo", about: "In which repository it works. A helper works in one only", oneOf: names}
+		form := partsForm
+		if names != nil {
+			form += partsRepo + strings.Join(names, ", ")
+		}
 		out := []Tool{}
 		if role == agent.Helper {
 			out = append(out, ask, read)
@@ -114,7 +121,7 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 			}
 			out = append(out, tool("plan", "Propose to the user which helpers you want to start. The user can give a part to somebody else, put parts together or take them out; returns what holds then. Needed before the first helper starts, and again with only the added parts if you want more helpers later. Not needed if you do the task yourself: then just do it.",
 				param{name: "plan", about: "One or two sentences in the language of the user: how large the task is, and why it takes this many helpers"},
-				param{name: "parts", about: "Who does what, in the language of the user, " + partsForm + ". Keep each field to one short sentence; the user reads it on a small card. What you do yourself does not belong here." + open + models}))
+				param{name: "parts", about: "Who does what, in the language of the user, " + form + ". Keep each field to one short sentence; the user reads it on a small card. What you do yourself does not belong here." + open + models}))
 		}
 		write, about, reading := "brief", "", []param{other, part}
 		if role == agent.Helper { // brief is there to read
@@ -129,6 +136,9 @@ func (h *Hub) Tools(t store.Terminal) []Tool {
 		task := param{name: "task", about: "The complete task, with all context, file names and what to report back"}
 		after := param{name: "after", about: "Ids of finished helpers on whose work this part builds, separated by commas. It gets all they have handed over. Their files have to be merged before", optional: true}
 		begin := []param{{name: "agent", about: "Which agent: " + known(ids), oneOf: ids}, task, {name: "name", about: "A few words that tell the user what this helper does", optional: true}, after, pick, why}
+		if names != nil {
+			begin = append(begin, in)
+		}
 		if t.PlanFirst && (t.PlanState != "approved" || len(t.Parts) > 0) {
 			begin = []param{{name: "part", about: "The number of the part in the plan that the user has approved. It says which agent and model do it"}, task, after,
 				{name: "agent", about: "Only if the plan of the one that was agreed on is used up: who does it instead", optional: true, oneOf: ids}}
@@ -193,7 +203,7 @@ func (h *Hub) callTool(ctx context.Context, id, name string, a ToolArgs) (string
 		}
 		return "", fmt.Errorf("the tool %q is not available here", name)
 	}
-	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Parts, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Record, &a.Why} {
+	for _, s := range []*string{&a.Agent, &a.Task, &a.Name, &a.Model, &a.Helper, &a.Message, &a.Plan, &a.Parts, &a.Question, &a.Decision, &a.Reason, &a.Brief, &a.DoneWhen, &a.After, &a.Part, &a.Repo, &a.Record, &a.Why} {
 		*s = strings.TrimSpace(*s)
 	}
 	a.Agent, a.Model = h.agents.Named(a.Agent, a.Model)

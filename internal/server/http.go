@@ -84,6 +84,9 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		kept, err := h.RemoveWorkspace(r.PathValue("id"), r.URL.Query().Get("force") == "1")
 		return map[string]bool{"keptBranch": kept}, err
 	}))
+	api.HandleFunc("POST /api/workspaces/{id}/repos", handle(func(r *http.Request, in struct{ RepoID string }) (any, error) {
+		return h.AddSide(r.PathValue("id"), in.RepoID)
+	}))
 	api.HandleFunc("GET /api/workspaces/{id}/diff", handle(func(r *http.Request, _ struct{}) (any, error) {
 		ws, repo, err := h.workspace(r.PathValue("id"))
 		if err != nil {
@@ -112,10 +115,10 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		return map[string]string{"url": url}, err
 	}))
 	api.HandleFunc("POST /api/workspaces/{id}/accept", handle(func(r *http.Request, in struct{ Anyway bool }) (any, error) {
-		return h.Accept(r.PathValue("id"), in.Anyway)
+		return h.AcceptAll(r.PathValue("id"), in.Anyway)
 	}))
 	api.HandleFunc("POST /api/workspaces/{id}/undo", handle(func(r *http.Request, _ struct{}) (any, error) {
-		return nil, h.Undo(r.PathValue("id"))
+		return nil, h.UndoAll(r.PathValue("id"))
 	}))
 	api.HandleFunc("POST /api/tasks/{id}/stop", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.StopTask(r.PathValue("id"))
@@ -312,13 +315,17 @@ func handle[In any](f func(*http.Request, In) (any, error)) http.HandlerFunc {
 
 func reply(w http.ResponseWriter, out any, err error) {
 	var bad *gitx.SyncError
+	where := ""
+	if in := (inRepo{}); errors.As(err, &in) {
+		where = in.name
+	}
 	switch {
 	case errors.Is(err, errNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.As(err, &bad):
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error(), "code": bad.Code, "detail": bad.Detail})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error(), "code": bad.Code, "detail": bad.Detail, "repo": where})
 	case err != nil:
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error(), "repo": where})
 	case out == nil:
 		writeJSON(w, http.StatusOK, struct{}{})
 	default:

@@ -243,6 +243,9 @@ func Commit(dir, message string) error {
 	return err
 }
 
+// Mergeable fails if nothing can be put into base now.
+func Mergeable(repo, base string) error { return mergeable(repo, base) }
+
 // mergeable fails unless the main checkout is on base and clean.
 func mergeable(repo, base string) error {
 	if cur := CurrentBranch(repo); cur != base {

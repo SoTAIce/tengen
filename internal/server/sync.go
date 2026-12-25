@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ type Sync struct {
 	Secrets []string        `json:"secrets,omitempty"`
 	Buried  []string        `json:"buried,omitempty"`  // files like those that are only in the history
 	Aside   string          `json:"aside,omitempty"`   // the branch there that has all of it
+	Of      []string        `json:"of,omitempty"`      // the workspaces whose results are among Up
 	Unsaved int             `json:"unsaved,omitempty"` // files that no commit has, and so no copy either
 	At      time.Time       `json:"at,omitzero"`       // when it was last asked
 	Error   *gitx.SyncError `json:"error,omitempty"`   // why it could not be asked
@@ -128,12 +130,26 @@ func (h *Hub) compare(repo store.Repo) (Sync, error) {
 	if r.Branch != repo.BaseBranch {
 		here = repo.BaseBranch
 	}
+	var of []string
+	if d.Up > 0 {
+		waits, err := gitx.Waiting(repo.Path, repo.BaseBranch, r)
+		if err != nil {
+			return Sync{}, err
+		}
+		h.store.View(func(data *store.Data) {
+			for _, w := range data.Workspaces {
+				if n := len(w.Applied); w.RepoID == repo.ID && (n > 0 && slices.Contains(waits, w.Applied[n-1].After) || w.Undone != "" && slices.Contains(waits, w.Undone)) {
+					of = append(of, w.ID)
+				}
+			}
+		})
+	}
 	defer h.changed()
 	return h.syncs.set(repo.ID, func(x *Sync) {
 		if x.Error != nil && x.Error.Code == "nobase" {
 			x.Error = nil
 		}
-		*x = Sync{Name: name, Page: page, Branch: r.Branch, Here: here, To: to, Buried: d.Buried, Head: d.Head, Up: d.Up, Down: d.Down, Ups: d.Ups, Downs: d.Downs, Files: d.Files, Secrets: d.LikeSecrets, Aside: d.OnABranch, Unsaved: unsaved,
+		*x = Sync{Name: name, Page: page, Branch: r.Branch, Here: here, To: to, Buried: d.Buried, Head: d.Head, Up: d.Up, Down: d.Down, Ups: d.Ups, Downs: d.Downs, Files: d.Files, Secrets: d.LikeSecrets, Aside: d.OnABranch, Of: of, Unsaved: unsaved,
 			At: x.At, Error: x.Error, Looking: x.Looking}
 	}), nil
 }

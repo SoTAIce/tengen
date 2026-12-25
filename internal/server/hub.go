@@ -57,6 +57,7 @@ type Hub struct {
 	jobs      map[string]*job // agents that are being installed
 	screens   atomic.Int32    // open web pages
 
+	sideMu sync.Mutex // one repository after the other is added to a conversation
 	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
 	crew   *crew
 
@@ -488,6 +489,7 @@ type AgentCount struct {
 
 type NewTask struct {
 	RepoID    string       `json:"repoId"`
+	More      []string     `json:"more"` // other repositories that it is about
 	Name      string       `json:"name"`
 	Prompt    string       `json:"prompt"`
 	Agents    []AgentCount `json:"agents"`
@@ -578,6 +580,11 @@ func (h *Hub) CreateTask(req NewTask) ([]store.Workspace, error) {
 			return made, err
 		}
 		made = append(made, w)
+		for _, other := range req.More {
+			if _, err := h.AddSide(w.ID, other); err != nil {
+				return made, err
+			}
+		}
 		p := prompt
 		if id == agent.Shell {
 			p = ""
@@ -637,16 +644,21 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 	}
 	if !force {
 		// Look before stopping the agents, so a refusal leaves everything running.
-		if _, statErr := os.Stat(w.Path); statErr == nil {
-			dirty, err := gitx.Dirty(w.Path)
+		for _, p := range h.places(id) {
+			if _, err := os.Stat(p.Path); err != nil {
+				continue
+			}
+			dirty, err := gitx.Dirty(p.Path)
 			if err != nil {
 				return false, err
 			}
 			if dirty {
 				return false, errors.New("the workspace has uncommitted changes")
 			}
-			if repo.Folder { // nobody could find a branch that is left behind
-				if d, err := gitx.Diff(w.Path, w.Base); err != nil || d.Commits > 0 {
+			if r, err := h.repo(p.RepoID); err != nil {
+				return false, err
+			} else if r.Folder { // nobody could find a branch that is left behind
+				if d, err := gitx.Diff(p.Path, p.Base); err != nil || d.Commits > 0 {
 					return false, errors.Join(err, errors.New("the workspace has results that were not applied"))
 				}
 			}
@@ -678,6 +690,15 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 			return false, err
 		}
 	}
+	left := false
+	for _, s := range h.sides(id) {
+		kept, err := h.RemoveWorkspace(s.ID, force)
+		if err != nil {
+			return false, err
+		}
+		left = left || kept
+	}
+	h.removeGuard(id)
 	h.repoMu.Lock()
 	keptBranch, err = gitx.RemoveWorktree(h.gitDir(repo), w.Path, w.Branch, w.Base, force)
 	if err == nil && keptBranch && (repo.Folder || w.Parent != "") {
@@ -688,7 +709,7 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 	if err != nil {
 		return false, err
 	}
-	return keptBranch, h.store.Update(func(d *store.Data) error { dropWorkspace(d, id); return nil })
+	return keptBranch || left, h.store.Update(func(d *store.Data) error { dropWorkspace(d, id); return nil })
 }
 
 // copies lists the workspaces of the helpers that belong to a workspace.
@@ -786,6 +807,7 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 	if err := h.launch(t, w, repo, setup, false); err != nil {
 		return t, err
 	}
+	t.Dirs, _ = h.more(w)
 	kept := t // the store may change its record while the caller reads t
 	err = h.store.Update(func(d *store.Data) error { d.Terminals = append(d.Terminals, &kept); return nil })
 	if err != nil {
@@ -831,9 +853,24 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		start.Check, start.AskFirst = repo.Check, repo.Ask
 		start.Remote = !repo.Folder && !repo.Scratch && gitx.RemoteOf(repo.Path, repo.BaseBranch).Name != ""
 	}
+	dirs, about := h.more(w)
+	start.Dirs = dirs
+	if !resume { // else it has been told, or the message says what is new
+		start.Repos = about
+	}
+	ask, checkouts, guarded := repo.Ask, []string{h.gitAt(w, repo)}, cmp.Or(repo.ID, "none")
+	for _, dir := range dirs {
+		checkouts, guarded = append(checkouts, dir), w.ID
+		for _, r := range about {
+			if r.Dir == dir {
+				ask = strings.TrimSpace(ask + "\n" + r.AskFirst)
+			}
+		}
+	}
+	setup, prepared := h.setupOf(w.ID, setup)
 	useful := len(h.Tools(t)) > 0
 	start.Extra = h.agents.Connect(t.Agent, map[string]string{"TENGEN_HOME": h.home, "TENGEN_TERMINAL_ID": t.ID, "TENGEN_REPO_PATH": repo.Path}, w.Path, useful, t.Planning)
-	start.Extra = append(start.Extra, h.agents.AskFirst(t.Agent, repo.Ask)...)
+	start.Extra = append(start.Extra, h.agents.AskFirst(t.Agent, ask)...)
 	start.Delegate = useful && (!resume || !t.Briefed && !isLead(t) && t.Parent == "")
 	if start.Delegate && t.Prompt != "" && !t.Briefed {
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Briefed = true }); err != nil {
@@ -855,8 +892,8 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 		"NARWHAL_REPO_PATH="+repo.Path) // for setup scripts from before the program had this name
 	if t.Agent != agent.Shell { // what the user starts there by hand is not a conversation of Tengen
 		env = append(env, "TENGEN_AGENT="+t.Agent)
-		guard := filepath.Join(h.home, "guards", cmp.Or(repo.ID, "none")+".gitconfig")
-		if err := gitx.Guard(h.gitAt(w, repo), guard); err != nil {
+		guard := filepath.Join(h.home, "guards", guarded+".gitconfig")
+		if err := gitx.Guard(checkouts, guard); err != nil {
 			fmt.Fprintln(os.Stderr, "tengen: agents can upload by themselves:", err)
 		} else {
 			env = append(env, "GIT_CONFIG_SYSTEM="+guard)
@@ -909,7 +946,12 @@ func (h *Hub) launch(t store.Terminal, w store.Workspace, repo store.Repo, setup
 	h.sessions[t.ID] = s
 	delete(h.unread, t.ID)
 	delete(h.lastSeen, t.ID)
-	return nil
+	return errors.Join(h.setReady(true, prepared...), h.store.Update(func(d *store.Data) error {
+		if x := store.Find(d.Terminals, func(x *store.Terminal) bool { return x.ID == t.ID }); x != nil {
+			x.Dirs = dirs
+		}
+		return nil
+	}))
 }
 
 // programs are the folders with what Tengen has downloaded.
@@ -1157,6 +1199,11 @@ func (h *Hub) relaunch(t store.Terminal, resume bool) error {
 	setup := ""
 	if !resume && !w.Main { // it begins anew, and may not have got through before
 		setup = repo.Setup
+		for _, s := range h.sides(w.ID) {
+			if err := h.setReady(false, s.ID); err != nil {
+				return err
+			}
+		}
 	}
 	if err := h.launch(t, w, repo, setup, resume); err != nil {
 		return err
@@ -1239,17 +1286,23 @@ func (h *Hub) SendNotes(workspaceID, terminalID string) error {
 	if err != nil {
 		return err
 	}
-	if t.WorkspaceID != workspaceID {
-		return errors.New("that terminal belongs to another workspace")
-	}
 	var notes []store.Note
-	h.store.View(func(d *store.Data) {
-		for _, n := range d.Notes {
-			if n.WorkspaceID == workspaceID {
-				notes = append(notes, *n)
-			}
+	for i, p := range h.places(t.WorkspaceID) {
+		if p.ID != workspaceID && workspaceID != t.WorkspaceID {
+			continue
 		}
-	})
+		h.store.View(func(d *store.Data) {
+			for _, n := range d.Notes {
+				if n.WorkspaceID == p.ID {
+					note := *n
+					if i > 0 { // it is not where the agent runs
+						note.File = filepath.Join(p.Path, filepath.FromSlash(n.File))
+					}
+					notes = append(notes, note)
+				}
+			}
+		})
+	}
 	if len(notes) == 0 {
 		return errors.New("there are no notes to send")
 	}
@@ -1351,9 +1404,9 @@ func (h *Hub) commitAndMerge(w store.Workspace, repo store.Repo) (before string,
 	return h.merge(w, repo)
 }
 
-// Accept commits whatever a workspace has and merges it into its base branch.
+// accept commits whatever a workspace has and merges it into its base branch.
 // If the project has a check it has to pass, unless the user wants it anyway.
-func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
+func (h *Hub) accept(id string, anyway bool, now time.Time) (out AcceptResult, err error) {
 	w, repo, err := h.workspace(id)
 	if err != nil {
 		return out, err
@@ -1382,7 +1435,6 @@ func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
 	if err != nil {
 		return out, err
 	}
-	now := time.Now()
 	entry, err := h.keepRecord(w, repo, made, now)
 	if err != nil { // the files are where they belong, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the record of the project was not written:", err)
@@ -1393,7 +1445,7 @@ func (h *Hub) Accept(id string, anyway bool) (out AcceptResult, err error) {
 	}
 	out.Accepted = true
 	defer h.changed()
-	h.lookSoon(repo)
+	defer h.lookSoon(repo) // when it is noted down
 	return out, h.store.Update(func(d *store.Data) error {
 		if w := store.Find(d.Workspaces, func(w *store.Workspace) bool { return w.ID == id }); w != nil {
 			w.Accepted, w.AcceptedAt, w.Undone = true, &now, ""

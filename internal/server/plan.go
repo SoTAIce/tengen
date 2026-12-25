@@ -21,6 +21,9 @@ import (
 
 const partsForm = "one line for each helper, with :: between the fields: name :: agent :: what comes out :: why it needs a helper of its own, and how hard it is :: model, if not the default"
 
+// partsRepo is added if there are several repositories.
+const partsRepo = " or default :: the repository in which it works, one of "
+
 var (
 	bullet = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)、])\s+`)
 	number = regexp.MustCompile(`\d+`)
@@ -29,6 +32,10 @@ var (
 // partsOf reads what a lead has written about its helpers.
 func (h *Hub) partsOf(lead store.Terminal, text string) ([]store.Part, error) {
 	var out []store.Part
+	names, most, form := h.repoNames(lead.WorkspaceID), 5, partsForm
+	if names != nil {
+		most, form = 6, partsForm+partsRepo+strings.Join(names, ", ")
+	}
 	for _, l := range strings.Split(text, "\n") {
 		l = strings.TrimSpace(bullet.ReplaceAllString(l, ""))
 		if l == "" {
@@ -38,11 +45,19 @@ func (h *Hub) partsOf(lead store.Terminal, text string) ([]store.Part, error) {
 		for i := range f {
 			f[i] = strings.Trim(strings.TrimSpace(f[i]), "*`")
 		}
-		if len(f) < 4 || len(f) > 5 || f[0] == "" || f[2] == "" || f[3] == "" {
-			return nil, fmt.Errorf("cannot read %q. Write in parts %s", l, partsForm)
+		if len(f) < 4 || len(f) > most || f[0] == "" || f[2] == "" || f[3] == "" {
+			return nil, fmt.Errorf("cannot read %q. Write in parts %s", l, form)
 		}
 		p := store.Part{Name: shorten(f[0], 40), What: f[2], Why: f[3]}
 		model := ""
+		if names != nil {
+			last := f[len(f)-1]
+			_, repo, err := h.place(lead.WorkspaceID, last)
+			if len(f) < 5 || last == "" || err != nil {
+				return nil, fmt.Errorf("say at the end of %q in which repository it is done, one of %s. Write in parts %s", l, strings.Join(names, ", "), form)
+			}
+			p.Repo, f = h.called(repo), f[:len(f)-1]
+		}
 		if len(f) == 5 && !strings.EqualFold(f[4], "default") {
 			model = f[4]
 		}
@@ -55,7 +70,7 @@ func (h *Hub) partsOf(lead store.Terminal, text string) ([]store.Part, error) {
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("say in parts who does what, " + partsForm + ". If you need no helper, submit no plan: do the task yourself")
+		return nil, errors.New("say in parts who does what, " + form + ". If you need no helper, submit no plan: do the task yourself")
 	}
 	return out, nil
 }
@@ -242,6 +257,9 @@ func planText(text string, parts []store.Part, first int) string {
 		default:
 			who = pick("together with part "+p.By, "和第 "+p.By+" 部分由同一个帮手做")
 		}
+		if p.Repo != "" {
+			who += pick(", in ", "，在 ") + p.Repo
+		}
 		fmt.Fprintf(&b, "\n%d. **%s**%s%s%s%s%s", first+i, p.Name, pick(": ", "："), strings.TrimRight(p.What, ".。"), pick(" (", "（"), who, pick(")", "）"))
 	}
 	return b.String()
@@ -265,6 +283,9 @@ func planReply(t store.Terminal, first int, changed bool, note string) string {
 		case "":
 			helpers++
 			s += p.Agent + ", model " + cmp.Or(p.Model, "default")
+			if p.Repo != "" {
+				s += ", in " + p.Repo
+			}
 		case "lead":
 			s += "you do this yourself"
 		case "nobody":
@@ -340,7 +361,7 @@ func (h *Hub) agreedPart(lead store.Terminal, a *ToolArgs) (int, store.Member, e
 			member.As = m.As
 		}
 	}
-	a.Name, a.Why = p.Name, p.Why
+	a.Name, a.Why, a.Repo = p.Name, p.Why, p.Repo
 	if a.Agent != "" && a.Agent != p.Agent {
 		if room, ok := h.agents.Room(p.Agent, p.Model); !ok || !room.Full() {
 			return 0, none, fmt.Errorf("the user has agreed that %s does part %d. If it has to be somebody else, submit a plan with that part again", p.Agent, n)

@@ -403,7 +403,7 @@ func TestGuard(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "")
 	file := filepath.Join(t.TempDir(), "a b", "guard")
 	for range 2 {
-		if err := Guard(p.mine, file); err != nil {
+		if err := Guard([]string{p.mine}, file); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -281,3 +281,26 @@ func TestCodexKeepsNothing(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestOtherFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	os.WriteFile(filepath.Join(home, "config.toml"), []byte("[sandbox_workspace_write]\nnetwork_access = true\nwritable_roots = [\"/a \\\"b\\\"\", 'C:\\x']\n[other]\nwritable_roots = [\"/no\"]\n"), 0o600)
+	r, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		agent  string
+		resume bool
+		want   string
+	}{
+		{"claude", false, "--add-dir=/w/two"}, {"claude", true, "--add-dir=/w/two"}, {"codex", false, "--add-dir=/w/two"}, {"antigravity", true, "--add-dir=/w/two"},
+		{"codex", true, `-c sandbox_workspace_write.writable_roots=["/a \"b\"","C:\\x","/w/two"]`},
+	} {
+		argv, err := r.Argv(Start{Agent: c.agent, Prompt: "x", Session: "s", Resume: c.resume, Worktree: true, Dirs: []string{"/w/two"}})
+		if got := strings.Join(argv, " "); err != nil || !strings.Contains(got, c.want) || c.agent == "codex" && c.resume && strings.Contains(got, "--add-dir") {
+			t.Errorf("%s %v: %s %v", c.agent, c.resume, got, err)
+		}
+	}
+}

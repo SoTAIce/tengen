@@ -341,8 +341,10 @@ func (h *Hub) consider(lead, t store.Terminal, x TerminalView, decides bool) {
 			level = unclear
 		}
 	}
-	if repo, err2 := h.repo(w.RepoID); err2 == nil && (asksFirst(repo.Ask, r.what) || asksFirst(repo.Ask, r.whole)) {
-		level = serious
+	for _, p := range h.places(t.WorkspaceID) {
+		if repo, err2 := h.repo(p.RepoID); err2 == nil && (asksFirst(repo.Ask, r.what) || asksFirst(repo.Ask, r.whole)) {
+			level = serious
+		}
 	}
 	now.user = level == serious
 	if now.user && decides && err == nil {

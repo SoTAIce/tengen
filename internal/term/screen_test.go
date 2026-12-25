@@ -24,6 +24,8 @@ func TestFindPrompt(t *testing.T) {
 			" Bash command\n   rm x\n\n Do you want to proceed?", []string{"Yes", "Yes, and don’t ask again for rm *", "No"}, 0},
 		"codex": {"› the task\n\n  Would you like to run the following command?\n\n  $ rm x\n\n  1. Yes, proceed (y)\n› 2. No (esc)\n\n  Press enter to confirm",
 			"  Would you like to run the following command?\n\n  $ rm x", []string{"Yes, proceed (y)", "No (esc)"}, 1},
+		"trust": {rule + "\n Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?\n\n ❯ No, exit\n   Yes, add it\n\n enter to confirm · esc to exit",
+			" Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?", []string{"No, exit", "Yes, add it"}, 0},
 		"boxed":               {"╭" + rule + "╮\n│ Trust it?  │\n│ > 1. Yes   │\n│   2. No    │\n╰" + rule + "╯", " Trust it?", []string{"Yes", "No"}, 0},
 		"a list in an answer": {"● Steps:\n  1. first\n  2. second\n\n> ", "", nil, 0},
 		"text above a list":   {"1. x\n\nChoose\n❯ 1. a\n  2. b", "1. x\n\nChoose", []string{"a", "b"}, 0},

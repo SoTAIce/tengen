@@ -594,7 +594,7 @@ func TestPlainFolder(t *testing.T) {
 	if len(d.Files) != 3 {
 		t.Errorf("%+v", d)
 	}
-	if _, err := e.hub.Accept(w.ID, false); err == nil || !strings.Contains(err.Error(), "same places") {
+	if _, err := e.hub.AcceptAll(w.ID, false); err == nil || !strings.Contains(err.Error(), "same places") {
 		t.Fatalf("overlapping edits: %v", err)
 	}
 	if got := read(t, dir, "笔记", "计划 one.md"); got != "A\nb\nc\n1\n2\n3\n" {

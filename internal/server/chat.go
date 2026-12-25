@@ -151,7 +151,13 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	if x.Running && x.Status.State == status.Blocked {
 		return errors.New("the agent waits for an answer in its terminal first")
 	}
-	same := m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && (!x.Running || t.Account == h.agents.Account(t.Agent))
+	// It can only work in folders that it was started with.
+	place, _, err := h.workspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	dirs, about := h.more(place)
+	same := slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && (!x.Running || t.Account == h.agents.Account(t.Agent))
 	if !same && x.Running && x.Status.State == status.Working {
 		m.Error = ""
 		defer h.changed()
@@ -160,6 +166,9 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	h.setHalted(t.ID, false)
 	h.unarchive(workspaceID)
 	defer h.tellAgain(t.ID)
+	if !slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent {
+		m.Text += agent.NewRepos(m.Text, about, isLead(t))
+	}
 	switch {
 	case same:
 		return h.Send(t.ID, m.Text)

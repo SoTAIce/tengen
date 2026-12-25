@@ -73,7 +73,7 @@ func Known(id string) string {
 }
 
 // Every note begins with one of these, by which WithoutNote finds it.
-var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH}
+var roleHeads = []string{handOverEN, handOverZH, leadHeadEN, leadHeadZH, helperHeadEN, helperHeadZH, newBriefEN, newBriefZH, reposEN, reposZH, pastHeadEN, pastHeadZH, renamed, projectEN, projectZH}
 
 const (
 	newBriefEN = "[Tengen] The brief of your team has changed since your last task. This one holds now:"
@@ -107,12 +107,12 @@ const (
 // projectNote tells what holds for all work in a project.
 func projectNote(o Start) string {
 	check, ask := strings.TrimSpace(o.Check), strings.Join(strings.FieldsFunc(o.AskFirst, func(r rune) bool { return r == '\n' || r == '\r' }), "; ")
-	if check == "" && ask == "" && !o.Remote {
+	if check == "" && ask == "" && !o.Remote && len(o.Repos) == 0 {
 		return ""
 	}
 	s := projectEN
 	if isChinese(o.Prompt) {
-		s = projectZH
+		s = projectZH + reposNote(o.Repos, o.Role, true)
 		if check != "" {
 			s += "检查命令是 `" + check + "`：交出结果前自己先运行一遍；你停下后 Tengen 还会再运行一次，把结果告诉用户。不要为了通过而改动检查本身。"
 		}
@@ -123,6 +123,7 @@ func projectNote(o Start) string {
 			s += "上传到 GitHub 由用户决定：采用结果后，Tengen 会显示一张上传卡片。你在这里 git push 会被拦下，不要换办法绕过，也不要创建 PR；用户要你上传时，请告诉用户先点“采用”，再点卡片上的“上传”。"
 		}
 	} else {
+		s += reposNote(o.Repos, o.Role, false)
 		if check != "" {
 			s += " The check is `" + check + "`: run it yourself before you hand over a result. Tengen runs it once more when you stop and tells the user what came out. Do not change the check itself to make it pass."
 		}
@@ -134,6 +135,81 @@ func projectNote(o Start) string {
 		}
 	}
 	return "\n\n" + s
+}
+
+// Repo is one of several repositories that a task is about.
+type Repo struct {
+	Name, Dir       string // the folder is empty for the one in which the agent runs
+	Here            bool
+	Check, AskFirst string
+}
+
+const (
+	reposEN = "[Tengen] The repositories of this conversation have changed."
+	reposZH = "[Tengen] 这个对话的仓库有变化。"
+)
+
+// NewRepos is added to a message when a conversation has got more or fewer.
+func NewRepos(text string, repos []Repo, leads bool) string {
+	role := ""
+	if leads {
+		role = Lead
+	}
+	if isChinese(text) {
+		if len(repos) == 0 {
+			return "\n\n" + reposZH + "现在只剩你当前文件夹里的这一个。"
+		}
+		return "\n\n" + reposZH + reposNote(repos, role, true)
+	}
+	if len(repos) == 0 {
+		return "\n\n" + reposEN + " Only the one in your current folder is left."
+	}
+	return "\n\n" + reposEN + reposNote(repos, role, false)
+}
+
+func reposNote(repos []Repo, role string, zh bool) string {
+	if len(repos) < 2 {
+		return ""
+	}
+	var names, others, checks []string
+	here := ""
+	for _, r := range repos {
+		names = append(names, r.Name)
+		if r.Here {
+			here = r.Name
+			continue
+		}
+		others = append(others, r.Name+": "+r.Dir)
+		check := strings.TrimSpace(r.Check)
+		if ask := strings.Join(strings.FieldsFunc(r.AskFirst, func(r rune) bool { return r == '\n' || r == '\r' }), "; "); ask != "" && zh {
+			checks = append(checks, "在 "+r.Name+" 里，这些命令只有用户能同意："+ask+"。")
+		} else if ask != "" {
+			checks = append(checks, "In "+r.Name+", only the user may agree to these commands: "+ask+".")
+		}
+		if check != "" && zh {
+			checks = append(checks, r.Name+" 的检查命令是 `"+check+"`，在它的文件夹里运行。")
+		} else if check != "" {
+			checks = append(checks, "The check of "+r.Name+" is `"+check+"`, to be run in its folder.")
+		}
+	}
+	if zh {
+		if role == Helper {
+			return "整个任务涉及几个仓库：" + strings.Join(names, "、") + "。你的当前文件夹是 " + here + " 的副本，你只改这一个。"
+		}
+		s := "这个对话涉及几个仓库，每个都有自己的副本。你的当前文件夹是 " + here + " 的副本，其他的在：" + strings.Join(others, "；") + "。要改哪个，就在它的副本里改，不要去改这些副本以外的原文件夹。它们分开检查、采用和上传，回答里请写明每个仓库各改了什么。" + strings.Join(checks, "")
+		if role == Lead {
+			s += "一个帮手只在一个仓库里工作，启动时用 repo（命令行里是 --repo）写明是哪一个。分工的 parts 每行最后再加一项仓库名，型号用默认的，那一项就写 default。两边都要改的事，按仓库拆成两部分，共用的名称和格式先写进简报。"
+		}
+		return s
+	}
+	if role == Helper {
+		return " The whole task is about several repositories: " + strings.Join(names, ", ") + ". Your current folder is a copy of " + here + ", and you change only that one."
+	}
+	s := " This conversation is about several repositories, and there is a copy of each. Your current folder is the copy of " + here + "; the others are at " + strings.Join(others, "; ") + ". Change each one in its copy, never in the original folders outside of these. They are checked, applied and uploaded separately, so say in your answer what you have changed in each. " + strings.Join(checks, " ")
+	if role == Lead {
+		s += " A helper works in one repository only; say in which with repo (--repo in a shell) when you start it. In the parts of a plan, end each line with one more field, the name of the repository; if the model is the default one, write default in its field. Split what concerns both by repository, and put the names and formats they share into the brief first."
+	}
+	return s
 }
 
 // AskFirst makes an agent ask before certain commands, whatever else it is

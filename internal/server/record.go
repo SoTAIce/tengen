@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -159,7 +160,7 @@ func recall(record string) (text string, entries int) {
 
 // past is what a new conversation in a project is told about earlier ones.
 func (h *Hub) past(t store.Terminal, w store.Workspace, repo store.Repo) (string, int) {
-	if repo.Scratch || repo.NoRecord || w.Main || t.Parent != "" || t.Prompt == "" {
+	if repo.Scratch && len(h.sides(w.ID)) == 0 || w.Main || t.Parent != "" || t.Prompt == "" {
 		return "", 0
 	}
 	for _, x := range h.talkers(w.ID) {
@@ -167,6 +168,26 @@ func (h *Hub) past(t store.Terminal, w store.Workspace, repo store.Repo) (string
 			return "", 0 // it takes over a conversation
 		}
 	}
+	all := h.places(w.ID)
+	out, count := []string{}, 0
+	for _, p := range all {
+		r, err := h.repo(p.RepoID)
+		if err != nil || r.Scratch || r.NoRecord {
+			continue
+		}
+		text, n := h.pastOf(r, isHan(t.Prompt))
+		if text == "" {
+			continue
+		}
+		if len(all) > 1 {
+			text = "**" + h.called(r) + "**\n\n" + text
+		}
+		out, count = append(out, text), count+n
+	}
+	return strings.Join(out, "\n\n"), count
+}
+
+func (h *Hub) pastOf(repo store.Repo, han bool) (string, int) {
 	h.recordMu.Lock()
 	defer h.recordMu.Unlock()
 	record, err := h.readRecord(repo.ID)
@@ -175,7 +196,7 @@ func (h *Hub) past(t store.Terminal, w store.Workspace, repo store.Repo) (string
 	}
 	text, n := recall(record)
 	if n > 0 {
-		if isHan(t.Prompt) {
+		if han {
 			text += "\n\n完整报告放在 " + h.recordDir(repo.ID) + "，需要时才去读。"
 		} else {
 			text += "\n\nThe full reports are in " + h.recordDir(repo.ID) + ". Read them only if you need to."
@@ -213,7 +234,7 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 	if w.AcceptedAt != nil {
 		since = *w.AcceptedAt
 	}
-	turns, _ := h.Chat(w.ID)
+	turns, _ := h.Chat(cmp.Or(w.With, w.ID))
 	for _, t := range turns {
 		if t.Start.Before(since) {
 			continue
@@ -225,7 +246,7 @@ func (h *Hub) outcome(w store.Workspace) (out outcome) {
 			out.said = t.Answer
 		}
 	}
-	t, err := h.talker(w.ID)
+	t, err := h.talker(cmp.Or(w.With, w.ID))
 	if err != nil {
 		return
 	}

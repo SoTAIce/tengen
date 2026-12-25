@@ -28,6 +28,12 @@ agent 通过终端转义序列 OSC 7501（Program Status Protocol）汇报自己
 
 agent 不能上传靠的是 `gitx.Guard`：启动时写一份 Git 设置，用 `GIT_CONFIG_SYSTEM` 交给它，里面先引入电脑原有的系统设置，再用 `pushInsteadOf` 把这个仓库的远端和网络地址改成一个不存在的协议。读取和更新不受影响，项目自己的测试往临时目录或本机地址推送也照常。用户在命令行标签里开的终端没有这个限制。MinGit 带有 Git Credential Manager 但没有启用，所以没设置过 `credential.helper` 时，联网的命令会带上它（`signIn`）。错误归成几个代码（`SyncError`），文字在 `web/app.js` 的 `syncWords`，里面不用 Git 的术语。远端地址里的口令在读取时就去掉。
 
+## 几个仓库
+
+`internal/server/repos.go`。对话的工作区还是一个，agent 在那里运行；其他每个仓库另有一个工作区，`With` 指向它，没有 agent，但检查、采用、撤销、上传和批注都和普通工作区一样，所以这些代码不用知道有几个仓库。`places` 列出一个对话的全部工作区。
+
+启动 agent 时用 `--add-dir` 给它其他文件夹；Codex 恢复对话时不接受这个参数，改用 `sandbox_workspace_write.writable_roots`。终端记下启动时有哪些文件夹（`Dirs`），和现在的不一样，就在下一条消息时带着消息重新打开。帮手的副本挂在它那个仓库的工作区下面，所以合并时文件回到对的地方。`AcceptAll` 先检查全部再动手，同一次采用的时间相同，撤销靠它找出要一起撤的。`Sync.Of` 是还没上传的提交来自哪些工作区。
+
 ## 界面
 
 `web/app.js`，没有框架：状态一变就整个重画，`paint` 和 `keep` 只替换真的变了的部分。顶栏由三段组成：左边是侧栏开关和名字，中间的 `head` 由各个页面自己填，右边是窗口按钮；空着的地方用来拖动窗口。`view` 记下正在看什么：一个 AI 时右侧是 `panel`，团队时是 `part`；窗口窄于 820 像素时，右侧面板盖住对话（`over`）。负责人的命令行、文件和浏览器是同一个元素，在团队里移到流程下面。`Files` 是“仓库”面板，全部文件来自 `/files` 接口，改动来自 `/diff`。`settings` 是设置窗口，每一栏第一次打开时才建立。

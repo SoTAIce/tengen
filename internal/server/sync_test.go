@@ -78,6 +78,9 @@ func TestSync(t *testing.T) {
 	if s.Head != w.Applied[0].After || s.Files != 1 || git(up, "rev-parse", "main") == s.Head {
 		t.Errorf("%+v %+v", s, w.Applied)
 	}
+	if len(s.Of) != 1 || s.Of[0] != made[0].ID {
+		t.Errorf("not said whose it is: %v", s.Of)
+	}
 	// Meanwhile somebody else uploads: not into main then, but to a branch.
 	os.WriteFile(filepath.Join(other, "more.txt"), []byte("m"), 0o644)
 	git(other, "add", "-A")

@@ -227,7 +227,53 @@ func findPrompt(lines []string) *Prompt {
 			return p
 		}
 	}
+	if end := number(lines); end > 0 {
+		return menuEndingAt(lines, end)
+	}
 	return nil
+}
+
+var (
+	confirmLine = regexp.MustCompile(`(?i)^\W*enter to confirm\b`)
+	plainOption = regexp.MustCompile(`^(\s*)([❯›]\s|  )(\S.*?)\s*$`)
+	asksTrust   = regexp.MustCompile(`(?i)\btrust\b`)
+)
+
+// number gives the options of a menu without numbers some, so that it can be read
+// like the others. Claude Code asks in that way whether it may trust a folder. It
+// returns the line of the last option.
+func number(lines []string) int {
+	end := len(lines) - 1
+	for end >= 0 && !confirmLine.MatchString(lines[end]) {
+		end--
+	}
+	for end--; end >= 0 && strings.TrimSpace(lines[end]) == ""; end-- {
+	}
+	first := end + 1
+	for first > 0 && strings.TrimSpace(lines[first-1]) != "" {
+		first--
+	}
+	if n := end - first + 1; n < 2 || n > 4 || !asksTrust.MatchString(strings.Join(lines[:first], " ")) {
+		return -1
+	}
+	marked, indent := 0, ""
+	for i := first; i <= end; i++ {
+		m := plainOption.FindStringSubmatch(lines[i])
+		if m == nil || i > first && m[1] != indent {
+			return -1
+		}
+		if indent = m[1]; m[2] != "  " {
+			marked++
+		}
+	}
+	if marked != 1 {
+		return -1
+	}
+	for i := first; i <= end; i++ {
+		m := plainOption.FindStringSubmatch(lines[i])
+		lines[i] = fmt.Sprintf("%s%s%d. %s", m[1], m[2], i-first+1, m[3])
+	}
+	return end
 }
 
 func menuEndingAt(lines []string, end int) *Prompt {

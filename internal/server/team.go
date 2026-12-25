@@ -323,6 +323,14 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if names := h.repoNames(lead.WorkspaceID); names != nil && a.Repo == "" {
+		return "", errors.New("say with repo in which repository this helper works: " + strings.Join(names, ", "))
+	} else if names == nil {
+		a.Repo = ""
+	}
+	if _, _, err := h.place(lead.WorkspaceID, a.Repo); err != nil {
+		return "", err
+	}
 	after, err := h.buildsOn(lead, a.After)
 	if err != nil {
 		return "", err
@@ -378,7 +386,11 @@ func (h *Hub) startHelper(lead store.Terminal, a ToolArgs) (string, error) {
 	} else if err == nil && h.outdated(now) {
 		missing = " The brief it was given is from before the latest request of the user. Write a new one with brief if anything in it is not right any more, and new conditions for being done."
 	}
-	return "Started helper " + label(t) + ". It works in its own copy of your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
+	in := ""
+	if a.Repo != "" {
+		in = " of " + a.Repo
+	}
+	return "Started helper " + label(t) + ". It works in its own copy" + in + " with your files as they are now. Call wait for its answer; you may start others first." + missing + usage, nil
 }
 
 // choosesModel tells whether a lead may choose among the models of an agent. The
@@ -405,7 +417,7 @@ func (h *Hub) modelChoices(lead store.Terminal) string {
 }
 
 func (h *Hub) openHelper(lead store.Terminal, id string, m store.Member, after []string, a ToolArgs, number int) (store.Terminal, error) {
-	w, repo, err := h.workspace(lead.WorkspaceID)
+	w, repo, err := h.place(lead.WorkspaceID, a.Repo)
 	if err != nil {
 		return store.Terminal{}, err
 	}
@@ -775,11 +787,11 @@ func (h *Hub) missed(id string, turns []result.Turn) bool {
 // followUp gives a helper that has finished more to do, on the lead's files as
 // they are now.
 func (h *Hub) followUp(lead, t store.Terminal, text string) (note string, err error) {
-	w, _, err := h.workspace(lead.WorkspaceID)
+	copied, _, err := h.workspace(t.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
-	copied, _, err := h.workspace(t.WorkspaceID)
+	w, _, err := h.workspace(copied.Parent)
 	if err != nil {
 		return "", err
 	}
@@ -828,11 +840,11 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 	if h.isActive(id) {
 		return "", errors.New("this helper is still working, wait for it first")
 	}
-	w, _, err := h.workspace(lead.WorkspaceID)
+	copied, _, err := h.workspace(t.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
-	copied, _, err := h.workspace(t.WorkspaceID)
+	w, _, err := h.workspace(copied.Parent)
 	if err != nil {
 		return "", err
 	}
@@ -865,7 +877,11 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 	}
 	if len(conflicts) > 0 {
 		h.note(lead.ID, id, "merge", strings.Join(conflicts, ", "))
-		return "The files of the helper are in your folder now, but these were changed on both sides: " + strings.Join(conflicts, ", ") +
+		in := "in your folder"
+		if w.With != "" {
+			in = "in " + w.Path
+		}
+		return "The files of the helper are " + in + " now, but these were changed on both sides: " + strings.Join(conflicts, ", ") +
 			". Resolve the conflict markers in them before you go on.", nil
 	}
 	files, err := gitx.Changed(w.Path, before, "HEAD")
@@ -877,6 +893,9 @@ func (h *Hub) mergeHelper(lead store.Terminal, id string) (string, error) {
 	}
 	h.note(lead.ID, id, "merge", strings.Join(files, ", "))
 	text := "Now in your folder: " + strings.Join(files, ", ")
+	if w.With != "" {
+		text = "Now in " + w.Path + ": " + strings.Join(files, ", ")
+	}
 	if slices.ContainsFunc(files, seenByPeople.MatchString) {
 		text += "\nPeople will look at this. Once its parts are together, see it with look before you report."
 	}

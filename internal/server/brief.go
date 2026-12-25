@@ -195,22 +195,23 @@ func (h *Hub) unmerged(t store.Terminal) (files []string) {
 // looksLike is a mark of all that people will look at in the copy of t and that is
 // not the same in the original. It is empty if there is nothing of that kind.
 func (h *Hub) looksLike(t store.Terminal) string {
-	w, _, err := h.workspace(t.WorkspaceID)
-	if err != nil || w.Main {
-		return ""
-	}
-	d, err := gitx.Diff(w.Path, w.Base)
-	if err != nil {
-		return ""
-	}
 	sum, found := sha256.New(), false
-	for _, f := range d.Files {
-		if !seenByPeople.MatchString(f.Path) {
-			continue
+	for _, w := range h.places(t.WorkspaceID) {
+		if w.Main {
+			return ""
 		}
-		if raw, err := os.ReadFile(filepath.Join(w.Path, filepath.FromSlash(f.Path))); err == nil {
-			found = true
-			fmt.Fprintf(sum, "%q %x\n", f.Path, sha256.Sum256(raw))
+		d, err := gitx.Diff(w.Path, w.Base)
+		if err != nil {
+			return ""
+		}
+		for _, f := range d.Files {
+			if !seenByPeople.MatchString(f.Path) {
+				continue
+			}
+			if raw, err := os.ReadFile(filepath.Join(w.Path, filepath.FromSlash(f.Path))); err == nil {
+				found = true
+				fmt.Fprintf(sum, "%q %x\n", f.Path, sha256.Sum256(raw))
+			}
 		}
 	}
 	if !found {
@@ -252,12 +253,12 @@ func (h *Hub) checkEnd(id string) {
 	}
 	asked := h.askedAt(id)
 	if h.checked(x.Terminal) {
-		fails := h.checkFails(x.Terminal, asked)
+		fails, where := h.checkFails(x.Terminal, asked)
 		if now, ok := h.view(id); !ok || !now.Running || now.Halted || now.Status.State != status.Done && now.Status.State != status.Idle {
 			return // the user has said something in the meantime
 		}
 		if fails != "" {
-			h.note(id, "", "check", strings.TrimSpace(h.checkOf(x.WorkspaceID)))
+			h.note(id, "", "check", strings.TrimSpace(h.checkOf(where)))
 			if h.Send(id, notYet+" "+fails) == nil {
 				return
 			}
@@ -412,7 +413,13 @@ func (h *Hub) teamContext(t store.Terminal, whole bool) string {
 		default:
 			state = pick("has stopped without an answer", "已停止，没有交接")
 		}
-		who = append(who, fmt.Sprintf("- %s, %s (%s): %s", x.ID, x.Name, strings.TrimSpace(x.Agent+" "+x.Model), state))
+		in := ""
+		if h.repoNames(top.WorkspaceID) != nil {
+			if _, repo, err := h.workspace(x.WorkspaceID); err == nil {
+				in = pick(", in ", "，在 ") + h.called(repo)
+			}
+		}
+		who = append(who, fmt.Sprintf("- %s, %s (%s%s): %s", x.ID, x.Name, strings.TrimSpace(x.Agent+" "+x.Model), in, state))
 		if answer == "" {
 			continue
 		}
@@ -568,6 +575,18 @@ func (h *Hub) lookAt(ctx context.Context, t store.Terminal, page, script string)
 		return Reply{}, err
 	}
 	address, err := pageAddress(w.Path, page)
+	for _, s := range h.sides(w.ID) { // or in one of the other repositories
+		if err == nil {
+			break
+		}
+		name := page
+		if repo, e := h.repo(s.RepoID); e == nil {
+			name = strings.TrimPrefix(strings.TrimPrefix(page, h.called(repo)+"/"), repo.Name+"/")
+		}
+		if other, e := pageAddress(s.Path, name); e == nil {
+			address, err = other, nil
+		}
+	}
 	if err != nil {
 		return Reply{}, err
 	}

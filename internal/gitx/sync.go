@@ -92,7 +92,8 @@ const nobody = "only-the-user-uploads-in-tengen://"
 // neither to the remotes of a repository nor to an address in the network. They
 // come on top of those of the computer, for an agent and all that it starts.
 // This is no wall against somebody who wants to get around it.
-func Guard(repo, file string) error {
+func Guard(repos []string, file string) error {
+	repo := repos[0]
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
@@ -114,16 +115,18 @@ func Guard(repo, file string) error {
 		}
 	}
 	push := []string{"https://", "http://", "ssh://", "git://", "git@"}
-	remotes, _ := git(repo, "remote")
-	for _, name := range strings.Fields(remotes) {
-		at, _ := git(repo, "config", "--get-all", "remote."+name+".url")
-		to, _ := git(repo, "config", "--get-all", "remote."+name+".pushurl")
-		urls := strings.Split(at, "\n")
-		push = append(push, urls...)
-		for _, u := range strings.Split(to, "\n") { // git takes these as they are
-			if u != "" && !contains(urls, u) {
-				if err := set("url."+nobody+".insteadOf", u); err != nil {
-					return err
+	for _, repo := range repos {
+		remotes, _ := git(repo, "remote")
+		for _, name := range strings.Fields(remotes) {
+			at, _ := git(repo, "config", "--get-all", "remote."+name+".url")
+			to, _ := git(repo, "config", "--get-all", "remote."+name+".pushurl")
+			urls := strings.Split(at, "\n")
+			push = append(push, urls...)
+			for _, u := range strings.Split(to, "\n") { // git takes these as they are
+				if u != "" && !contains(urls, u) {
+					if err := set("url."+nobody+".insteadOf", u); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -293,6 +296,16 @@ func changes(repo string, which ...string) (n int, out []Change, err error) {
 		out = append(out, Change{subject, time.Unix(sec, 0)})
 	}
 	return n, out, err
+}
+
+// Waiting lists the commits of a branch that its remote does not have.
+func Waiting(repo, base string, r Remote) ([]string, error) {
+	which := []string{"rev-list", "refs/heads/" + base, "--not", "--remotes=" + r.Name}
+	if refExists(repo, r.Ref()) {
+		which = []string{"rev-list", r.Ref() + "..refs/heads/" + base}
+	}
+	out, err := git(repo, which...)
+	return strings.Fields(out), err
 }
 
 // Unsaved counts files in the main checkout that no commit has yet, so that a
