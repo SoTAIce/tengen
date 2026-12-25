@@ -52,6 +52,60 @@ func (e *env) ended(id string) (out Download) {
 	return
 }
 
+// Unless the user says otherwise, downloads go where the folders of the user are.
+func TestDownloadNextToOthers(t *testing.T) {
+	e := setup(t)
+	_, put := farAway(t, e)
+	put("octo/app", "a.txt")
+	usual := filepath.Join(must(filepath.EvalSymlinks(t.TempDir())), "Tengen")
+	e.hub.downloads.usual = usual
+	place := func(want string) {
+		t.Helper()
+		if got := e.hub.Snapshot().DownloadTo; got != want {
+			t.Errorf("%s, not %s", got, want)
+		}
+	}
+	place(usual)
+	add := func(at ...string) (r store.Repo) {
+		t.Helper()
+		dir := filepath.Join(at...)
+		os.MkdirAll(dir, 0o755)
+		e.must("POST", "/api/repos", map[string]string{"path": dir}, &r)
+		return
+	}
+	code := must(filepath.EvalSymlinks(t.TempDir()))
+	add(code, "mine")
+	place(code)
+	add(e.repo, "inside") // of a repository, where nothing else belongs
+	place(code)
+	var got Got
+	e.must("POST", "/api/clone", Get{From: "octo/app"}, &got)
+	d := e.ended(got.Download.ID)
+	if d.Error != nil || d.Path != filepath.Join(code, "app") {
+		t.Fatalf("%+v", d)
+	}
+	other := must(filepath.EvalSymlinks(t.TempDir()))
+	e.must("PUT", "/api/downloads", map[string]string{"dir": other}, nil)
+	place(other)
+	e.must("PUT", "/api/downloads", map[string]string{"dir": ""}, nil)
+	place(code)
+	// Older versions did not write down what they have downloaded.
+	old := filepath.Join(usual, "old")
+	os.MkdirAll(old, 0o755)
+	gitIn(t, old, "init", "-q", "-b", "main")
+	gitIn(t, old, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first")
+	r := add(old)
+	if err := e.hub.knowGot(); err != nil {
+		t.Error(err)
+	}
+	for _, x := range e.hub.allRepos() {
+		if x.Got != (x.ID == r.ID || x.ID == d.RepoID) {
+			t.Errorf("%+v", x)
+		}
+	}
+	place(code)
+}
+
 func TestDownload(t *testing.T) {
 	e := setup(t)
 	_, put := farAway(t, e)

@@ -55,7 +55,7 @@ func (h *Hub) Folders(path string) (*FolderList, error) {
 	out := &FolderList{Name: filepath.Base(path), Path: path, Folders: []Folder{}}
 	if up := filepath.Dir(path); up != path {
 		out.Parent = up
-	} else if sys.Drives() != nil {
+	} else if out.Name = path; sys.Drives() != nil {
 		out.Parent = allDrives
 	}
 	if real, err := filepath.EvalSymlinks(path); err == nil {

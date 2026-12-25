@@ -301,6 +301,21 @@ func TestFailed(t *testing.T) {
 	if x := last("claude"); !x.Unfinished {
 		t.Errorf("%+v", x)
 	}
+	// Between two commands nothing is open, but it goes on.
+	for _, c := range []struct {
+		between bool
+		more    []string
+	}{
+		{true, []string{`{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"text","text":"Now the page."}]}}`}},
+		{true, []string{`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]}}`}},
+		{false, []string{`{"type":"assistant","message":{"id":"m2","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}}`}},
+		{false, nil},
+	} {
+		write(t, dir+"/projects/-x/S1.jsonl", append(append(claude[:2:2], c.more...), "")...)
+		if x := last("claude"); x.Between != c.between || x.Unfinished {
+			t.Errorf("%q: %+v", c.more, x)
+		}
+	}
 	codex := func(end ...string) Turn {
 		t.Helper()
 		write(t, dir+"/sessions/r.jsonl", append([]string{`{"type":"session_meta","payload":{"id":"S1","cwd":"` + dir + `"}}`,

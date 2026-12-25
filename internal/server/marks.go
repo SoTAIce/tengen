@@ -344,7 +344,7 @@ func (h *Hub) markNode(kind, lead, id string, news ...string) {
 	m := &Mark{ID: store.NewID(), Terminal: t.ID, Lead: slim(t), Kind: kind, Helper: id, News: news}
 	n := len(turns)
 	if x, ok := h.view(lead); ok && x.Running && (x.Status.State == status.Working || x.Status.State == status.Blocked) {
-		if n--; n < 0 || turns[n].Answer != "" && !turns[n].Unfinished {
+		if n--; n < 0 || turns[n].Answer != "" && !turns[n].Unfinished && !turns[n].Between {
 			return // what it is at work on is not in its transcript yet
 		}
 		m.Ask = turns[n].Ask

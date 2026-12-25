@@ -204,7 +204,7 @@ var (
 	ticks      = regexp.MustCompile(`\s*[✔✓☑☒☐]`)
 	submitLine = regexp.MustCompile(`^[\s│┃|]*([❯›>▶→•●]\s*)?(?:Submit|Next)[\s│┃|]*$`)
 	// menuKeys stand below a menu, and not below a text that looks like one.
-	menuKeys   = regexp.MustCompile(`(?i)↑/↓|\b(enter|return) to (select|confirm|submit|continue)\b|\btab to amend\b|^\W*esc to (cancel|exit|reject)\W*$`)
+	menuKeys   = regexp.MustCompile(`(?i)↑/↓|\b(enter|return) to (select|confirm|submit|continue)\b|\btab to amend\b|^\W*to add it, press\b|^\W*esc to (cancel|exit|reject)\W*$`)
 	answerKeys = regexp.MustCompile(`(?i)^\s*enter submit\b.*\besc\b`)
 	// asksToRun begins a question for permission. The command below it can hold
 	// the same words, and lines across the screen, to look like another one.
@@ -234,7 +234,7 @@ func findPrompt(lines []string) *Prompt {
 }
 
 var (
-	confirmLine = regexp.MustCompile(`(?i)^\W*enter to confirm\b`)
+	confirmLine = regexp.MustCompile(`(?i)^\W*(enter to confirm\b|to add it, press\b)`) // the second after any key
 	plainOption = regexp.MustCompile(`^(\s*)([❯›]\s|  )(\S.*?)\s*$`)
 	asksTrust   = regexp.MustCompile(`(?i)\btrust\b`)
 )
@@ -428,7 +428,10 @@ func hash(parts []string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-var errPromptGone = errors.New("the agent asks something else by now, look again")
+var (
+	errPromptGone = errors.New("the agent asks something else by now, look again")
+	errNoReaction = errors.New("the menu does not react, answer it in the command line")
+)
 
 // rest joins the lines that belong to an option above them.
 func rest(lines []string) string {
@@ -451,11 +454,17 @@ type menu struct {
 	written bool // the last option is being changed by us
 }
 
+// dimmed is longer than Claude Code takes no answers after the window has got or
+// lost the focus, so that nobody answers what they have not read. No option is
+// marked then.
+const dimmed = 800 * time.Millisecond
+
 // wait looks until the menu is as it should be. While it is drawn again it can
 // be gone for a moment.
 func (m *menu) wait(limit time.Duration, ok func(*Prompt) bool) error {
 	id, loose := m.p.ID, m.p.loose
-	for end := time.Now().Add(limit); ; time.Sleep(20 * time.Millisecond) {
+	begun := time.Now()
+	for end := begun.Add(limit); ; time.Sleep(20 * time.Millisecond) {
 		m.s.mu.Lock()
 		var now *Prompt
 		if m.s.screen != nil {
@@ -468,16 +477,19 @@ func (m *menu) wait(limit time.Duration, ok func(*Prompt) bool) error {
 			return nil
 		}
 		if time.Now().After(end) {
+			if now == nil && time.Since(begun) < limit+dimmed {
+				continue
+			}
 			if !same {
 				return errPromptGone
 			}
-			return errors.New("the menu does not react, answer it in the command line")
+			return errNoReaction
 		}
 	}
 }
 
 func (m *menu) moveTo(at int) error {
-	for m.p.at != at {
+	for tries := 0; m.p.at != at; {
 		key, before := "\x1b[B", m.p.at
 		if before > at {
 			key = "\x1b[A"
@@ -491,6 +503,11 @@ func (m *menu) moveTo(at int) error {
 			return err
 		}
 		if err := m.wait(time.Second, func(p *Prompt) bool { return p.at != before }); err != nil {
+			// The key was lost if it came at the wrong moment. Where the mark is
+			// counts, so a second one does no harm.
+			if tries++; errors.Is(err, errNoReaction) && tries < 3 {
+				continue
+			}
 			return err
 		}
 	}
@@ -552,6 +569,17 @@ func (s *Session) Answer(id string, c Choice) error {
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	m := &menu{s: s, p: &Prompt{ID: id}}
+	// Whoever clicks on an answer has left the terminal, and Claude Code takes no
+	// keys without the focus.
+	s.mu.Lock()
+	focus := s.scan.Mode(1004)
+	s.mu.Unlock()
+	if focus {
+		if err := s.write([]byte("\x1b[I")); err != nil {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond) // until it has drawn that
+	}
 	if err := m.wait(300*time.Millisecond, func(*Prompt) bool { return true }); err != nil {
 		return err
 	}

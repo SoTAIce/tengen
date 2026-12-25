@@ -106,7 +106,7 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 		h.chatMu.Lock() // until endRewinds has put that right
 		h.marks.mended = make(chan struct{})
 	}
-	err := h.recallNews()
+	err := errors.Join(h.recallNews(), h.knowGot())
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +246,7 @@ func (h *Hub) Snapshot() State {
 	st.Preparing, st.PrepError = h.prep.state()
 	st.Accounts = h.accounts()
 	st.Sync = h.syncs.all()
-	st.Downloads, st.DownloadTo, st.GitHub = h.downloads.all(), h.downloads.dir(), h.downloads.get().Login
+	st.Downloads, st.DownloadTo, st.GitHub = h.downloads.all(), h.downloadDir(st.Repos), h.downloads.get().Login
 	h.checkMu.Lock()
 	for id := range h.checking {
 		st.Checking = append(st.Checking, id)
@@ -369,7 +369,7 @@ func (h *Hub) addFolder(path string) (store.Repo, error) {
 func (h *Hub) asBefore(repo store.Repo) store.Repo {
 	h.store.View(func(d *store.Data) {
 		if old := store.Find(d.Removed, func(r *store.Repo) bool { return r.Path == repo.Path && r.Folder == repo.Folder }); old != nil {
-			repo.ID, repo.Setup, repo.NoRecord, repo.Check, repo.Ask = old.ID, old.Setup, old.NoRecord, old.Check, old.Ask
+			repo.ID, repo.Got, repo.Setup, repo.NoRecord, repo.Check, repo.Ask = old.ID, old.Got, old.Setup, old.NoRecord, old.Check, old.Ask
 		}
 	})
 	return repo
@@ -387,8 +387,12 @@ func (h *Hub) initFolder(repo store.Repo) (store.Repo, error) {
 	return kept, err
 }
 
-// tooBroad is true for folders that hold all files of the user or of Tengen.
+// tooBroad is true for folders that hold all files of the user or of Tengen, and
+// for whole drives.
 func (h *Hub) tooBroad(root string) bool {
+	if filepath.Dir(root) == root {
+		return true
+	}
 	user, _ := os.UserHomeDir()
 	for _, own := range []string{user, h.home} {
 		if real, err := filepath.EvalSymlinks(own); err == nil && within(root, real) {

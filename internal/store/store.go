@@ -21,6 +21,7 @@ type Repo struct {
 	Path       string `json:"path"`
 	BaseBranch string `json:"baseBranch"`
 	Folder     bool   `json:"folder"`             // a plain folder, see gitx.InitFolder
+	Got        bool   `json:"got,omitempty"`      // Tengen has downloaded it
 	Scratch    bool   `json:"scratch,omitempty"`  // for conversations without a folder
 	Setup      string `json:"setup"`              // shell script run in every new worktree
 	NoRecord   bool   `json:"noRecord,omitempty"` // of what was done in it, for later conversations

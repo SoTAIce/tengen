@@ -135,6 +135,8 @@ function explain(s) {
     [/^this folder belongs to Tengen itself/, () => t('这是 Tengen 自己存数据的文件夹，请换一个。', 'Tengen keeps its own data in this folder. Choose another one.')],
     [/^this folder is inside of a repository/, () => t('这个文件夹在一个 Git 仓库里面，请换一个。', 'This folder is inside of a Git repository. Choose another one.')],
     [/^resolve the conflict markers in (.*) first/, (m) => t(`${m[1]} 里还有没解决的合并冲突，所以没有采用。让 AI 解决冲突再采用。`, `${m[1]} still has conflict markers from a merge, so nothing was applied. Let the agent resolve them first.`)],
+    [/^the agent asks something else by now/, () => t('提示已经变了，看一眼现在的内容再选一次。', 'It asks something else by now. Look again, then answer.')],
+    [/^the menu does not react/, () => t('它没有反应，请在命令行里回答这个提示。', 'It does not react. Answer this in the command line.')],
     [/^the agent waits for an answer first|^this helper waits for a permission/, () => t('它在等你回答，先处理那个提示。', 'It waits for your answer. Deal with that first.')],
     [/^it waits for the answer of its lead/, () => t('它在等负责人回答，稍后再压缩。', 'It waits for the answer of its lead. Try again later.')],
     [/^it still answers (another question like this|a question beside)/, () => t('它还在回答上一个“顺便问”，等它答完。', 'It still answers your last question on the side.')],
@@ -1340,7 +1342,8 @@ function lookAt(r) {
 }
 // A folder is called after its repository on GitHub, unless two have the same.
 const placeOf = (r) => { const s = r && state.sync?.[r.id]; return !r ? '' : s?.page && !state.repos.some((o) => o !== r && state.sync?.[o.id]?.page === s.page) ? s.name.split('/').pop() : r.name; };
-const repoIcon = (r) => icon(r && state.sync?.[r.id]?.page ? 'github' : 'fold');
+// A folder of the user's own stays one, though it may be on GitHub as well.
+const repoSign = (r) => (r?.got ? 'github' : 'fold'), repoIcon = (r) => icon(repoSign(r));
 const repoFull = (r) => { const s = state.sync?.[r.id], [owner, name] = s?.page ? s.name.split('/') : []; return name ? [h('span', { className: 'dim' }, owner + '/'), name, name === r.name ? '' : h('span', { className: 'dim' }, '  ' + r.name)] : r.name; };
 // syncWord says in a word what is up between here and there; nothing if all is well.
 const syncWord = (s) => (['gone', 'nobase'].includes(s.error?.code) ? t('分支改了名', 'Branch renamed') : !s.name ? '' : s.up && s.down ? t('两边都改过', 'Both changed') : s.up && !s.aside ? t('没上传', 'Not uploaded') : s.down ? t('有更新', 'Update') : s.error ? (['login', 'nologin', 'key'].includes(s.error.code) ? t('要登录', 'Sign in') : t('连不上', 'Not reachable')) : '');
@@ -1955,16 +1958,17 @@ function settings(at = 'usage') {
   settingsBox.show(at);
   render();
 }
+// whereTo lets the user choose the folder for downloads.
+const whereTo = (then) => folderDialog(t('下载到哪里', 'Where downloads go'), (name) => t(`以后下载到“${name}”。`, `Downloads go to “${name}” from now on.`), t('每个仓库在里面有自己的文件夹。已经下载的不会移动。', 'Each repository gets a folder of its own in there. Those that are here already stay where they are.'), t('用这个文件夹', 'Use this folder'), async (dir) => { await api('PUT', '/downloads', { dir }); state = await api('GET', '/state'); render(); then?.(); return true; }, state.downloadTo);
 // drawRepos lists the folders and what is up between them and GitHub.
 function drawRepos(box) {
-  const list = state.repos.filter((r) => !r.scratch).sort((a, b) => !!state.sync?.[b.id]?.page - !!state.sync?.[a.id]?.page);
+  const list = state.repos.filter((r) => !r.scratch).sort((a, b) => !!b.got - !!a.got);
   const add = (at) => pickRepo(at, { here: false, get: (from) => getRepo(from), folder: () => repoDialog(), again: () => at.isConnected && add(at) });
   const does = (label, run) => h('button', { type: 'button', className: 'btn', onclick: run }, label);
-  const to = () => folderDialog(t('下载到哪里', 'Where downloads go'), (name) => t(`以后下载到“${name}”。`, `Downloads go to “${name}” from now on.`), t('每个仓库在里面有自己的文件夹。已经下载的不会移动。', 'Each repository gets a folder of its own in there. Those that are here already stay where they are.'), t('用这个文件夹', 'Use this folder'), (dir) => api('PUT', '/downloads', { dir }).then(() => true), state.downloadTo);
   paint(box, h('header', {}, h('p', { className: 'dim g1' }, t('Tengen 能在这些仓库和文件夹里工作。更新和上传都要你点了才做。', 'Tengen can work in these repositories and folders. It updates and uploads only when you say so.')), h('button', { type: 'button', className: 'btn', onclick: (e) => add(e.currentTarget) }, icon('plus'), t('添加', 'Add'))),
     h('div', { className: 'set2' }, h('div', {}, h('span', { className: 'k1' }, 'GitHub'), state.github ? [h('span', { className: 'g1 el' }, t('已连接 ', 'Connected as '), h('b', {}, state.github)), does(t('换账号', 'Change'), () => connectAccount(null, true)), does(t('断开', 'Disconnect'), (e) => act(e.currentTarget, () => api('DELETE', '/github').then(() => { account = { on: false }; accountAt = 0; }), t('已断开。Git 里的登录还在，更新和上传照常能用', 'Disconnected. Git still knows you, so updates and uploads go on working')))]
       : [h('span', { className: 'g1 dim' }, t('没有连接。连接后能从你的仓库里直接选。', 'Not connected. Connect it to choose from your repositories.')), does(t('连接', 'Connect'), () => connectAccount())]),
-    h('div', {}, h('span', { className: 'k1' }, t('下载到', 'Downloads')), h('span', { className: 'g1 el mono', title: state.downloadTo }, state.downloadTo), does(t('更改', 'Change'), to))),
+    h('div', {}, h('span', { className: 'k1' }, t('下载到', 'Downloads')), h('span', { className: 'g1 el mono', title: state.downloadTo }, state.downloadTo), does(t('更改', 'Change'), () => whereTo()))),
     (state.downloads || []).filter((d) => !d.repoId || d.error).map(getLine),
     list.length ? list.map((r) => { const s = syncOf(r), word = s ? syncWord(s) : ''; return h('div', { className: 'rep1', 'data-id': r.id, oncontextmenu: (e) => folderMenu(e, r) }, h('button', { type: 'button', className: 'g1', title: r.path, onclick: () => repoSettings(r) }, repoIcon(r), h('span', { className: 'el g1' }, repoFull(r))), word ? h('button', { type: 'button', className: 'link1', onclick: () => syncDialog(r) }, word) : '', button('more', t(`${r.name} 的更多操作`, `More for ${r.name}`), (e) => folderMenu(e, r))); }) : h('p', { className: 'nil' }, t('还没有。点“添加”，从 GitHub 下载一个，或选电脑上的文件夹。', 'None yet. Click “Add” to download one from GitHub, or to choose a folder.')));
 }
@@ -2416,13 +2420,15 @@ class Lane {
 
 // nodes stands below the lanes, with the moments that the team can go back to.
 function nodes(node, x, r, sec) {
-  const at = (x.log || []).filter((e) => e.mark && ms(e.at) >= r.from - 1000 && ms(e.at) < r.next), key = JSON.stringify([at.map((e) => [e.mark, sec(ms(e.at)).toFixed(1)]), r.from, at.map((e) => state.terminals.find((z) => z.id === e.helper)?.name), lang]);
+  // One that has only just come is still being marked.
+  const at = (x.log || []).filter((e) => (e.mark || ['done', 'merge'].includes(e.kind) && Date.now() - ms(e.at) > 15000) && ms(e.at) >= r.from - 1000 && ms(e.at) < r.next), can = r.team && READABLE.includes(x.agent) && !wsOf(x.workspaceId)?.main, key = JSON.stringify([can, r.last, at.map((e) => [e.mark, sec(ms(e.at)).toFixed(1)]), r.from, at.map((e) => state.terminals.find((z) => z.id === e.helper)?.name), lang]);
   const el = node || h('div', { className: 'rail1' }), talk = () => talks.get(x.workspaceId);
-  el.hidden = !at.length;
+  el.hidden = !can || !at.length && !r.last;
   if (el.key === key) return el;
   el.key = key;
+  if (!at.length) { paint(el, icon('undo'), h('span', { className: 'lnm dim' }, t('退回到…', 'Go back…')), h('span', { className: 'none1' }, t('帮手交回后，这里会出现圆点，点它就能退回到那一刻', 'A dot comes up here when a helper hands over. Click it to go back to then'))); return el; }
   paint(el, icon('undo'), h('button', { type: 'button', className: 'lnm link1', title: t('列出整个团队可以退回的位置', 'All moments that the team can go back to'), onclick: () => momentsView(talk()) }, t('退回到…', 'Go back…')),
-    h('span', { className: 'dots' }, at.map((e, i) => { const m = { mark: e.mark, kind: e.kind, helper: e.helper }, who = state.terminals.find((z) => z.id === e.helper); return h('button', { type: 'button', className: `dot1 ${e.kind} ${who?.agent || ''}`, style: `left:max(${at.slice(Math.max(0, i - 5), i + 1).reverse().map((q, k) => `${sec(ms(q.at)).toFixed(1)} / var(--range) * 100% + ${k * 13}px`).join(',')})`, title: atMoment(m), 'aria-label': t('退回到', 'Go back to') + ' ' + atMoment(m), onclick: () => backDialog(talk(), m) }); })), h('span', { className: 'num' }), h('span', { className: 'full' }));
+    h('span', { className: 'dots' }, at.map((e, i) => { const m = { mark: e.mark, kind: e.kind, helper: e.helper }, who = state.terminals.find((z) => z.id === e.helper), left = `left:max(${at.slice(Math.max(0, i - 5), i + 1).reverse().map((q, k) => `${sec(ms(q.at)).toFixed(1)} / var(--range) * 100% + ${k * 13}px`).join(',')})`; if (!e.mark) return h('span', { className: 'dot1 miss', style: left, title: atMoment(m) + '\n' + t('这一刻没能记下来，退不到这里', 'This moment was not kept, so the team cannot go back to it') }); return h('button', { type: 'button', className: `dot1 ${e.kind} ${who?.agent || ''}`, style: left, title: atMoment(m), 'aria-label': t('退回到', 'Go back to') + ' ' + atMoment(m), onclick: () => backDialog(talk(), m) }); })), h('span', { className: 'num' }), h('span', { className: 'full' }));
   return el;
 }
 
@@ -2743,6 +2749,7 @@ function pickRepo(anchor, o) {
         account.error ? h('p', { className: 'amb' }, account.error.code === 'login' ? [t('登录已经失效。', 'The sign-in does not work any more. '), h('button', { type: 'button', className: 'link1', onclick: () => { menu.hidePopover(); connectAccount(o.again); } }, t('重新登录', 'Sign in again'))] : syncWords(account.error)) : '',
         !account.repos && !account.error ? h('p', { className: 'dim' }, t('正在读取…', 'Reading…')) : far.length > most ? h('p', { className: 'dim' }, t(`还有 ${far.length - most} 个，输入名字来找。`, `${far.length - most} more. Type a name to find one.`)) : !q && !all.length && !account.error ? h('p', { className: 'dim' }, t('账号里的仓库都已经在电脑上了。', 'All of them are on this computer.')) : '');
     }
+    if (link || far.length) out.push(h('p', { className: 'dim to1' }, icon('fold'), h('span', { className: 'el g1', title: state.downloadTo }, t('下载到 ', 'Downloads go to '), state.downloadTo), h('button', { type: 'button', className: 'link1', onclick: () => { menu.hidePopover(); whereTo(o.again); } }, t('更改', 'Change'))));
     if (q && !items.length) out.push(h('p', { className: 'dim' }, t('没有找到。可以粘贴链接，或写成“主人/仓库名”。', 'Nothing found. Paste a link, or write owner/name.')));
     out.push(h('hr'), state.github ? '' : row('github', t('连接 GitHub，从你的仓库里选…', 'Connect GitHub to choose from yours…'), () => connectAccount(o.again)), row('fold', t('添加文件夹…', 'Add a folder…'), o.folder));
     list.replaceChildren(...h('div', {}, out).childNodes);
@@ -2756,7 +2763,7 @@ function pickRepo(anchor, o) {
     if (e.key === 'Enter') { e.preventDefault(); items[at]?.click(); }
   };
   const menu = popup(anchor, 'models repop', input, list);
-  menu.redraw = () => { const now = JSON.stringify([state.github, state.repos.length, account.at, account.error, account.repos?.length]); if (now !== key) { key = now; const top = list.scrollTop; fill(); list.scrollTop = top; } };
+  menu.redraw = () => { const now = JSON.stringify([state.github, state.downloadTo, state.repos.length, account.at, account.error, account.repos?.length]); if (now !== key) { key = now; const top = list.scrollTop; fill(); list.scrollTop = top; } };
   menu.redraw();
   input.focus();
   askAccount();
@@ -3218,17 +3225,18 @@ function repoDialog(done = (r) => { if (!start.now) start.load(); start.now.repo
 function folderDialog(title, will, hint, label, run, at0) {
   const path = h('input', { className: 'mono', required: true, 'aria-label': t('文件夹的完整路径', 'Full path of the folder'), oninput: () => { turn++; clearTimeout(typing); typing = setTimeout(() => show(path.value.trim(), true), 300); } });
   const list = h('div', { className: 'folders', role: 'group', 'aria-label': t('里面的文件夹', 'Folders inside') });
-  const up = h('button', { type: 'button', onclick: () => show(up.value) }, t('上一级', 'Up'));
+  const up = h('button', { type: 'button', className: 'btn', onclick: () => show(up.value) }, t('上一级', 'Up'));
   const note = h('small', { role: 'status' });
   let typing, turn = 0;
   // show lists what is inside a folder. While the user types, a path that does
   // not exist yet is no error.
-  async function show(to, typed) {
+  async function show(to, typed, first) {
     const mine = ++turn;
     clearTimeout(typing);
     let at;
     try { at = await api('GET', '/folders?path=' + encodeURIComponent(to)); } catch (e) {
       if (mine !== turn) return;
+      if (first && to) return show('');
       if (typed) { list.replaceChildren(); note.textContent = ''; submit().disabled = false; } else toast(e.message, true);
       return;
     }
@@ -3238,9 +3246,9 @@ function folderDialog(title, will, hint, label, run, at0) {
     up.disabled = !at.parent;
     const bad = at.tooBroad && (at0 === undefined || !at.path);
     submit().disabled = bad;
-    note.textContent = bad ? t('范围太大，请再点进一个文件夹。', 'Too broad. Open a folder inside it.') : will(at.name || at.path);
+    note.textContent = bad ? t('范围太大，请点进里面的文件夹。', 'Too broad. Open a folder inside it.') : will(at.name || at.path);
     list.replaceChildren(...at.folders.map((f) => h('button', { type: 'button', className: 'navrow', onclick: () => show(f.path) },
-      icon('fold'), h('span', { className: 'g1 el' }, f.name), f.git ? h('span', { className: 'dim' }, 'Git') : '')),
+      icon('fold'), h('span', { className: 'g1 el' }, f.name), f.git ? h('span', { className: 'tag1' }, 'Git') : '')),
     ...(at.folders.length ? [] : [h('p', { className: 'dim' }, t('里面没有其他文件夹。', 'No folders inside.'))]));
     list.scrollTop = 0;
   }
@@ -3249,7 +3257,9 @@ function folderDialog(title, will, hint, label, run, at0) {
     h('div', { className: 'field' }, h('div', { className: 'pathrow' }, up, path), list, note),
     h('small', { className: 'dim' }, hint),
   ], label, (b) => act(b, () => run(path.value.trim())));
-  show(at0 || '');
+  // Folders tend to be next to each other.
+  const last = at0 ? '' : state.repos.findLast((r) => !r.got && !r.scratch)?.path.replace(/[\\/][^\\/]*$/, '');
+  show(at0 || (/^[A-Za-z]:$/.test(last) ? last + '\\' : last) || '', false, true);
 }
 function repoSettings(r) {
   const base = h('input', { value: r.baseBranch, className: 'mono', required: true });
@@ -3561,7 +3571,7 @@ function renderFrame() {
   const today = new Date().setHours(0, 0, 0, 0), groups = [[t('等你处理', 'Waiting for you'), []], [t('正在工作', 'At work'), []], [t('置顶', 'Pinned'), []], [t('今天', 'Today'), []], [t('这几天', 'These days'), []], [t('更早', 'Earlier'), []]];
   for (const x of mine) { const s = overall(taskTerms(x)), at = last(x); groups[s === 'blocked' ? 0 : s === 'working' ? 1 : x.list[0]?.pinned ? 2 : at >= today ? 3 : at >= today - 6 * 864e5 ? 4 : 5][1].push(x); }
   const repos = state.repos.filter((r) => !r.scratch), pickOnly = (id) => () => { localStorage.only = id; render(); };
-  const choose = (e) => menuOf(e.currentTarget, [[only ? '' : 'kept', t('全部对话', 'All conversations'), pickOnly('')], ...repos.map((r) => [only === r ? 'kept' : state.sync?.[r.id]?.page ? 'github' : 'fold', placeOf(r), pickOnly(r.id)]), list.some((x) => x.repo?.scratch) && [only === SCRATCH ? 'kept' : 'chat', t('不用文件夹的', 'Without a folder'), pickOnly(SCRATCH)]]);
+  const choose = (e) => menuOf(e.currentTarget, [[only ? '' : 'kept', t('全部对话', 'All conversations'), pickOnly('')], ...repos.map((r) => [only === r ? 'kept' : repoSign(r), placeOf(r), pickOnly(r.id)]), list.some((x) => x.repo?.scratch) && [only === SCRATCH ? 'kept' : 'chat', t('不用文件夹的', 'Without a folder'), pickOnly(SCRATCH)]]);
   paint(side, h('div', { className: 'tree' }, panels[panel] ? panels[panel]() : [
     h('button', { type: 'button', className: 'it', 'aria-current': view.page === 'new' ? 'page' : null, onclick: () => (only ? newIn(only.id || SCRATCH) : go('new')) }, icon('plus'), h('span', { className: 'g1' }, t('新对话', 'New conversation')), h('kbd', { className: 'x' }, 'N')),
     list.length ? h('div', { className: 'fd only1', oncontextmenu: (e) => (only?.id ? folderMenu(e, only) : e.preventDefault()) }, h('button', { type: 'button', className: 'pill', title: t('只看哪个仓库的对话', 'Whose conversations'), onclick: choose }, only ? icon(only === SCRATCH ? 'chat' : state.sync?.[only.id]?.page ? 'github' : 'fold') : '', h('span', { className: 'el' }, only ? (only === SCRATCH ? t('不用文件夹的', 'Without a folder') : placeOf(only)) : t('全部对话', 'All conversations')), icon('pick')), h('span', { className: 'g1' }), only?.id ? [syncMark(only), button('gear', t(`${only.name} 的设置`, `Settings of ${only.name}`), () => repoSettings(only))] : '') : '',

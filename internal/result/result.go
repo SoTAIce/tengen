@@ -41,6 +41,10 @@ type Turn struct {
 	// Unfinished is true if it had said something, but was still in the middle
 	// of the work: that is no answer yet.
 	Unfinished bool `json:"unfinished,omitempty"`
+	// Between is true if it was about to go on, though it has said something and
+	// nothing is open. Only Claude Code has that beside Unfinished: a turn of it
+	// can also end there, if somebody ends the program.
+	Between bool `json:"-"`
 	// Failed is why the CLI could not go on, in its own words. It is no answer
 	// either, though some CLIs write it down as one.
 	Failed string  `json:"failed,omitempty"`
@@ -389,6 +393,7 @@ func claude(next lines) ([]Turn, error) {
 	var open []begun
 	opened := "" // the message that these belong to
 	cut := false // by the user
+	between := false
 	var way path
 	err := each(next, func(l struct {
 		Type, Subtype                         string
@@ -402,6 +407,7 @@ func claude(next lines) ([]Turn, error) {
 			ID, Model string
 			Content   json.RawMessage
 			Usage     *claudeUsage
+			Stop      string `json:"stop_reason"`
 		}
 		Attachment struct {
 			Type, CommandMode string
@@ -445,7 +451,9 @@ func claude(next lines) ([]Turn, error) {
 				ID string `json:"tool_use_id"`
 			}
 			json.Unmarshal(l.Message.Content, &parts)
+			between = false
 			for _, p := range parts {
+				between = between || p.ID != ""
 				for i := range open {
 					if open[i].id == p.ID {
 						open = slices.Delete(open, i, i+1)
@@ -460,7 +468,7 @@ func claude(next lines) ([]Turn, error) {
 			if l.Message.Model == "<synthetic>" && s == "No response requested." {
 				return // written when a conversation is opened again
 			}
-			cut = false
+			cut, between = false, l.Message.Stop == "tool_use"
 			if l.IsAPIErrorMessage {
 				open, current = nil, ""
 				t.fail(s, l.APIError == "usage_limit_reached")
@@ -494,7 +502,7 @@ func claude(next lines) ([]Turn, error) {
 	})
 	way.leave(t.turns)
 	if n := len(t.turns); n > 0 {
-		t.turns[n-1].Unfinished = cut && t.turns[n-1].Answer != ""
+		t.turns[n-1].Unfinished, t.turns[n-1].Between = cut && t.turns[n-1].Answer != "", between
 		for _, o := range open {
 			t.turns[n-1].Open, t.turns[n-1].Unfinished = append(t.turns[n-1].Open, o.Call), true
 		}

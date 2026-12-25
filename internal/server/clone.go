@@ -1,12 +1,12 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -88,10 +88,53 @@ func (d *downloads) set(f func(p *repoPrefs)) error {
 	return err
 }
 
-func (d *downloads) dir() string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return cmp.Or(d.prefs.Downloads, d.usual)
+// downloadDir is where downloads go: where the user has said, or else next to
+// the folder of the user's own that was added last.
+func (h *Hub) downloadDir(repos []store.Repo) string {
+	if set := h.downloads.get().Downloads; set != "" {
+		return set
+	}
+	for _, r := range slices.Backward(repos) {
+		if r.Got || r.Scratch {
+			continue
+		}
+		if up := filepath.Dir(r.Path); h.canHold(up) {
+			return up
+		}
+	}
+	return h.downloads.usual
+}
+
+// canHold tells whether new repositories can be put into a folder. It is asked
+// often, so it only looks at a few names.
+func (h *Hub) canHold(dir string) bool {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() || within(h.home, dir) {
+		return false
+	}
+	for at := dir; ; at = filepath.Dir(at) {
+		if _, err := os.Lstat(filepath.Join(at, ".git")); err == nil {
+			return false
+		}
+		if filepath.Dir(at) == at {
+			return at != dir || runtime.GOOS == "windows" // where every drive has such a folder
+		}
+	}
+}
+
+// knowGot marks what older versions have downloaded: all that is in the folder
+// where they put it if the user had not said otherwise.
+func (h *Hub) knowGot() error {
+	dir, err := filepath.EvalSymlinks(h.downloads.usual)
+	is := func(r *store.Repo) bool { return !r.Got && !r.Folder && !r.Scratch && filepath.Dir(r.Path) == dir }
+	if err != nil || !slices.ContainsFunc(h.allRepos(), func(r store.Repo) bool { return is(&r) }) {
+		return nil
+	}
+	return h.store.Update(func(d *store.Data) error {
+		for _, r := range d.Repos {
+			r.Got = r.Got || is(r)
+		}
+		return nil
+	})
 }
 
 func (d *downloads) all() []Download {
@@ -124,7 +167,7 @@ func (d *downloads) change(id string, f func(x *Download)) {
 	}
 }
 
-// DownloadTo sets where downloads go. Empty is the usual place.
+// DownloadTo sets where downloads go. Empty is where downloadDir says.
 func (h *Hub) DownloadTo(dir string) error {
 	if dir = strings.TrimSpace(dir); dir != "" {
 		if !filepath.IsAbs(dir) {
@@ -176,8 +219,12 @@ func (h *Hub) allRepos() (out []store.Repo) {
 // folder for downloads and next to the repositories that are known. It does not
 // search anywhere else.
 func (h *Hub) beside(key string) (found []string) {
-	dirs := []string{h.downloads.dir()}
-	for _, r := range h.allRepos() {
+	repos := h.allRepos()
+	dirs := []string{h.downloadDir(repos)}
+	if usual := h.downloads.usual; !slices.Contains(dirs, usual) {
+		dirs = append(dirs, usual)
+	}
+	for _, r := range repos {
 		if up := filepath.Dir(r.Path); !r.Scratch && !slices.Contains(dirs, up) {
 			dirs = append(dirs, up)
 		}
@@ -303,7 +350,7 @@ func (h *Hub) download(ctx context.Context, id string, from gitx.Address, ask bo
 	d := h.downloads
 	h.changed()
 	var told time.Time
-	path, err := gitx.Clone(ctx, from, d.dir(), ask, func(p gitx.Progress) {
+	path, err := gitx.Clone(ctx, from, h.downloadDir(h.allRepos()), ask, func(p gitx.Progress) {
 		d.change(id, func(x *Download) { x.At, x.Size = p.Percent, p.Size })
 		if time.Since(told) > 300*time.Millisecond {
 			told = time.Now()
@@ -313,6 +360,14 @@ func (h *Hub) download(ctx context.Context, id string, from gitx.Address, ask bo
 	var repo store.Repo
 	if err == nil {
 		repo, err = h.AddRepo(path, false)
+	}
+	if err == nil {
+		h.store.Update(func(d *store.Data) error {
+			if r := store.Find(d.Repos, func(r *store.Repo) bool { return r.ID == repo.ID }); r != nil {
+				r.Got = true
+			}
+			return nil
+		})
 	}
 	defer h.changed()
 	if err == nil {

@@ -26,6 +26,9 @@ func TestFindPrompt(t *testing.T) {
 			"  Would you like to run the following command?\n\n  $ rm x", []string{"Yes, proceed (y)", "No (esc)"}, 1},
 		"trust": {rule + "\n Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?\n\n ❯ No, exit\n   Yes, add it\n\n enter to confirm · esc to exit",
 			" Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?", []string{"No, exit", "Yes, add it"}, 0},
+		// After a key that means nothing there, it says something else below.
+		"trust, once more": {rule + "\n Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?\n\n ❯ No, exit\n   Yes, add it\n\n To add it, press ↓ to Yes, then Enter · esc to exit",
+			" Adding a new directory:\n\n /w/second\n\n Is this a directory you created or one you trust?", []string{"No, exit", "Yes, add it"}, 0},
 		"boxed":               {"╭" + rule + "╮\n│ Trust it?  │\n│ > 1. Yes   │\n│   2. No    │\n╰" + rule + "╯", " Trust it?", []string{"Yes", "No"}, 0},
 		"a list in an answer": {"● Steps:\n  1. first\n  2. second\n\n> ", "", nil, 0},
 		"text above a list":   {"1. x\n\nChoose\n❯ 1. a\n  2. b", "1. x\n\nChoose", []string{"a", "b"}, 0},
@@ -107,6 +110,73 @@ func TestAnswer(t *testing.T) {
 	wait("end", func(i Info) bool { return i.Prompt == nil })
 	if out := s.Text(); !strings.Contains(out, "chose 3 of delete everything") {
 		t.Error(out)
+	}
+}
+
+// Claude Code asks whether it may trust a folder. For half a second after the
+// focus has changed it takes no key and marks no option, and without the focus
+// the first key only wakes it up.
+const focusMenu = `
+at=1; in=1; till=0; hint="enter to confirm"
+now() { echo $((${EPOCHREALTIME/./} / 1000)); }
+draw() { printf '\033[H\033[2JAdding a new directory:\r\n\r\n/w\r\n\r\nIs this one you trust?\r\n\r\n'; i=0; for o in "No, exit" "Yes, add it"; do i=$((i + 1)); [ $at = $i ] && [ $till = 0 ] && printf '❯ ' || printf '  '; printf '%s\r\n' "$o"; done; printf '\r\n%s · esc to exit' "$hint"; }
+dim() { till=$(($(now) + 500)); draw; }
+printf '\033[?1004h\033]7501;state=blocked:kind=question\033\\'; stty raw -echo; draw
+while :; do
+  IFS= read -rsn1 -t 0.05 k; got=$?
+  if [ $till != 0 ] && [ $(now) -gt $till ]; then till=0; draw; fi
+  [ $got = 0 ] || continue
+  [ "$k" = $'\e' ] && read -rsn2 k
+  case "$k" in
+  '[I') [ $in = 0 ] && dim; in=1;;
+  '[O') [ $in = 1 ] && dim; in=0;;
+  *) if [ $in = 0 ] || [ $till != 0 ]; then hint="To add it, press ↓ to Yes, then Enter"; dim; in=1; continue; fi
+    case "$k" in
+    '[B') at=2; draw;;
+    '[A') at=1; draw;;
+    $'\r'|'') printf '\033[H\033[2J\033]7501;state=done\033\\chose %s\r\n' $at; exit;;
+    esac;;
+  esac
+done
+`
+
+func TestAnswerWithoutFocus(t *testing.T) {
+	for name, before := range map[string][]string{"never left": nil, "just left": {"\x1b[O"}, "left a while ago": {"\x1b[O", ""}, "a key first": {"x", "\x1b[O"}, "came back": {"\x1b[O", "", "\x1b[I"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := Start(Options{Argv: []string{"bash", "-c", focusMenu}, Agent: true, Dir: t.TempDir(), Env: []string{"PATH=/bin:/usr/bin", "TERM=xterm-256color", "LANG=C.UTF-8"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			var p *Prompt
+			for end := time.Now().Add(5 * time.Second); p == nil && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				p = s.Info().Prompt
+			}
+			if p == nil || len(p.Options) != 2 {
+				t.Fatalf("%+v %s", p, s.Text())
+			}
+			for _, k := range before {
+				if k == "" {
+					time.Sleep(700 * time.Millisecond)
+				}
+				s.write([]byte(k))
+				for range 20 { // it can be answered all the time
+					time.Sleep(10 * time.Millisecond)
+					if now := s.Info().Prompt; now == nil || now.ID != p.ID {
+						t.Fatalf("after %q: %+v", k, now)
+					}
+				}
+			}
+			if err := s.Answer(p.ID, Choice{Option: 1}); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(3 * time.Second); !strings.Contains(s.Text(), "chose") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			}
+			if out := s.Text(); !strings.Contains(out, "chose 2") {
+				t.Error(out)
+			}
+		})
 	}
 }
 

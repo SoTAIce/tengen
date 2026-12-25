@@ -104,6 +104,7 @@ type Session struct {
 	foundID    string
 	asked      askedFor
 	gone       int       // how often it was not there any more
+	lost       time.Time // since when the menu takes no answers, zero if it does
 	restAt     time.Time // when the title said that it rests now
 	drewAt     time.Time // when it last wrote to the screen
 	next       string    // the message that Claude Code suggests
@@ -294,7 +295,7 @@ func (s *Session) findWait() {
 		}
 	}
 	switch {
-	case p == nil && s.found != nil && !s.reportsLocked() && !s.exited && s.gone < 2: // it may only be drawn again
+	case p == nil && s.found != nil && !s.reportsLocked() && !s.exited && time.Duration(s.gone)*lookAfter < dimmed: // it may only be drawn again
 		s.gone++
 		s.looking = true
 		s.look.Reset(lookAfter)
@@ -357,6 +358,15 @@ func (s *Session) lookForPrompt() {
 	s.mu.Lock()
 	menu := s.readMenu()
 	before, next := s.prompt, s.next
+	if menu != nil || before == nil || s.exited || s.look == nil || s.statusLocked().State != status.Blocked {
+		s.lost = time.Time{}
+	} else if s.lost.IsZero() || time.Since(s.lost) < dimmed { // it takes no answers for a moment
+		if s.lost.IsZero() {
+			s.lost = time.Now()
+		}
+		menu = before
+		s.look.Reset(lookAfter)
+	}
 	s.prompt, s.next = menu, ""
 	if s.screen != nil && s.opts.Suggests && s.statusLocked().State == status.Done {
 		s.next = s.screen.suggestion()
