@@ -187,6 +187,12 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 	api.HandleFunc("POST /api/workspaces/{id}/chat", handle(func(r *http.Request, in store.Message) (any, error) {
 		return nil, h.Say(r.PathValue("id"), in)
 	}))
+	api.HandleFunc("GET /api/workspaces/{id}/back", handle(func(r *http.Request, _ struct{}) (any, error) {
+		return h.Back(r.PathValue("id"), r.FormValue("terminal"), r.FormValue("turn"))
+	}))
+	api.HandleFunc("POST /api/workspaces/{id}/back", handle(func(r *http.Request, in BackTo) (any, error) {
+		return nil, h.GoBack(r.PathValue("id"), in)
+	}))
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue", handle(func(r *http.Request, _ struct{}) (any, error) {
 		return nil, h.Unqueue(r.PathValue("id"))
 	}))

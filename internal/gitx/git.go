@@ -37,6 +37,10 @@ func Program() string {
 func run(dir string, env []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	return runIn(ctx, dir, env, name, args...)
+}
+
+func runIn(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	verb := args[0]
 	exe := name
 	if name == "git" {
@@ -54,7 +58,7 @@ func run(dir string, env []string, name string, args ...string) (string, error) 
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("%s %s: timed out after %s", name, verb, timeout)
+			return "", fmt.Errorf("%s %s: timed out", name, verb)
 		}
 		msg := strings.TrimSpace(errOut.String())
 		if msg == "" {
@@ -139,8 +143,8 @@ func HasCommits(dir string) bool {
 
 // CurrentBranch is empty on a detached HEAD.
 func CurrentBranch(dir string) string {
-	out, _ := git(dir, "symbolic-ref", "--short", "-q", "HEAD")
-	return out
+	out, _ := git(dir, "symbolic-ref", "-q", "HEAD")
+	return strings.TrimPrefix(out, "refs/heads/")
 }
 
 func refExists(dir, ref string) bool {

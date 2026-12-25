@@ -120,6 +120,9 @@ func (r *Registry) RefreshModels(ctx context.Context) (changed bool) {
 			out, _ := output(cmd)
 			models := list.parse(out)
 			def := r.askDefault(ctx, id, argv, cmd.Env, out, models)
+			if ctx.Err() != nil {
+				return // what was cut short tells nothing
+			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if r.defaults[id] != def {

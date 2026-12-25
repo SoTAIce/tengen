@@ -25,7 +25,7 @@ func (r *Registry) antigravitySettings(repo, folder string, tools, planning bool
 	json.Unmarshal(raw, &own)
 
 	self := strings.TrimSuffix(filepath.Base(r.self), ".exe")
-	set := map[string]any{"agentViewOnStart": false, "title": map[string]any{"command": self + " " + StateCommand}}
+	set := map[string]any{"agentViewOnStart": false, "altScreenMode": "never", "title": map[string]any{"command": self + " " + StateCommand}}
 	rules := own.Permissions
 	if rules == nil {
 		rules = map[string]json.RawMessage{}

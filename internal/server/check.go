@@ -346,11 +346,14 @@ func (h *Hub) Undo(id string) error {
 	if err != nil {
 		return err
 	}
-	undone := ""
+	takenBack := ""
 	if gitx.IsUploaded(repo.Path, repo.BaseBranch, last.After) && !repo.Folder {
-		undone, _ = gitx.Head(repo.Path)
+		takenBack, _ = gitx.Head(repo.Path)
 	}
-	defer h.lookSoon(repo)                             // when it is noted down
+	defer h.lookSoon(repo) // when it is noted down
+	if err := h.marks.edit(conversation, func(x *history) { x.Undone = append(x.Undone, undone{id, last.At, again}) }); err != nil {
+		fmt.Fprintln(os.Stderr, "tengen: it was not noted what was taken back:", err)
+	}
 	if err := gitx.Follow(w.Path, again); err != nil { // the project is right, and that is what counts
 		fmt.Fprintln(os.Stderr, "tengen: the copy did not follow what was taken back:", err)
 	}
@@ -364,7 +367,7 @@ func (h *Hub) Undo(id string) error {
 			return nil
 		}
 		x.Applied = x.Applied[:len(x.Applied)-1]
-		x.Accepted, x.AcceptedAt, x.Undone = false, nil, undone
+		x.Accepted, x.AcceptedAt, x.Undone = false, nil, takenBack
 		if n := len(x.Applied); n > 0 {
 			x.Accepted, x.AcceptedAt = true, &x.Applied[n-1].At
 		}

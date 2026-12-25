@@ -38,11 +38,14 @@ type Context struct {
 type besides struct {
 	asking     map[string]*store.Aside
 	compacting map[string]context.CancelFunc
-	contexts   map[string]result.Turn // Holds, Room, Model and Compacted of the latest turn
+	rewinding  map[string]bool
+	opened     map[string]string         // the conversation that Antigravity has come to meanwhile
+	spent      map[string]*result.Tokens // what is put away, see TerminalView
+	contexts   map[string]result.Turn    // Holds, Room, Model and Compacted of the latest turn
 }
 
 func newBesides() besides {
-	return besides{map[string]*store.Aside{}, map[string]context.CancelFunc{}, map[string]result.Turn{}}
+	return besides{map[string]*store.Aside{}, map[string]context.CancelFunc{}, map[string]bool{}, map[string]string{}, map[string]*result.Tokens{}, map[string]result.Turn{}}
 }
 
 func canAside(agent string) bool {
@@ -54,7 +57,7 @@ func canAside(agent string) bool {
 func (h *Hub) occupied(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.besides.asking[id] != nil || h.besides.compacting[id] != nil
+	return h.besides.asking[id] != nil || h.besides.compacting[id] != nil || h.besides.rewinding[id]
 }
 
 func (h *Hub) compacts(id string) bool {
@@ -133,6 +136,10 @@ func (h *Hub) Aside(id, question string) error {
 	}
 	a := &store.Aside{At: time.Now(), Ask: cutAt(question, 4000)}
 	h.mu.Lock()
+	if h.besides.rewinding[id] {
+		h.mu.Unlock()
+		return errRewinding
+	}
 	busy, compacting := h.besides.asking[id] != nil, h.besides.compacting[id] != nil
 	if !busy && !compacting {
 		h.besides.asking[id] = a
@@ -243,6 +250,11 @@ func (h *Hub) Compact(id, keep string) error {
 	}
 	ctx, cancel := context.WithTimeout(h.checks, compactLimit)
 	h.mu.Lock()
+	if h.besides.rewinding[id] {
+		h.mu.Unlock()
+		cancel()
+		return errRewinding
+	}
 	busy, asking := h.besides.compacting[id] != nil, h.besides.asking[id] != nil
 	if !busy && !asking {
 		h.besides.compacting[id] = cancel

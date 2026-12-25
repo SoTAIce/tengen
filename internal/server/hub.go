@@ -58,6 +58,7 @@ type Hub struct {
 	screens   atomic.Int32    // open web pages
 
 	sideMu sync.Mutex // one repository after the other is added to a conversation
+	marks  *marks
 	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
 	crew   *crew
 
@@ -100,6 +101,11 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 	h := &Hub{syncs: newSyncs(), downloads: newDownloads(home), gitHub: newGitHub(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, failed: map[string]result.Turn{}, stuck: map[string]*Stuck{}, besides: newBesides(), subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
+	h.marks = &marks{dir: filepath.Join(home, "marks"), by: map[string]*history{}}
+	if h.marks.stopped() != nil {
+		h.chatMu.Lock() // until endRewinds has put that right
+		h.marks.mended = make(chan struct{})
+	}
 	err := h.recallNews()
 	if err != nil {
 		return nil, err
@@ -111,7 +117,15 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 	go h.watchUsage()
 	go h.watchQuiet()
 	go func() {
-		if h.prep.wait() == nil {
+		err := h.prep.wait()
+		if h.marks.mended != nil {
+			if err == nil {
+				h.endRewinds()
+			}
+			close(h.marks.mended)
+			h.chatMu.Unlock()
+		}
+		if err == nil {
 			h.compareAll()
 		}
 	}()
@@ -184,9 +198,12 @@ type TerminalView struct {
 	Context    *Context     `json:"context,omitempty"`
 	Compacting bool         `json:"compacting,omitempty"` // its context is being summarized because the user wants that
 	Asking     *store.Aside `json:"asking,omitempty"`     // a question beside its work that has no answer yet
-	Question   string       `json:"question,omitempty"`   // what a helper wants to know from its lead
-	Menu       *term.Prompt `json:"menu,omitempty"`       // the menu it waits in, if it can be answered here
-	Next       string       `json:"next,omitempty"`       // what it thinks the user may say next
+	Rewinding  bool         `json:"rewinding,omitempty"`  // it goes back to an earlier message
+	// Spent is what went into the part of the conversation that is put away.
+	Spent    *result.Tokens `json:"spent,omitempty"`
+	Question string         `json:"question,omitempty"` // what a helper wants to know from its lead
+	Menu     *term.Prompt   `json:"menu,omitempty"`     // the menu it waits in, if it can be answered here
+	Next     string         `json:"next,omitempty"`     // what it thinks the user may say next
 	// Judge is "lead" while the lead decides on a permission. Otherwise it tells
 	// why the user has to: "risk", "late", or what the lead said about it.
 	Judge string `json:"judge,omitempty"`
@@ -251,6 +268,7 @@ func (h *Hub) Snapshot() State {
 			}
 		}
 		t.Context, t.Compacting, t.Asking = h.contextOf(t.Terminal), h.besides.compacting[t.ID] != nil, h.besides.asking[t.ID]
+		t.Rewinding, t.Spent = h.besides.rewinding[t.ID], h.besides.spent[t.ID]
 		last := h.failed[t.ID]
 		t.Failed, t.Limit, t.Unfinished = last.Failed, last.Limit, last.Unfinished
 		switch s := &t.Status; {
@@ -472,6 +490,10 @@ func (h *Hub) RemoveRepo(id string) error {
 		return fmt.Errorf("remove its %d workspace(s) first", linked)
 	}
 	h.stopWorkspace(main)
+	if s := h.marks.of(main).Shelf; s != nil {
+		h.forgetShelved(main, s)
+	}
+	h.marks.forget(main)
 	defer h.changed()
 	err = h.store.Update(func(d *store.Data) error {
 		dropWorkspace(d, main)
@@ -731,6 +753,7 @@ func (h *Hub) RemoveWorkspace(id string, force bool) (keptBranch bool, err error
 		left = left || kept
 	}
 	h.removeGuard(id)
+	h.forgetMarks(w, repo)
 	h.repoMu.Lock()
 	keptBranch, err = gitx.RemoveWorktree(h.gitDir(repo), w.Path, w.Branch, w.Base, force)
 	if err == nil && keptBranch && (repo.Folder || w.Parent != "") {
@@ -835,6 +858,9 @@ func (h *Hub) OpenTerminal(t store.Terminal, setup string) (store.Terminal, erro
 	_, t.Recalled = h.past(t, w, repo)
 	if h.agents.PicksSession(t.Agent) {
 		t.SessionID = agent.NewSession()
+	}
+	if t.Prompt != "" {
+		h.mark(t)
 	}
 	if err := h.launch(t, w, repo, setup, false); err != nil {
 		return t, err
@@ -1025,9 +1051,9 @@ func (h *Hub) sessionChanged(id string, quiet bool) {
 		if st.State != h.lastSeen[id] {
 			h.lastSeen[id] = st.State
 			delete(h.stuck, id)
-			quiet := quiet || h.besides.compacting[id] != nil
+			quiet := quiet || h.besides.compacting[id] != nil || h.besides.rewinding[id]
 			h.unread[id] = st.State == status.Blocked || !quiet && (st.State == status.Done || st.State == status.Error)
-			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited && h.besides.compacting[id] == nil {
+			if t, err := h.terminal(id); err == nil && (isLead(t) && t.Parent == "" || h.checked(t)) && st.State == status.Done && !info.Exited && !quiet {
 				h.unread[id] = false // until it is sure
 				go h.checkEnd(id)
 			}
@@ -1096,38 +1122,13 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 	if !result.Supported(t.Agent) {
 		return []result.Turn{}, nil
 	}
-	w, _, err := h.workspace(t.WorkspaceID)
+	turns, err := h.readTurns(t)
 	if err != nil {
 		return nil, err
 	}
-	h.findMu.Lock()
-	defer h.findMu.Unlock()
-	taken := map[string]bool{}
-	h.store.View(func(d *store.Data) {
-		for _, x := range d.Terminals {
-			if x.ID != id && x.SessionID != "" {
-				taken[x.SessionID] = true
-			}
-		}
-	})
-	q := result.Query{Agent: t.Agent, Dir: w.Path, Session: t.SessionID, Since: t.StartedAt, Taken: taken}
-	if t.Parent != "" && w.Parent == "" {
-		q.Ask = t.Prompt // several can start at once in one folder
-	}
-	turns, session, err := result.Read(q)
-	if err != nil {
-		return nil, err
-	}
-	if session != t.SessionID {
-		if err := h.editTerminal(id, func(x *store.Terminal) { x.SessionID = session }); err != nil {
-			return nil, err
-		}
-	}
-	if t.Agent == "antigravity" {
-		result.Spread(turns, h.tokens.of(id))
-	}
-	turns = withoutNotes(turns)
-	h.feed.count(id, turns)
+	kept, gone, spent := h.apart(t, turns)
+	turns = withoutNotes(kept)
+	h.feed.count(id, turns, gone...)
 	var last result.Turn
 	if len(turns) > 0 {
 		last = turns[len(turns)-1]
@@ -1144,11 +1145,49 @@ func (h *Hub) Result(id string) ([]result.Turn, error) {
 	if before := h.besides.contexts[id]; now.Holds != before.Holds || now.Room != before.Room || now.Compacted != before.Compacted {
 		h.besides.contexts[id], changed = now, true
 	}
+	h.besides.spent[id] = spent
 	h.mu.Unlock()
 	if changed {
 		h.changed()
 	}
 	return append([]result.Turn{}, turns...), nil
+}
+
+// readTurns returns all requests in the transcript of an agent, also those that
+// the user has gone back behind.
+func (h *Hub) readTurns(t store.Terminal) ([]result.Turn, error) {
+	if t.Fresh { // what it said before is another conversation
+		return nil, nil
+	}
+	id := t.ID
+	w, _, err := h.workspace(t.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	h.findMu.Lock()
+	defer h.findMu.Unlock()
+	taken := map[string]bool{}
+	h.store.View(func(d *store.Data) {
+		for _, x := range d.Terminals {
+			if x.ID != id && x.SessionID != "" {
+				taken[x.SessionID] = true
+			}
+		}
+	})
+	q := result.Query{Agent: t.Agent, Dir: w.Path, Session: t.SessionID, Since: t.StartedAt, Taken: taken, Forks: t.Forks}
+	if t.Parent != "" && w.Parent == "" {
+		q.Ask = t.Prompt // several can start at once in one folder
+	}
+	turns, session, err := result.Read(q)
+	if err != nil {
+		return nil, err
+	}
+	if session != t.SessionID {
+		if err := h.editTerminal(id, func(x *store.Terminal) { x.SessionID = session }); err != nil {
+			return nil, err
+		}
+	}
+	return turns, nil
 }
 
 // withoutNotes hides what Tengen itself said to the agent.
@@ -1162,7 +1201,7 @@ func withoutNotes(turns []result.Turn) (out []result.Turn) {
 				out[n-1].Answer = t.Answer
 			}
 			out[n-1].Failed, out[n-1].Limit, out[n-1].Unfinished, out[n-1].Open = t.Failed, t.Limit, t.Unfinished, t.Open
-			out[n-1].Steps, out[n-1].End = append(out[n-1].Steps, t.Steps...), t.End
+			out[n-1].Steps, out[n-1].End, out[n-1].Last = append(out[n-1].Steps, t.Steps...), t.End, t.Last
 			out[n-1].Tokens, out[n-1].Requests = out[n-1].Tokens.Add(t.Tokens), append(out[n-1].Requests, t.Requests...)
 			out[n-1].Holds, out[n-1].Room, out[n-1].Compacted = t.Holds, t.Room, t.Compacted
 			continue
@@ -1200,6 +1239,9 @@ func (h *Hub) editTerminal(id string, f func(*store.Terminal)) error {
 
 // canContinue tells whether a conversation can be opened again.
 func (h *Hub) canContinue(t store.Terminal) error {
+	if t.Fresh || t.Until != "" {
+		return errSaySomething
+	}
 	if turns, err := h.Result(t.ID); err != nil || result.Supported(t.Agent) && len(turns) == 0 {
 		return errors.Join(err, errors.New("this agent stopped before its conversation began, start it over"))
 	}
@@ -1282,6 +1324,9 @@ func (h *Hub) Restart(id string, resume bool) error {
 	if err != nil {
 		return err
 	}
+	if t.Fresh || t.Until != "" {
+		return errSaySomething
+	}
 	if resume {
 		t.Prompt = "" // the conversation already has it
 		return h.relaunch(t, true)
@@ -1293,6 +1338,9 @@ func (h *Hub) Restart(id string, resume bool) error {
 	}
 	if err := h.editTerminal(id, func(x *store.Terminal) { x.StartedAt, x.SessionID = t.StartedAt, t.SessionID }); err != nil {
 		return err
+	}
+	if t.Prompt != "" {
+		h.mark(t)
 	}
 	return h.relaunch(t, false)
 }
@@ -1365,6 +1413,9 @@ func (h *Hub) SendNotes(workspaceID, terminalID string) error {
 	s, err := h.session(terminalID)
 	if err != nil {
 		return err
+	}
+	if s.Info().Status.State != status.Working {
+		h.mark(t)
 	}
 	if err := s.Send(formatNotes(notes)); err != nil {
 		return err

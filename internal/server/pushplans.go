@@ -354,9 +354,14 @@ func (p *push) usedItems(c pushConf, now time.Time) (out []item) {
 	lists := map[string][]result.Request{}
 	h.feed.mu.Lock()
 	for id, list := range h.feed.asks {
+		id, other, _ := strings.Cut(id, "/")
+		kind := kinds[id]
+		if kind != "" && other != "" {
+			kind = other
+		}
 		for _, r := range list {
-			if age := now.Sub(r.At); sources[kinds[id]] != "" && age < keptRequests {
-				lists[kinds[id]] = append(lists[kinds[id]], r)
+			if age := now.Sub(r.At); sources[kind] != "" && age < keptRequests {
+				lists[kind] = append(lists[kind], r)
 			}
 		}
 	}

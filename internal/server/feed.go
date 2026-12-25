@@ -2,10 +2,12 @@ package server
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -132,17 +134,32 @@ type workState struct {
 type usedOn struct {
 	day string
 	result.Tokens
+	agent string // if it was another one than the terminal has now
 }
 
 func newFeed() *feed {
 	return &feed{more: make(chan struct{}), last: time.Now().UnixMilli(), since: map[string]feedState{}, works: map[string]workState{}, used: map[string][]usedOn{}, asks: map[string][]result.Request{}, readAt: map[string]time.Time{}, ended: map[string]time.Time{}}
 }
 
-// count keeps what a terminal has used by day. Result calls it, which reads the
-// transcripts anyway.
-func (f *feed) count(id string, turns []result.Turn) {
+// count keeps what a terminal has used by day, also for what the user has gone
+// back behind. Result calls it, which reads the transcripts anyway.
+func (f *feed) count(id string, turns []result.Turn, gone ...spentTurn) {
 	var out []usedOn
 	var asks []result.Request
+	others := map[string][]result.Request{} // of other agents, by their kind
+	for _, g := range gone {
+		if g.Tokens != nil {
+			out = append(out, usedOn{g.End.Local().Format("2006-01-02"), *g.Tokens, g.Agent})
+		}
+		for _, r := range g.Requests {
+			r.Model = cmp.Or(r.Model, g.Model)
+			if time.Since(r.At) < keptRequests && g.Agent == "" {
+				asks = append(asks, r)
+			} else if time.Since(r.At) < keptRequests {
+				others[id+"/"+g.Agent] = append(others[id+"/"+g.Agent], r)
+			}
+		}
+	}
 	for _, t := range turns {
 		for _, r := range t.Requests {
 			if time.Since(r.At) < keptRequests {
@@ -157,25 +174,31 @@ func (f *feed) count(id string, turns []result.Turn) {
 		if at.IsZero() {
 			at = t.Start
 		}
-		if day := at.Local().Format("2006-01-02"); len(out) > 0 && out[len(out)-1].day == day {
+		if day := at.Local().Format("2006-01-02"); len(out) > 0 && out[len(out)-1].day == day && out[len(out)-1].agent == "" {
 			out[len(out)-1].Tokens = *out[len(out)-1].Tokens.Add(t.Tokens)
 		} else {
-			out = append(out, usedOn{day, *t.Tokens})
+			out = append(out, usedOn{day: day, Tokens: *t.Tokens})
 		}
 	}
 	f.mu.Lock()
+	f.dropAsks(id)
 	f.used[id], f.asks[id], f.readAt[id] = out, asks, time.Now()
+	maps.Copy(f.asks, others)
 	if len(turns) > 0 {
 		f.ended[id] = turns[len(turns)-1].End
 	}
 	f.mu.Unlock()
 }
 
+func (f *feed) dropAsks(id string) {
+	maps.DeleteFunc(f.asks, func(k string, _ []result.Request) bool { return k == id || strings.HasPrefix(k, id+"/") })
+}
+
 func (f *feed) forget(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.used, id)
-	delete(f.asks, id)
+	f.dropAsks(id)
 	delete(f.readAt, id)
 	delete(f.ended, id)
 	delete(f.since, id)
@@ -491,7 +514,7 @@ func (h *Hub) FeedState(names bool) Feed {
 	h.feed.mu.Lock()
 	for id, list := range h.feed.used {
 		for _, u := range list {
-			if key := [2]string{kinds[id], u.day}; key[0] != "" && u.day >= first {
+			if key := [2]string{cmp.Or(u.agent, kinds[id]), u.day}; kinds[id] != "" && u.day >= first {
 				sums[key] = sums[key].Add(&u.Tokens)
 			}
 		}

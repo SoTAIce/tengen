@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +25,9 @@ type ChatTurn struct {
 	result.Turn
 	Terminal string `json:"terminal"`
 	Agent    string `json:"agent"`
+	// Back tells whether the user can go back to before it: "files" if those are
+	// known as well, "talk" if not, and empty if not at all.
+	Back string `json:"back,omitempty"`
 }
 
 // Scratch in place of a repository id starts a conversation without a folder.
@@ -99,9 +101,10 @@ func (h *Hub) Chat(workspaceID string) ([]ChatTurn, error) {
 			turns = []result.Turn{{Ask: agent.WithoutNote(t.Prompt), Start: t.StartedAt}}
 		}
 		for _, turn := range turns {
-			out = append(out, ChatTurn{turn, t.ID, t.Agent})
+			out = append(out, ChatTurn{turn, t.ID, t.Agent, ""})
 		}
 	}
+	h.showBack(workspaceID, out)
 	return out, nil
 }
 
@@ -137,7 +140,7 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	if planning && (isLead(t) || !h.agents.CanPlan(m.Agent)) {
 		return errors.New("this agent cannot only plan")
 	}
-	if m.Agent != t.Agent {
+	if m.Agent != t.Agent || t.Until != "" {
 		switch {
 		case !result.Supported(t.Agent):
 			return fmt.Errorf("what %s said cannot be read, so nobody else can go on with it", t.Agent)
@@ -157,7 +160,10 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 		return err
 	}
 	dirs, about := h.more(place)
-	same := slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && t.CompactAt == t.CompactSet && (!x.Running || t.Account == h.agents.Account(t.Agent))
+	if t.Fresh {
+		return h.beginAgain(t, m, planning)
+	}
+	same := t.Until == "" && slices.Equal(dirs, t.Dirs) && m.Agent == t.Agent && m.Model == t.Model && planning == t.Planning && t.CompactAt == t.CompactSet && (!x.Running || t.Account == h.agents.Account(t.Agent))
 	if !same && x.Running && x.Status.State == status.Working || x.Compacting {
 		m.Error = ""
 		defer h.changed()
@@ -171,15 +177,19 @@ func (h *Hub) say(workspaceID string, m store.Message) error {
 	}
 	switch {
 	case same:
+		if x.Status.State != status.Working {
+			h.mark(t)
+		}
 		err := h.Send(t.ID, m.Text)
 		if err == nil && x.Status.State == status.Working {
 			h.spoke(t.ID, m.Text)
 		}
 		return err
-	case m.Agent == t.Agent:
+	case m.Agent == t.Agent && t.Until == "":
 		if err := h.canContinue(t); err != nil {
 			return err
 		}
+		h.mark(t)
 		if err := h.editTerminal(t.ID, func(t *store.Terminal) { t.Model, t.Planning, t.Planned = m.Model, planning, t.Planned || planning }); err != nil {
 			return err
 		}
@@ -282,17 +292,31 @@ func (h *Hub) SetSession(id, session string) error {
 	if h.agents.PicksSession(t.Agent) || t.Agent != "antigravity" {
 		return errors.New("this agent does not choose its conversation")
 	}
+	h.mu.Lock()
+	rewinding := h.besides.rewinding[id]
+	if rewinding {
+		h.besides.opened[id] = session // see rewindAgy
+	}
+	h.mu.Unlock()
+	if rewinding {
+		return nil
+	}
 	defer h.changed()
-	return h.editTerminal(id, func(t *store.Terminal) { t.SessionID = session })
+	return h.editTerminal(id, func(t *store.Terminal) {
+		if t.SessionID != "" && !slices.ContainsFunc(t.Forks, func(f result.Fork) bool { return f.Session == session }) {
+			t.Forks = append(t.Forks, result.Fork{Session: session, From: t.SessionID}) // which only counts if it is one
+		}
+		t.SessionID = session
+	})
 }
 
 // refreshModels asks the CLIs in the background what they offer.
 func (h *Hub) refreshModels() {
-	go func() {
-		if h.agents.RefreshModels(context.Background()) {
+	h.syncs.soon.Go(func() {
+		if h.agents.RefreshModels(h.checks) {
 			h.changed()
 		}
-	}()
+	})
 }
 
 // Answer chooses an option of the menu in which an agent waits.

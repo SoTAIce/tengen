@@ -64,7 +64,9 @@ func (k *tokens) load(id string) {
 	for in := bufio.NewScanner(f); in.Scan(); {
 		var u used
 		if json.Unmarshal(in.Bytes(), &u) == nil {
-			k.list[id], k.total[id] = append(k.list[id], u.Used), u.Total
+			if k.total[id] = u.Total; u.Tokens != (result.Tokens{}) {
+				k.list[id] = append(k.list[id], u.Used)
+			}
 			if u.Held != [2]int{} {
 				k.held[id] = u.Held
 			}
@@ -94,6 +96,18 @@ func (k *tokens) restart(id string, resume bool) {
 	defer k.mu.Unlock()
 	k.load(id)
 	k.fresh[id], k.unknown[id] = true, resume && len(k.list[id]) == 0
+}
+
+// rewound notes that an agent has less before it now, but not how much.
+func (k *tokens) rewound(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.load(id)
+	if k.held[id][0] == 0 {
+		return
+	}
+	k.held[id] = [2]int{0, k.held[id][1]}
+	k.write(id, used{result.Used{At: time.Now()}, k.total[id], k.held[id]})
 }
 
 func (k *tokens) forget(id string) {
@@ -132,6 +146,11 @@ func (k *tokens) report(id string, u AgyUsage, at time.Time) (news bool) {
 	n := result.Tokens{In: u.Now.In + u.Now.Written, Cached: u.Now.Cached, Out: u.Total - k.total[id]}
 	line := used{result.Used{At: at, Tokens: n}, u.Total, k.held[id]}
 	k.list[id], k.total[id] = append(k.list[id], line.Used), u.Total
+	k.write(id, line)
+	return true
+}
+
+func (k *tokens) write(id string, line used) {
 	raw, _ := json.Marshal(line)
 	if os.MkdirAll(k.dir, 0o700) == nil {
 		if f, err := os.OpenFile(k.path(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -139,5 +158,4 @@ func (k *tokens) report(id string, u AgyUsage, at time.Time) (news bool) {
 			f.Close()
 		}
 	}
-	return true
 }

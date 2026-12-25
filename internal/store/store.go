@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"tengen/internal/result"
 	"tengen/internal/sys"
 )
 
@@ -105,9 +106,18 @@ type Workspace struct {
 	Applied    []Applied  `json:"applied,omitempty"`    // what was accepted and not taken back
 	Undone     string     `json:"undone,omitempty"`     // the commit that took back something others have already
 	Check      *Check     `json:"check,omitempty"`
+	Rewound    *Rewound   `json:"rewound,omitempty"`  // what the user has gone back behind last
+	Back       string     `json:"back,omitempty"`     // the latest time that this happened, see Hub.GoBack
 	Archived   bool       `json:"archived,omitempty"` // put away by the user, with everything in it
 	Pinned     bool       `json:"pinned,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// Rewound tells that a part of a conversation is put away. It can come back.
+type Rewound struct {
+	At    time.Time `json:"at"`
+	Turns int       `json:"turns"` // how many requests
+	Files bool      `json:"files"` // the files went back as well
 }
 
 // Part is a piece of a task that a lead wants to give to a helper.
@@ -178,6 +188,12 @@ type Terminal struct {
 	SessionID   string     `json:"sessionId"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	StartedAt   time.Time  `json:"startedAt"` // when its current conversation began
+	// Fresh is set when the user went back to before the first message: the next
+	// one begins a new conversation. Until is the first request that does not
+	// count any more, if its CLI could not go back: another agent has to go on.
+	Fresh bool          `json:"fresh,omitempty"`
+	Until string        `json:"until,omitempty"`
+	Forks []result.Fork `json:"forks,omitempty"`
 }
 
 // Note is a review comment on one line of a diff.

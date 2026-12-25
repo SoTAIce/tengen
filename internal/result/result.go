@@ -22,6 +22,13 @@ import (
 
 // Turn is one request and the last thing the agent said about it.
 type Turn struct {
+	// ID is what the CLI calls the request. Last is that of the last request in
+	// it: more than one if some that Tengen has made are not shown as such.
+	ID   string `json:"id,omitempty"`
+	Last string `json:"-"`
+	// Gone is true for what the user has gone back behind. The model does not
+	// have it before it any more, but it was paid for.
+	Gone   bool      `json:"-"`
 	Ask    string    `json:"ask"`
 	Answer string    `json:"answer"`
 	Steps  []Step    `json:"steps,omitempty"` // what it did on the way
@@ -69,6 +76,15 @@ type Query struct {
 	Since   time.Time       // when the agent was started
 	Taken   map[string]bool // conversations that belong to other terminals
 	Ask     string          // if set, only a conversation that began with this
+	Forks   []Fork          // which conversations go on from another one
+}
+
+// Fork tells where a conversation of Antigravity came from. It writes down only
+// what is new in it.
+type Fork struct {
+	Session string `json:"session"`
+	From    string `json:"from"`
+	Before  int    `json:"before,omitempty"` // the first step that was left out, 0 if that is not known
 }
 
 // Supported tells whether transcripts of this agent can be read.
@@ -92,7 +108,7 @@ func Read(q Query) ([]Turn, string, error) {
 		spread(turns, claudeSubagents(paths[0]))
 		return turns, q.Session, err
 	case "antigravity":
-		turns, err := readAntigravity(q.Session)
+		turns, _, err := readAntigravity(q.Session, q.Forks)
 		return turns, q.Session, err
 	case "gemini":
 		dirs, _ := filepath.Glob(filepath.Join(geminiDir(), "tmp", "*"))
@@ -182,9 +198,9 @@ type talk struct {
 	known map[string][2]int // where a message is in Requests: the turn, and the place there
 }
 
-func (t *talk) ask(s string, at time.Time) {
+func (t *talk) ask(id, s string, at time.Time) {
 	if s = strings.TrimSpace(s); s != "" {
-		next := Turn{Ask: s, Start: at, End: at}
+		next := Turn{ID: id, Last: id, Ask: s, Start: at, End: at}
 		if n := len(t.turns); n > 0 {
 			next.Holds, next.Room, next.Compacted = t.turns[n-1].Holds, t.turns[n-1].Room, t.turns[n-1].Compacted
 		}
@@ -372,8 +388,10 @@ func claude(next lines) ([]Turn, error) {
 	var open []begun
 	opened := "" // the message that these belong to
 	cut := false // by the user
+	var way path
 	err := each(next, func(l struct {
 		Type, Subtype                         string
+		UUID, ParentUUID, LogicalParentUUID   string
 		CompactMetadata                       struct{ PostTokens int }
 		IsMeta, IsSidechain, IsCompactSummary bool
 		IsAPIErrorMessage                     bool
@@ -389,6 +407,9 @@ func claude(next lines) ([]Turn, error) {
 			Prompt            json.RawMessage
 		}
 	}) {
+		if l.UUID != "" && !l.IsSidechain {
+			way.add(l.UUID, cmp.Or(l.ParentUUID, l.LogicalParentUUID))
+		}
 		if u := l.Message.Usage; u != nil {
 			t.took(seen.more(l.Message.ID, u.tokens()), l.Message.ID, l.Message.Model, l.Timestamp)
 		}
@@ -413,7 +434,7 @@ func claude(next lines) ([]Turn, error) {
 			}
 		case "user": // tool results have no text
 			if !added.MatchString(s) {
-				t.ask(s, l.Timestamp)
+				t.ask(l.UUID, s, l.Timestamp)
 				cut = false
 			} else if strings.HasPrefix(s, "[Request interrupted") {
 				cut = true
@@ -470,6 +491,7 @@ func claude(next lines) ([]Turn, error) {
 			}
 		}
 	})
+	way.leave(t.turns)
 	if n := len(t.turns); n > 0 {
 		t.turns[n-1].Unfinished = cut && t.turns[n-1].Answer != ""
 		for _, o := range open {
@@ -477,6 +499,49 @@ func claude(next lines) ([]Turn, error) {
 		}
 	}
 	return t.end(), err
+}
+
+// path is how the lines of a transcript of Claude Code follow each other. When
+// the user goes back, the next one follows an earlier one, and what was between
+// them stays in the file.
+type path struct {
+	before map[string]string
+	at     map[string]int
+	last   string
+}
+
+func (p *path) add(id, before string) {
+	if p.at == nil {
+		p.before, p.at = map[string]string{}, map[string]int{}
+	}
+	if _, ok := p.at[id]; !ok {
+		p.at[id] = len(p.at)
+	}
+	p.before[id], p.last = before, id
+}
+
+// to returns the lines that lead to one of them, and the place in the file from
+// which on that is all.
+func (p *path) to(id string) (on map[string]bool, from int) {
+	on = map[string]bool{}
+	for id != "" && !on[id] {
+		at, ok := p.at[id]
+		if !ok {
+			return on, from // the beginning is not known
+		}
+		on[id], from = true, at
+		id = p.before[id]
+	}
+	return on, 0
+}
+
+func (p *path) leave(turns []Turn) {
+	on, from := p.to(p.last)
+	for i := range turns {
+		if at, ok := p.at[turns[i].ID]; ok && at >= from && !on[turns[i].ID] {
+			turns[i].Gone = true
+		}
+	}
 }
 
 func gemini(next lines) ([]Turn, error) {
@@ -526,7 +591,7 @@ func gemini(next lines) ([]Turn, error) {
 		s := text(m.Content)
 		switch {
 		case m.Type == "user" && !strings.HasPrefix(s, "<session_context>"):
-			t.ask(s, m.Timestamp)
+			t.ask("", s, m.Timestamp)
 		case m.Type == "gemini":
 			t.answer(s, false)
 			t.seen(m.Timestamp, m.Model)
@@ -544,6 +609,8 @@ type codexLine struct {
 	Payload   struct {
 		Type         string
 		ID, Cwd      string
+		TurnID       string     `json:"turn_id"`
+		Base         *codexBase `json:"history_base"`
 		Timestamp    time.Time
 		ThreadSource string `json:"thread_source"`
 		LastMessage  string `json:"last_agent_message"`
@@ -570,7 +637,7 @@ type codexLine struct {
 
 func codex(next lines) ([]Turn, error) {
 	var t talk
-	model := ""
+	model, turn := "", ""
 	var total Tokens
 	started, busy := false, false // a request, and whether what it is about is known
 	cut, was := false, false      // it ended before it was done
@@ -586,9 +653,9 @@ func codex(next lines) ([]Turn, error) {
 		t.now = l.Timestamp
 		switch p.Type {
 		case "task_started":
-			was, started, busy, cut = cut, true, false, false
+			was, started, busy, cut, turn = cut, true, false, false, p.TurnID
 		case "user_message": // how older versions wrote it
-			t.ask(text(p.Message), l.Timestamp)
+			t.ask(turn, text(p.Message), l.Timestamp)
 		case "token_count":
 			if p.Info != nil {
 				now := p.Info.Total.tokens()
@@ -622,7 +689,7 @@ func codex(next lines) ([]Turn, error) {
 				if s := text(it.Content); busy {
 					t.heard(s)
 				} else {
-					t.ask(s, l.Timestamp)
+					t.ask(cmp.Or(p.TurnID, turn), s, l.Timestamp)
 				}
 				busy = started
 			case "AgentMessage":
@@ -733,9 +800,32 @@ func discover(q Query, dir string, parse parser, begin func(Query, []byte) start
 		return nil
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	open := func(path string) ([]Turn, error) {
+		if q.Agent == "codex" {
+			return parseCodex(dir, path)
+		}
+		return parseFile(path, parse)
+	}
+	if q.Agent == "codex" && q.Session != "" && len(all) > 1 { // the user went back in it
+		turns, err := open(all[len(all)-1].path)
+		if err != nil {
+			return nil, q.Session, err
+		}
+		for _, f := range all[:len(all)-1] {
+			old, _ := open(f.path)
+			for _, t := range old {
+				if !slices.ContainsFunc(turns, func(x Turn) bool { return x.ID == t.ID && x.Start.Equal(t.Start) }) {
+					t.Gone = true
+					turns = append(turns, t)
+				}
+			}
+		}
+		slices.SortStableFunc(turns, func(a, b Turn) int { return a.Start.Compare(b.Start) })
+		return turns, q.Session, nil
+	}
 	var last []Turn
 	for _, f := range all {
-		turns, err := parseFile(f.path, parse)
+		turns, err := open(f.path)
 		if err != nil {
 			return nil, q.Session, err
 		}

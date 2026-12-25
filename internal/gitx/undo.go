@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,12 @@ import (
 
 // Tree names the state of all files in a worktree, untracked ones included.
 func Tree(dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return treeIn(ctx, dir)
+}
+
+func treeIn(ctx context.Context, dir string) (string, error) {
 	index, err := git(dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
 		return "", err
@@ -27,10 +34,10 @@ func Tree(dir string) (string, error) {
 		os.Chtimes(tmp, i.ModTime(), i.ModTime())
 	}
 	env := []string{"GIT_INDEX_FILE=" + tmp}
-	if _, err := run(dir, env, "git", "add", "-A", "."); err != nil {
+	if _, err := runIn(ctx, dir, env, "git", "add", "-A", "."); err != nil {
 		return "", err
 	}
-	out, err := run(dir, env, "git", "write-tree")
+	out, err := runIn(ctx, dir, env, "git", "write-tree")
 	return strings.TrimSpace(out), err
 }
 

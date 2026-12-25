@@ -168,7 +168,7 @@ func TestAntigravity(t *testing.T) {
 		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T07:00:09Z","model":"gemini-4-neon-high","content":"Done."}`, "",
 	}
 	at := time.Date(2026, 12, 23, 7, 0, 0, 0, time.UTC)
-	want := []Turn{{Ask: "go", Answer: "Done.", Model: "gemini-4-neon-high", Steps: []Step{{Kind: "run", Text: "go test"}, {Kind: "edit", Text: "b.txt"}}, Start: at.Add(time.Second), End: at.Add(9 * time.Second)}}
+	want := []Turn{{ID: "0", Last: "0", Ask: "go", Answer: "Done.", Model: "gemini-4-neon-high", Steps: []Step{{Kind: "run", Text: "go test"}, {Kind: "edit", Text: "b.txt"}}, Start: at.Add(time.Second), End: at.Add(9 * time.Second)}}
 	read := func(what string) {
 		t.Helper()
 		got, session, err := Read(Query{Agent: "antigravity", Session: id})

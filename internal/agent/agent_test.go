@@ -135,7 +135,7 @@ func TestAntigravitySettings(t *testing.T) {
 		}
 		return args[1]
 	}
-	if got := get("", false); got != `{"agentViewOnStart":false,"title":{"command":"tengen agy-state"}}` {
+	if got := get("", false); got != `{"agentViewOnStart":false,"altScreenMode":"never","title":{"command":"tengen agy-state"}}` {
 		t.Error(got)
 	}
 	// The user's own rules stay in force, and only our two commands are added.

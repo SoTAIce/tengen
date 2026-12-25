@@ -17,6 +17,7 @@ const DRAWINGS = {
   side: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
   panel: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>',
   back: '<path d="M10 4 6 8l4 4"/>',
+  undo: '<path d="M6 3 3 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H7"/>',
   github: '<path transform="translate(1.3 1.3) scale(.84)" stroke="none" fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>',
   plus: '<path d="M8 3.5v9M3.5 8h9"/>',
   list: '<path d="M3 4.5h10M3 8h10M3 11.5h6"/>',
@@ -144,6 +145,17 @@ function explain(s) {
     [/^it took too long$/, () => t('等了太久没有答完。', 'It took too long.')],
     [/^(stopped|the answer was closed)$/, () => t('没有答完就停了。', 'It was stopped before the answer.')],
     [/^it did not stop its work/, () => t('它没有停下手上的事，所以没压缩。', 'It did not pause its work, so nothing was summarized.')],
+    [/^this conversation has helpers, it cannot go back/, () => t('这个对话有帮手，暂时还不能退回。', 'This conversation has helpers. It cannot go back yet.')],
+    [/^it goes back to an earlier message/, () => t('正在退回，等一下。', 'It goes back right now. Wait a moment.')],
+    [/^a check is still going on/, () => t('正在检查，等检查完再退回。', 'A check is still going on. Wait until it is done.')],
+    [/^the agent is still at work, stop it first/, () => t('它还在干活，先停下它。', 'It is still at work. Stop it first.')],
+    [/^something was applied since then/, () => t('这之后的改动已经采用，要先撤销采用。', 'Something was applied since then. Take that back first.')],
+    [/^the files cannot go back/, () => t('文件退不了，只能退对话。再点一次“回到这里”。', 'The files cannot go back, only the conversation. Choose “Go back here” again.')],
+    [/^this message is not in the conversation any more/, () => t('这句话已经不在对话里了。', 'This message is not in the conversation any more.')],
+    [/^the earlier conversation is not there any more/, () => t('原来的对话记录已经被清理，恢复不了。', 'The record of the earlier conversation is gone, so it cannot come back.')],
+    [/^there is nothing to bring back/, () => t('没有可以恢复的内容。', 'There is nothing to bring back.')],
+    [/^the next message begins a new conversation here/, () => t('先在对话里说一句，它会从那里重新开始。', 'Say something in the conversation first. It begins anew with that.')],
+    [/another program is using files of this conversation/, () => t('有文件正被别的程序占用。关掉打开了这些文件的程序再试，现在什么都没有变。', 'Another program holds files of this conversation. Close it and try again. Nothing has changed.')],
     [/^an agent is still at work in this conversation/, () => t('还有 AI 在工作，先停止它。', 'An agent is still at work. Stop it first.')],
   ];
   for (const [re, say] of known) { const m = s.match(re); if (m) return say(m); }
@@ -541,13 +553,13 @@ class Pane {
     paint(this.cap, `${agentName(x.agent)} · ${stateText(x)}`);
     this.bar.hidden = x.running || !!x.login;
     if (!x.running && !x.login) {
-      const canResume = x.sessionId && (x.answer || x.unfinished || x.failed || !READABLE.includes(x.agent)) && state.agents.find((a) => a.id === x.agent)?.canResume;
+      const canResume = !x.until && x.sessionId && (x.answer || x.unfinished || x.failed || !READABLE.includes(x.agent)) && state.agents.find((a) => a.id === x.agent)?.canResume;
       const restart = (resume) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/restart`, { resume }));
-      const label = x.parent && x.answer && !x.failed && !x.unfinished ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null ? t('Tengen 重启后，这个终端已停止。', 'This terminal stopped when Tengen restarted.')
+      const over = x.fresh || x.until, label = over ? t('已退回。在对话里说下一句，它会从那里开始。', 'It went back. It goes on with what you say next in the conversation.') : x.parent && x.answer && !x.failed && !x.unfinished ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null && wsOf(x.workspaceId)?.back ? t('这个终端已停止。', 'This terminal has stopped.') : x.exitCode == null ? t('Tengen 重启后，这个终端已停止。', 'This terminal stopped when Tengen restarted.')
         : t(`进程已退出（代码 ${x.exitCode}）。`, `The process exited (code ${x.exitCode}).`);
       paint(this.bar, h('span', { className: 'g1' }, label),
         canResume ? h('button', { className: 'btn p', onclick: restart(true) }, t('继续对话', 'Resume conversation')) : '',
-        h('button', { className: 'btn', onclick: restart(false) }, t('重新开始', 'Start over')));
+        over ? '' : h('button', { className: 'btn', onclick: restart(false) }, t('重新开始', 'Start over')));
     }
     if (this.wasRunning === false && x.running) this.live = false;
     this.wasRunning = x.running;
@@ -952,21 +964,65 @@ const short = (n) => (n < 1000 ? String(n) : n < 9950 ? (n / 1000).toFixed(1) + 
 const spent = (n) => (n ? short(n.in + n.out) + ' token' : '');
 const tokenHint = (n) => (n ? t(`新输入 ${n.in.toLocaleString()}，输出 ${n.out.toLocaleString()}；另有缓存输入 ${n.cached.toLocaleString()}`, `${n.in.toLocaleString()} new input, ${n.out.toLocaleString()} output; ${n.cached.toLocaleString()} cached input besides`) : '');
 
+// backDialog goes back to before something the user has said, or without that
+// brings back what was put away.
+async function backDialog(talk, y) {
+  const { ws } = talk, at = y ? { terminal: y.terminal, turn: y.id } : {};
+  const v = await act(null, () => api('GET', `/workspaces/${ws}/back?${new URLSearchParams(at)}`));
+  if (!v) return;
+  const files = h('input', { type: 'checkbox', checked: !v.noFiles, disabled: !!v.noFiles || !y, onchange: () => draw() }), what = h('p', { style: 'margin:0' }), note = h('p', { className: 'dim', style: 'margin:0' });
+  const undo = () => v.applied && files.checked;
+  const go = (more) => api('POST', `/workspaces/${ws}/back`, { ...at, files: files.checked, stop: v.working, undo: undo(), ...more });
+  const done = () => {
+    if (y) { const { box } = talk; box.value = v.ask + (box.value ? '\n\n' + box.value : ''); box.focus(); }
+    talk.sent = null;
+    talk.follow.back();
+    talk.load();
+    return true;
+  };
+  const why = /folder itself/.test(v.noFiles) ? t('它直接在你的文件夹里工作，所以文件不会动。', 'It works in your folder itself, so the files stay as they are.') : /did not go back/.test(v.noFiles) ? t('上次只退了对话，所以文件不会动。', 'Only the conversation went back, so the files stay as they are.') : t('这句话没有存文件，只能退对话。', 'The files were not kept before this message. Only the conversation can go back.');
+  const d = dialog(y ? t('回到这句话之前？', 'Go back to before this message?') : t('恢复退回前的样子？', 'Bring back what was put away?'), [what,
+    y ? h('label', { className: 'check1' }, files, t('文件也一起退回', 'The files go back as well')) : '', note],
+  '…', async (b) => {
+    b.disabled = true; b.textContent = t('正在退回…', 'Going back…');
+    try { await go(); return done(); } catch (e) {
+      if (!/could not go back in its conversation/.test(e.message)) { b.disabled = false; draw(); toast(explain(e.message), true); return false; }
+      setTimeout(() => inWords(e.message.split(' could not go back')[0]));
+      return true;
+    }
+  }, 'back1');
+  const submit = d.querySelector('.btn.p');
+  const draw = () => {
+    const n = files.checked && v.files ? t(`（${v.files} 个文件会变）`, ` (${v.files} ${v.files > 1 ? 'files change' : 'file changes'})`) : '';
+    what.textContent = y ? t(`${v.turns > 1 ? `从这句话开始的 ${v.turns} 轮对话` : '这一轮对话'}会收起${files.checked ? `，文件回到当时的样子${n}` : ''}。这句话会放回输入框。`, `${v.turns > 1 ? `The ${v.turns} rounds from here on are` : 'This round is'} put away${files.checked ? `, and the files are as they were then${n}` : ''}. The message goes back into the box.`)
+      : t(`对话${files.checked ? `和文件${n}` : ''}回到退回之前。${v.turns ? `现在新说的 ${v.turns} 轮会收起。` : ''}`, `The conversation${files.checked ? ` and the files${n} are` : ' is'} as before you went back. ${v.turns ? `What was said since then (${v.turns}) is put away.` : ''}`);
+    note.textContent = [v.working ? t('它还在干活，会先停下。', 'It is still at work and will be stopped first.') : '', undo() ? t('这之后的改动已经采用，会先从项目里撤销。', 'What was applied since then is taken out of the project first.') : '',
+      v.noFiles ? why : files.checked ? t('依赖包等被 Git 忽略的文件不会变。', 'Files that Git ignores, such as dependencies, stay.') : '', v.turns || y ? t('之后可以恢复。', 'You can undo this.') : ''].filter(Boolean).join(t('', ' '));
+    const act1 = y ? t('退回', 'Go back') : t('恢复', 'Bring back');
+    submit.textContent = undo() ? t(`撤销采用并${act1}`, `Undo and ${act1.toLowerCase()}`) : v.working ? t(`停下并${act1}`, `Stop and ${act1.toLowerCase()}`) : act1;
+  };
+  draw();
+  // The CLI of another version, or its record, may not allow it.
+  const inWords = (name) => dialog(t(`${name} 没能退回对话`, `${name} could not go back`), [h('p', { style: 'margin:0' }, t('什么都没有改。可以换个办法：开一个新会话，把之前的对话用文字告诉它。它会忘掉读过的文件细节，需要时会再读。', 'Nothing has changed. There is another way: a new conversation that is told in words what was said before. It forgets the details of files it has read, and reads them again when it has to.'))],
+    t('用文字接上', 'Go on in words'), async (b) => !!await act(b, () => go({ text: true })) && done());
+}
+
 // tokenView shows what a conversation has used, by agent and by request.
 async function tokenView(ws) {
   const lead = leadOf(ws), crew = lead ? crewOf(lead).map(({ y }) => y) : [];
   const got = await act(null, () => Promise.all([api('GET', `/workspaces/${ws}/chat`), ...crew.map((y) => api('GET', `/terminals/${y.id}/result`).catch(() => []))]));
   if (!got) return;
   const [chat, ...helped] = got, who = [];
+  const gone = termsOf(ws).map((y) => y.spent).filter(Boolean).reduce((a, n) => tokensOf([{ tokens: a }, { tokens: n }]), null);
   for (const id of new Set(chat.map((y) => y.terminal))) { const y = state.terminals.find((z) => z.id === id); if (y) who.push({ y, turns: chat.filter((z) => z.terminal === id) }); }
   crew.forEach((y, i) => who.push({ y, turns: helped[i] }));
   const cells = (n) => (n ? [n.in, n.out, n.cached].map((k) => h('td', { title: k.toLocaleString() }, short(k))) : h('td', { colSpan: 3, className: 'dim' }, t('没有数字', 'Not known')));
-  const all = tokensOf(who.flatMap((z) => z.turns)), starts1 = chat.filter((y) => !isWake(y.ask));
+  const all = tokensOf([...who.flatMap((z) => z.turns), { tokens: gone }]), starts1 = chat.filter((y) => !isWake(y.ask));
   const asked = starts1.map((y, i) => ({ ask: y.ask, sum: tokensOf([...chat, ...helped.flat()].filter((z) => turnAt(starts1, z.start) === i)) }));
   const table = (first, rows, sum) => h('table', { className: 'tk' }, h('thead', {}, h('tr', {}, h('th', {}, first), h('th', {}, t('新输入', 'New input')), h('th', {}, t('输出', 'Output')), h('th', { className: 'dim' }, t('缓存输入', 'Cached')))), h('tbody', {}, rows), sum ? h('tfoot', {}, h('tr', {}, h('th', {}, t('合计', 'Total')), cells(sum))) : '');
   dialog(t('token 用量', 'Tokens used'), [h('div', { className: 'tks' },
     all ? h('p', { className: 'tkn' }, h('b', {}, short(all.in + all.out)), ' token', h('span', { className: 'dim' }, t('（新输入 + 输出）', ' (new input and output)'))) : '',
-    table('AI', who.map(({ y, turns }) => h('tr', {}, h('th', {}, h('span', { className: 'tkw' }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)), h('span', { className: 'dim el' }, modelLabel(y.agent, turns.findLast((z) => z.model)?.model || y.model) || agentName(y.agent)))), cells(tokensOf(turns)))), all),
+    table('AI', who.map(({ y, turns }) => h('tr', {}, h('th', {}, h('span', { className: 'tkw' }, agentIcon(y.agent), h('span', { className: 'el' }, roleName(y)), h('span', { className: 'dim el' }, modelLabel(y.agent, turns.findLast((z) => z.model)?.model || y.model) || agentName(y.agent)))), cells(tokensOf(turns)))).concat(gone ? h('tr', {}, h('th', {}, t('已退回的部分', 'What you went back behind')), cells(gone)) : []), all),
     asked.length > 1 ? table(t('每次要求', 'By request'), asked.map(({ ask, sum }) => h('tr', {}, h('th', {}, h('span', { className: 'el tkw' }, plain(ask))), cells(sum)))) : '',
     h('p', { className: 'dim' }, t('每次请求都会把之前的对话重新发一遍，服务器还存着的那部分是“缓存输入”，通常便宜得多，所以单独列出。', 'Each request sends the conversation so far again. What the service still has of it is cached input, which usually costs much less, so it stands apart.')),
     h('p', { className: 'dim' }, t('数字来自各家命令行工具自己的记录。Codex 和 Antigravity 自己建的子代理、起标题这类后台小请求没有算进去。', 'The numbers are those of the command line tools. Subagents that Codex and Antigravity start by themselves and small requests in the background, such as for titles, are not included.')))], '', null, 'wide');
@@ -1087,7 +1143,7 @@ class Round {
     if (this.live && !o.live && !talk.follow.on && !talk.open.has(this.id)) talk.open.set(this.id, true); // it is being read
     const first = this.live === undefined;
     this.live = o.live;
-    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
+    paint(this.ask, !y.ask ? '' : isWake(y.ask) ? h('p', { className: 'dim' }, /does not allow/.test(y.ask) ? t('没有得到允许，它换个办法继续', 'It was not allowed that, and goes on another way') : t('负责人看到了你和帮手说的话', 'The lead read what you said to a helper')) : bubble(y.ask, o.byLead), y.back && !talk.child && !isWake(y.ask) ? h('button', { type: 'button', className: 'bk', title: t('回到说这句话之前，对话和文件一起', 'Back to before this message, the conversation and the files'), onclick: () => backDialog(talk, y) }, icon('undo'), t('回到这里', 'Go back here')) : '', o.plan ? h('details', {}, h('summary', {}, icon('chev'), t('你同意的分工', 'The plan you approved')), h('div', { className: 'plan' }, markdown(o.plan, h))) : '',
       o.brief ? h('details', {}, h('summary', {}, icon('chev'), t('团队简报', 'Team brief')), h('div', { className: 'plan' }, markdown(o.brief[0], h), o.brief[1] ? [h('h4', {}, t('怎样算完成', 'Done when')), markdown(o.brief[1], h)] : '')) : '',
       o.recalled ? h('button', { type: 'button', className: 'recalled dim', title: t('查看项目记录', 'See the project record'), onclick: () => recordView(repoOf(wsOf(talk.ws))) }, icon('list'), t(`带上了项目记录（最近 ${o.recalled} 条）`, `Was told the project record (latest ${o.recalled})`)) : '');
     const steps = (y.steps || []).filter((p) => p.kind !== 'team'), did = steps.filter((p) => p.kind !== 'say' && p.kind !== 'you');
@@ -1489,7 +1545,7 @@ class Talk {
   // track loads the conversation again when something has happened to it.
   track(x) {
     const s = x ? look(x) : 'stopped';
-    const news = JSON.stringify([x?.id, s, x?.answer, placesOf(wsOf(this.ws)).map((w) => [w.id, w.accepted, w.applied?.length]), x?.halted, x?.queued, x?.log?.length, x?.failed, x?.compacting]);
+    const news = JSON.stringify([x?.id, s, x?.answer, placesOf(wsOf(this.ws)).map((w) => [w.id, w.accepted, w.applied?.length]), x?.halted, x?.queued, x?.log?.length, x?.failed, x?.compacting, wsOf(this.ws)?.back]);
     if (news === this.news) return;
     this.news = news;
     this.since = Date.now();
@@ -1595,7 +1651,7 @@ class Talk {
     if (this.sent?.mid && s !== 'working' && Date.now() - this.since > 12000) this.sent = null;
     const answered = !!last?.answer && !this.sent;
     // Without an answer the terminal shows why: a sign-in, a question or an error.
-    const lost = !this.sent && !x.halted && !last?.failed && this.turns != null && !answered && ['done', 'idle', 'error', 'stopped'].includes(s) && Date.now() - this.since > 4000;
+    const lost = !this.sent && !x.fresh && !x.halted && !last?.failed && this.turns != null && !answered && ['done', 'idle', 'error', 'stopped'].includes(s) && Date.now() - this.since > 4000;
     const menu = s === 'blocked' && !planning && x.menu; // it can be answered with buttons
     let term = (s === 'blocked' && !planning || lost) && !menu;
     // A menu can be read a moment after the agent has stopped. Until then the
@@ -1622,9 +1678,12 @@ class Talk {
       const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, tokens: tokensOf([y, ...helped.filter((z) => turnAt(turns, z.start) === i)]), byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
       return [['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x), x.compacting], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)], ...asides];
     });
+    // What the user went back behind, where it was.
+    const back = !this.child && w.rewound;
+    if (back) entries.splice(entries.findLastIndex(([k]) => k === 't' + (turns.filter((y) => ms(y.start) < ms(back.at)).length - 1) || /^a/.test(k) && ms(k.slice(1)) < ms(back.at)) + 1, 0, ['back', back.at + back.turns + lang, () => h('p', { className: 'dim bk1' }, icon('undo'), back.turns ? t(`已退回，收起了 ${back.turns} 轮`, `Went back, ${back.turns} ${back.turns > 1 ? 'rounds' : 'round'} put away`) : t('已恢复，收起了几处文件改动', 'Brought back, some changes to files are put away'), ' · ', h('button', { type: 'button', className: 'link1', onclick: () => backDialog(this) }, t('恢复', 'Undo')))]);
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
-    if (this.turns && !turns.length && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
+    if (this.turns && !turns.length && !back && s !== 'blocked') say('none', t('还没有对话。', 'Nothing said yet.'));
     if (x.planning && !this.child && !this.sent && turns.at(-1)?.answer && ['done', 'idle', 'stopped'].includes(s)) entries.push(['ready', lang, () => h('div', { className: 'ready' }, icon('plan'),
       h('span', { className: 'g1' }, h('b', {}, t('这是计划，还没有开始做。', 'This is the plan. Work has not started.')), ' ', h('span', { className: 'dim' }, t('想调整，直接在下面说。', 'To adjust it, just say so below.'))),
       h('button', { type: 'button', className: 'btn p', onclick: (e) => act(e.currentTarget, () => this.approve()) }, t('同意，开始做', 'Approve and start')))]);
@@ -1665,7 +1724,7 @@ class Talk {
     if (this.foot.hidden) return;
     this.drawCalls(x, crew);
     const working = s === 'working', name = roleName(x), lead = topOf(x), team = !!lead.team?.length;
-    const stuck = s === 'blocked' && !menu || !this.child && !this.turns?.length && !x.running;
+    const stuck = s === 'blocked' && !menu || !this.child && !this.turns?.length && !x.running && !x.fresh;
     this.box.text.disabled = stuck && !typed;
     const later = x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'it reads this when its current work is done') : t('它做完这一步就会看到', 'it reads this after its current step');
     this.box.ghost.place(s === 'blocked' ? (planning ? t('先确认上面的分工', 'Decide on the plan above first') : atLead ? t('在负责人的会话里决定', 'Decide in the conversation of the lead') : there && !menu ? t('先回答右边的提示', 'Answer on the right first') : t('先处理上面的提示', 'Deal with the message above first'))
