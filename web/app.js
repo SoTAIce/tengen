@@ -133,6 +133,17 @@ function explain(s) {
     [/^the token of the dashboard has characters/, () => t('口令里有不能用的字符，检查是不是多复制了内容。', 'The token has characters that cannot be in it. Check what you copied.')],
     [/^this folder belongs to Tengen itself/, () => t('这是 Tengen 自己存数据的文件夹，请换一个。', 'Tengen keeps its own data in this folder. Choose another one.')],
     [/^this folder is inside of a repository/, () => t('这个文件夹在一个 Git 仓库里面，请换一个。', 'This folder is inside of a Git repository. Choose another one.')],
+    [/^resolve the conflict markers in (.*) first/, (m) => t(`${m[1]} 里还有没解决的合并冲突，所以没有采用。让 AI 解决冲突再采用。`, `${m[1]} still has conflict markers from a merge, so nothing was applied. Let the agent resolve them first.`)],
+    [/^the agent waits for an answer first|^this helper waits for a permission/, () => t('它在等你回答，先处理那个提示。', 'It waits for your answer. Deal with that first.')],
+    [/^it waits for the answer of its lead/, () => t('它在等负责人回答，稍后再压缩。', 'It waits for the answer of its lead. Try again later.')],
+    [/^it still answers (another question like this|a question beside)/, () => t('它还在回答上一个“顺便问”，等它答完。', 'It still answers your last question on the side.')],
+    [/^its context is being summarized/, () => t('正在压缩它的上下文，等一下再说。', 'Its context is being summarized. Wait a moment.')],
+    [/^its conversation has not begun yet|^this agent stopped before its conversation began/, () => t('它还没开始说话，过一会儿再试。', 'Its conversation has not begun yet. Try again in a moment.')],
+    [/^there was nothing to summarize/, () => t('内容还太少，不用压缩。', 'There is too little to summarize yet.')],
+    [/^this version of (the agent|Codex)/, () => t('这个版本的命令行工具还不支持顺便问，请在“设置 → AI 工具”里更新。', 'This version of the command line tool cannot answer on the side. Update it in the settings.')],
+    [/^it took too long$/, () => t('等了太久没有答完。', 'It took too long.')],
+    [/^(stopped|the answer was closed)$/, () => t('没有答完就停了。', 'It was stopped before the answer.')],
+    [/^it did not stop its work/, () => t('它没有停下手上的事，所以没压缩。', 'It did not pause its work, so nothing was summarized.')],
     [/^an agent is still at work in this conversation/, () => t('还有 AI 在工作，先停止它。', 'An agent is still at work. Stop it first.')],
   ];
   for (const [re, say] of known) { const m = s.match(re); if (m) return say(m); }
@@ -293,7 +304,9 @@ const goal = (w) => (repoOf(w)?.folder ? t('原文件夹', 'the folder') : w.bas
 const agentName = (id) => (id === 'shell' ? t('终端', 'Shell') : id === 'gemini' ? 'Gemini CLI' : state.agents.find((a) => a.id === id)?.name || id);
 // A delegated agent is stopped once it has answered.
 // While the lead decides on a permission, nobody waits for the user.
-const look = (x) => (x.judge === 'lead' ? 'working' : x.running || x.exitCode != null ? x.status.state : x.answer ? 'done' : 'stopped');
+const look = (x) => (x.judge === 'lead' ? 'working' : x.running || x.exitCode != null ? x.status.state : x.failed ? 'error' : x.answer && !x.unfinished ? 'done' : 'stopped');
+// slow says what is known about one that works but does not get on.
+const slow = (x) => (!x.stuck || look(x) !== 'working' ? '' : x.stuck.times ? t(`连续 ${x.stuck.times} 次做同一件事`, `Did the same ${x.stuck.times} times`) : t(`${Math.max(1, Math.floor((Date.now() - ms(x.stuck.since)) / 60000))} 分钟没有新进展`, `Nothing new for ${Math.max(1, Math.floor((Date.now() - ms(x.stuck.since)) / 60000))} min`)) + (x.stuck?.on && look(x) === 'working' ? (lang === 'zh' ? '：' : ': ') + x.stuck.on : '');
 const rank = { blocked: 5, error: 4, working: 3, done: 2, idle: 1, stopped: 0 };
 const overall = (list) => list.map(look).sort((a, b) => rank[b] - rank[a])[0] || 'stopped';
 const mark = (s, label, agent = '') => { const el = s === 'working' ? h('span', { className: 'stones ' + agent, 'aria-hidden': 'true' }, [0, 1, 2, 3].map((i) => h('i', { style: `--i:${i}` }))) : icon(s, 's ' + s); if (label) { el.removeAttribute('aria-hidden'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', label); el.title = label; } return el; };
@@ -348,9 +361,10 @@ function announce(before) {
   const old = new Map(before.terminals.map((x) => [x.id, x]));
   for (const x of unread) {
     const was = old.get(x.id);
-    if ((was?.unread && look(was) === look(x)) || x.judge === 'lead' || isVisible(x.id) || mode === 'wait' && !['blocked', 'error'].includes(look(x))) continue;
+    if ((was?.unread && look(was) === look(x) && !was.stuck === !x.stuck) || x.judge === 'lead' || isVisible(x.id) || mode === 'wait' && !['blocked', 'error'].includes(look(x)) && !x.stuck) continue;
     const w = wsOf(x.workspaceId);
-    notify(x.id, `${stateText(x)} · ${w?.name || ''}`, (look(x) === 'done' ? x.answer : saidBy(x)) || agentName(x.agent));
+    const late = slow(x);
+    notify(x.id, `${late ? t('很久没有动静', 'No progress') : x.limit ? t('额度用完了', 'Plan used up') : stateText(x)} · ${w?.name || ''}`, late || (look(x) === 'done' ? x.answer : saidBy(x)) || agentName(x.agent));
   }
 }
 // Notifications: all, only when something waits for the user, or none. The
@@ -527,9 +541,9 @@ class Pane {
     paint(this.cap, `${agentName(x.agent)} · ${stateText(x)}`);
     this.bar.hidden = x.running || !!x.login;
     if (!x.running && !x.login) {
-      const canResume = x.sessionId && (x.answer || !READABLE.includes(x.agent)) && state.agents.find((a) => a.id === x.agent)?.canResume;
+      const canResume = x.sessionId && (x.answer || x.unfinished || x.failed || !READABLE.includes(x.agent)) && state.agents.find((a) => a.id === x.agent)?.canResume;
       const restart = (resume) => (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/restart`, { resume }));
-      const label = x.parent && x.answer ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null ? t('Tengen 重启后，这个终端已停止。', 'This terminal stopped when Tengen restarted.')
+      const label = x.parent && x.answer && !x.failed && !x.unfinished ? t('它已交回结果。', 'It has handed in its result.') : x.exitCode == null ? t('Tengen 重启后，这个终端已停止。', 'This terminal stopped when Tengen restarted.')
         : t(`进程已退出（代码 ${x.exitCode}）。`, `The process exited (code ${x.exitCode}).`);
       paint(this.bar, h('span', { className: 'g1' }, label),
         canResume ? h('button', { className: 'btn p', onclick: restart(true) }, t('继续对话', 'Resume conversation')) : '',
@@ -816,12 +830,20 @@ class Mention {
     text.addEventListener('keydown', (e) => {
       if (!this.open || e.isComposing || e.keyCode === 229) return;
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (step) { this.now = (this.now + step + this.list.length) % this.list.length; this.draw(); } else if (e.key === 'Enter' && !e.shiftKey || e.key === 'Tab') this.pick(this.list[this.now]); else if (e.key === 'Escape') this.close(); else return;
+      if (step) { this.now = (this.now + step + this.list.length) % this.list.length; this.draw(); } else if (e.key === 'Enter' && this.list[this.now].name && !this.list[this.now].more && this.word.slice(1).toLowerCase() === this.list[this.now].name) return this.close(); else if (e.key === 'Enter' && !e.shiftKey || e.key === 'Tab') this.pick(this.list[this.now]); else if (e.key === 'Escape') this.close(); else return;
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
   }
   look() {
+    const orders = this.box.orders?.() || [], o = orders.length && this.box.text.value.match(/^[/／](\w*)$/);
+    if (o) {
+      this.list = orders.filter((p) => p.name.startsWith(o[1].toLowerCase()));
+      this.word = o[0];
+      if (!this.list.length) return this.close();
+      this.now = 0;
+      return this.draw();
+    }
     const { text } = this.box, m = this.box.people && text.value.slice(0, text.selectionStart).match(/(^|[^\w.])([@＠]([^\s@＠]{0,24}))$/); // not in an address, but Chinese has no space before it
     const word = (m?.[3] || '').toLowerCase(), all = m ? this.box.people(word) : [];
     // The beginning of a name counts more than that of a later word in it, and
@@ -836,12 +858,20 @@ class Mention {
   draw() {
     if (!this.open) this.el.showPopover();
     this.open = true;
-    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member ? '' : roomMark(p.agent))));
+    paint(this.el, this.list.map((p, i) => h('button', { type: 'button', role: 'option', 'aria-selected': String(i === this.now), onpointerdown: (e) => { e.preventDefault(); this.pick(p); } }, p.name ? '' : agentIcon(p.agent), h('b', { className: 'el' }, p.label), h('span', { className: 'dim el g1' }, p.hint || ''), p.member || p.name ? '' : roomMark(p.agent))), this.list[0].name ? h('p', { className: 'dim atn' }, t(`其他 / 命令会原样交给 ${agentName(this.list[0].agent)}`, `Other / commands go to ${agentName(this.list[0].agent)} as they are`)) : '');
     const box = this.box.el.getBoundingClientRect(), [top, bottom] = caretLine(this.box.text), up = top > Math.min(330, innerHeight - bottom);
     Object.assign(this.el.style, { left: box.left + 6 + 'px', maxWidth: box.width - 12 + 'px', top: up ? 'auto' : bottom + 6 + 'px', bottom: up ? innerHeight - top + 6 + 'px' : 'auto' });
   }
   close() { if (this.open && this.el.isConnected) this.el.hidePopover(); this.open = false; }
   pick(p) {
+    if (p.name) {
+      this.box.text.value = '/' + p.name + (p.more ? ' ' : '');
+      this.close();
+      this.box.grow();
+      this.box.text.dispatchEvent(new Event('input'));
+      this.close(); // it is written in full now
+      return this.box.focus();
+    }
     const { text } = this.box, end = text.selectionStart, from = end - this.word.length;
     // At the beginning it says who the message is for. Further on, or where
     // several can be named, it stays in the text.
@@ -946,9 +976,11 @@ async function tokenView(ws) {
 function atWork(x) {
   const s = look(x), step = talks.get(x.parent ? x.id : x.workspaceId)?.turns?.at(-1)?.steps?.at(-1);
   if (s === 'blocked') { const about = x.menu && readMenu(x.menu, x.status.msg)?.about; return { s, text: stateText(x) + (about ? (lang === 'zh' ? '：' : ': ') + about : ''), about }; }
+  if (x.compacting) return { s: 'working', text: t('正在压缩上下文', 'Summarizes its context') };
+  if (slow(x)) return { s, text: slow(x), slow: true };
   if (x.judge === 'lead') return { s: 'asking', text: [stateText(x), x.menu && readMenu(x.menu, x.status.msg)?.about].filter(Boolean).join(lang === 'zh' ? '：' : ': ') };
   if (x.question) return { s: 'asking', text: t('等负责人回答', 'Waits for the lead'), about: x.question };
-  if (s !== 'working') return { s, text: s === 'error' ? x.status.msg || stateText(x) : s === 'done' ? x.answer || stateText(x) : stateText(x) };
+  if (s !== 'working') return { s, text: s === 'error' ? (x.limit ? t('额度用完了', 'Its plan is used up') : x.failed || x.status.msg) || stateText(x) : s === 'done' ? x.answer || stateText(x) : stateText(x) };
   const out = helpersOf(x).filter((y) => ['working', 'blocked'].includes(look(y))).length;
   if (out && step?.kind === 'team' && /\bwait\b/.test(step.text)) return { s: 'waiting', text: t(`等 ${out} 个帮手`, `Waits for ${out} helper(s)`) };
   if (step?.kind === 'say') return { s, text: step.text };
@@ -1066,7 +1098,7 @@ class Round {
     const settled = rows.findLastIndex((r, n) => r.steps && n !== going);
     const added = keep(this.rows, rows.map((r, n) => {
       const age = n === going ? 'live' : o.live && n === settled ? 'recent' : 'past';
-      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed'].includes(r.kind) && !r.mine ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live))))];
+      return [r.id, JSON.stringify([r, age, r.steps ? 0 : (r.who || []).map((id) => state.terminals.find((z) => z.id === id)?.name), o.live && look(x), lang]), (node) => (r.steps ? (node?.unit || new Part(this, this.id + '/' + r.id)).draw(r, age, y.start, x.agent) : h('div', { className: 'row' + (['done', 'failed'].includes(r.kind) && !r.mine || /^compact/.test(r.kind) && (r.mine || !r.who?.[0]) ? ' keep' : '') }, h('div', {}, eventRow(r, y, x, o.live))))];
     }));
     if (!first) talk.follow.news(added);
     const hide = o.live ? Math.max(0, rows.length - 8) : 0, early = hide > 1 ? hide : 0;
@@ -1080,18 +1112,19 @@ class Round {
     paint(this.label, o.fresh ? t('已发送', 'Sent') : o.live ? [t('已用 ', 'Working for '), timer(y.start), o.tokens ? ' · ' + spent(o.tokens) : ''] : [ms(y.end) > ms(y.start) ? t('用时 ', 'Took ') + span(ms(y.end) - ms(y.start)) : '', did.length ? t(`${did.length} 步`, `${did.length} step${did.length > 1 ? 's' : ''}`) : '', helpers ? t(`${helpers} 个帮手`, `${helpers} helper${helpers > 1 ? 's' : ''}`) : '', spent(o.tokens)].filter(Boolean).join(' · ') || t('过程', 'What it did'));
     this.unfold();
     const kids = o.live && x.status.children;
-    setFold(this.tail, o.live && (going < 0 || kids));
+    setFold(this.tail, o.live && (going < 0 || kids || now.slow));
     if (o.live) {
-      this.now.classList.toggle('need', now.s === 'blocked');
+      this.now.classList.toggle('need', now.s === 'blocked' || !!now.slow);
       paint(this.sig, now.s === 'working' ? mark('working', '', x.agent) : mark(now.s === 'blocked' ? 'blocked' : 'idle'));
-      swap(this.what, now.s === 'working' ? (o.fresh || going < 0 ? x.status.msg || t('工作中', 'Working') : t('同时在工作', 'Also at work')) : now.s === 'blocked' ? stateText(x) : now.text);
+      swap(this.what, now.slow || x.compacting ? now.text : now.s === 'working' ? (o.fresh || going < 0 ? x.status.msg || t('工作中', 'Working') : t('同时在工作', 'Also at work')) : now.s === 'blocked' ? stateText(x) : now.text);
       this.extra.textContent = kids ? t(`${kids} 个子代理`, `${kids} subagent${kids > 1 ? 's' : ''}`) : '';
     }
     const by = () => h('div', { className: 'by' }, h('span', {}, agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '')), y.end ? h('span', {}, when(y.end)) : '', button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(y.answer), t('已复制', 'Copied'))));
     // The lead of a team ends with a report. What it says before that is none.
     const report = helpers > 0 && !x.parent && !y.unfinished && !o.busy;
-    const cut = () => h('div', { className: 'cut1' }, h('span', { className: 'dim' }, t('它停在这里，还没有给出最终答复。', 'It stopped here and has not given its final answer.')), h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => talk.say(t('请从停下的地方继续，做完后给我最终答复。', 'Go on where you stopped, and give me the final answer when it is done.'))) }, t('让它继续', 'Let it go on')));
-    keep(this.out, o.live ? [] : y.unfinished && o.end ? [['cut', y.answer + lang, () => h('div', { className: 'an' }, y.answer ? markdown(y.answer, h) : '', cut())]] : y.answer ? [['an', y.answer + report + lang, () => { const md = markdown(y.answer, h); [...md.children].forEach((c, k) => c.style.setProperty('--k', Math.min(k, 6))); return h('div', { className: report ? 'an rep1' : 'an' }, report ? h('h2', {}, t('任务报告', 'Report')) : '', md, by()); }]]
+    const cont = () => h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => talk.say(t('请从停下的地方继续，做完后给我最终答复。', 'Go on where you stopped, and give me the final answer when it is done.'))) }, t('让它继续', 'Let it go on'));
+    const cut = () => h('div', { className: 'cut1' }, h('span', { className: 'dim' }, t('它停在这里，还没有给出最终答复。', 'It stopped here and has not given its final answer.')), cont());
+    keep(this.out, o.live ? [] : y.failed ? [['bad', y.failed + y.limit + o.end + y.answer + lang, () => h('div', { className: 'an' }, y.answer ? markdown(y.answer, h) : '', h('div', { className: 'cut1' }, h('span', {}, h('span', { className: 'red' }, y.limit ? t('额度用完了，没有做完。', 'Its plan is used up, so this is not finished.') : t('出错了，没有做完。', 'It failed, so this is not finished.')), ' ', h('span', { className: 'dim' }, y.failed)), o.end ? cont() : ''))]] : y.unfinished && o.end ? [['cut', y.answer + lang, () => h('div', { className: 'an' }, y.answer ? markdown(y.answer, h) : '', cut())]] : y.answer ? [['an', y.answer + report + lang, () => { const md = markdown(y.answer, h); [...md.children].forEach((c, k) => c.style.setProperty('--k', Math.min(k, 6))); return h('div', { className: report ? 'an rep1' : 'an' }, report ? h('h2', {}, t('任务报告', 'Report')) : '', md, by()); }]]
       : [['no', String(o.halted) + o.end + lang, () => h('p', { className: 'dim' }, o.end && o.halted ? t('你停止了这次回答。', 'You stopped this answer.') : o.end ? '' : t('没有回答。', 'No answer.'))]]);
     return this.el;
   }
@@ -1104,14 +1137,23 @@ function eventRow(r, y, x, live) {
   const who = (r.who || []).map((id) => state.terminals.find((z) => z.id === id)).filter(Boolean), gut = h('span', { className: 'gut' }, offset(r.at, y.start)), colon = lang === 'zh' ? '：' : ': ';
   const line = (cls, ...kids) => h('div', { className: 'evr ' + cls }, gut, h('span', { className: 'evb' }, kids));
   const text = (cls = '') => (r.text ? h('span', { className: 'el evt ' + cls, title: r.text }, r.text) : '');
+  const boss = x.parent && (state.terminals.find((z) => z.id === x.parent) || { agent: 'claude' });
+  if (r.kind === 'heard' && boss?.log?.some((e) => e.kind === 'tell' && e.helper === x.id && sameText(e.text, r.text))) return bubble(r.text, boss);
   if (r.kind === 'heard') return bubble(r.text, '', x.parent ? t('已送达', 'Delivered') : '');
   const ruled = { allow: t('你允许了', 'You allowed'), always: t('你以后都允许', 'You always allow'), deny: t('你拒绝了', 'You denied'), answer: t('你回答了', 'You answered'), auto: t('自动允许了', 'Allowed by itself'), 'lead-allow': t('负责人允许了', 'The lead allowed'), 'lead-deny': t('负责人拒绝了', 'The lead denied') }[r.kind];
   if (ruled) return line('rc1', icon(/deny$/.test(r.kind) ? 'x' : 'kept'), h('span', { className: 'dim' }, ruled), r.kind === 'answer' ? text() : h('code', { className: 'el', title: r.text }, r.text));
+  if (r.kind === 'compact') {
+    const [from, to] = r.text.split(' ').map(Number);
+    return line('', who.length && !r.mine ? who.map(chip) : '', h('span', { className: 'dim' }, t('上下文压缩好了', 'Context summarized') + (from && to && to < from ? ` ${short(from)} → ${short(to)}` : '')));
+  }
+  if (r.kind === 'compact-failed') return line('', who.length && !r.mine ? who.map(chip) : '', h('span', { className: 'dim' }, t('没有压缩上下文', 'Context not summarized') + colon + explain(r.text)));
   if (r.mine) {
     const lead = state.terminals.find((z) => z.id === x.parent) || { agent: 'claude' };
     if (r.kind === 'you') return bubble(r.text, '', !live ? t('它没有读到这句', 'It did not read this') : x.agent === 'antigravity' ? t('它做完手上的事就会看到', 'It reads this when its current work is done') : t('它做完这一步就会看到', 'It reads this after its current step'));
     if (r.kind === 'you-reply') return bubble(r.text);
     if (r.kind === 'reply' || r.kind === 'more') return bubble(r.text, lead);
+    if (r.kind === 'tell') return bubble(r.text, lead, !live ? t('它没有读到这句', 'It did not read this') : t('它做完这一步就会看到', 'It reads this after its current step'));
+    if (r.kind === 'stop') return line('', h('span', {}, t('负责人叫停了它', 'The lead stopped it') + (r.text ? colon : '')), text('dim'));
     if (r.kind === 'ask') return line(live && x.question ? 'wait1' : '', h('span', {}, t('问负责人', 'Asks the lead') + colon), h('b', { className: 'el', title: r.text }, r.text));
     return line('', h('span', {}, t('负责人取回了文件', 'The lead took the files')), text('dim'));
   }
@@ -1128,7 +1170,9 @@ function eventRow(r, y, x, live) {
     case 'model': { const [name, why] = chosen(r.text); return line('', chips, t('换成 ', 'goes on with ') + name, h('span', { className: 'el dim' }, why)); }
     case 'ask': return line('ask1' + (r.reply ? ' ok' : ''), chips, h('span', {}, t('提问', 'asks') + colon), text(), r.reply ? h('span', { className: 'el re1', title: r.reply }, (r.byUser ? t('你答', 'You') : t('答', 'Answer')) + colon + r.reply) : '');
     case 'done': { const el = line('res', chips, t('交回结果', 'reports'), text()); el.append(took()); return el; }
-    case 'failed': return r.text === 'The user has stopped it' ? line('', t('你停止了', 'You stopped'), chips) : r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, t('没有完成', 'did not finish'), text());
+    case 'failed': return r.text === 'The user has stopped it' ? line('', t('你停止了', 'You stopped'), chips) : r.text === 'Tengen was closed while it worked' ? line('bad1', chips, t('工作时 Tengen 被关闭了，还没有交接', 'had not finished when Tengen was closed')) : line('bad1', chips, r.with === 'limit' ? t('额度用完了，没有做完', 'ran out of its plan') : t('没有完成', 'did not finish'), text());
+    case 'tell': return line('', t('告诉', 'Told'), chips, colon, text());
+    case 'stop': return line('', t('叫停了', 'Stopped'), chips, r.text ? colon : '', text('dim'));
     case 'merge': return line('', t('取回', 'Took over'), chips, t('的文件', 'files') + colon, text('dim'));
     case 'decide-allow': case 'decide-deny': return line('', r.kind === 'decide-deny' ? t('没有批准', 'Denied') : t('批准', 'Allowed'), chips, h('code', { className: 'el', title: r.text }, r.text));
     case 'you': return line('', t('你对', 'You to'), chips, (lang === 'zh' ? '说' : '') + colon, text());
@@ -1321,6 +1365,7 @@ class Talk {
     this.box = new Box(() => this.send(), 1);
     this.box.words = () => this.words();
     this.box.people = (word) => this.people(word);
+    this.box.orders = () => ordersOf(this.x);
     this.write = fold(true, this.box.el);
     this.foot = h('div', { className: 'cp' + (this.child ? ' slim' : '') }, this.calls, this.queue, this.asks, this.write);
     this.chat = h('div', { className: 'face chat' }, wrap, this.foot);
@@ -1375,6 +1420,14 @@ class Talk {
 
   async send() {
     let { to, text } = this.box.letter;
+    const order = text.match(/^[/／](btw|compact)(?=\s|$)\s*([\s\S]*)$/i), whom = to?.member ? state.terminals.find((z) => z.id === to.member) : to ? null : this.x;
+    if (order && whom && ordersOf(whom).length) {
+      const [, name, rest] = order;
+      if (name.toLowerCase() === 'btw' && !rest.trim()) return toast(t('在 /btw 后面写上要问的话', 'Write your question behind /btw'), true);
+      if (await act(null, () => (name.toLowerCase() === 'btw' ? askBeside(whom, rest.trim()) : compact(whom, rest.trim())))) { this.box.value = ''; this.box.address(null); this.follow.back(); if (whom !== this.x && whom.parent) openHelper(whom.id); render(); }
+      return;
+    }
+    if (/^／\w/.test(text)) text = '/' + text.slice(1);
     const named = mentioned(text, this.people('*'));
     // With more than one name the lead hands out the parts.
     if (!this.child && named.length + !!to > 1 || !to && named.length) { text = (to ? `@${handle(to)} ` : '') + text; to = null; if (!this.child) {
@@ -1436,7 +1489,7 @@ class Talk {
   // track loads the conversation again when something has happened to it.
   track(x) {
     const s = x ? look(x) : 'stopped';
-    const news = JSON.stringify([x?.id, s, x?.answer, placesOf(wsOf(this.ws)).map((w) => [w.id, w.accepted, w.applied?.length]), x?.halted, x?.queued, x?.log?.length]);
+    const news = JSON.stringify([x?.id, s, x?.answer, placesOf(wsOf(this.ws)).map((w) => [w.id, w.accepted, w.applied?.length]), x?.halted, x?.queued, x?.log?.length, x?.failed, x?.compacting]);
     if (news === this.news) return;
     this.news = news;
     this.since = Date.now();
@@ -1542,7 +1595,7 @@ class Talk {
     if (this.sent?.mid && s !== 'working' && Date.now() - this.since > 12000) this.sent = null;
     const answered = !!last?.answer && !this.sent;
     // Without an answer the terminal shows why: a sign-in, a question or an error.
-    const lost = !this.sent && !x.halted && this.turns != null && !answered && ['done', 'idle', 'error', 'stopped'].includes(s) && Date.now() - this.since > 4000;
+    const lost = !this.sent && !x.halted && !last?.failed && this.turns != null && !answered && ['done', 'idle', 'error', 'stopped'].includes(s) && Date.now() - this.since > 4000;
     const menu = s === 'blocked' && !planning && x.menu; // it can be answered with buttons
     let term = (s === 'blocked' && !planning || lost) && !menu;
     // A menu can be read a moment after the agent has stopped. Until then the
@@ -1564,10 +1617,10 @@ class Talk {
     const parent = this.child && state.terminals.find((z) => z.id === x.parent), boss = parent && { agent: parent.agent, parent: parent.parent, name: parent.name }, asked = this.child ? this.told(x).filter((e) => e.kind === 'you-more' || e.kind === 'you') : [];
     // What helpers used belongs to the request for which they worked.
     const helped = this.child ? [] : crewOf(x).flatMap(({ y }) => talks.get(y.id)?.turns || []);
-    const entries = turns.map((y, i) => {
-      const end = i === n, live = end && (fresh || s === 'working' || s === 'blocked');
+    const beside1 = [...(x.asides || []), ...(x.asking ? [x.asking] : [])], entries = turns.flatMap((y, i) => {
+      const end = i === n, asides = beside1.filter((a) => turnAt(turns, a.at) === i).map((a) => ['a' + a.at, JSON.stringify([a, a === x.asking, lang]), () => asideCard(a, x)]), live = end && (fresh || s === 'working' || s === 'blocked');
       const o = { end, live, fresh: end && fresh, halted: end && !!x.halted, busy: end && !this.child && crewOf(x).some(({ y: z }) => ['working', 'blocked'].includes(look(z))), events: events[i], plan: i === planAt && x.plan, brief: i === briefAt && [x.brief, x.doneWhen], recalled: !i && !this.child && termsOf(this.ws).find((z) => z.recalled)?.recalled, pending: live && this.sent?.mid && this.sent.text, tokens: tokensOf([y, ...helped.filter((z) => turnAt(turns, z.start) === i)]), byLead: boss && !(i && asked.some((e) => sameText(y.ask, e.text))) && !(end && fresh) && boss };
-      return ['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x)], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)];
+      return [['t' + i, JSON.stringify([y, o, live && [s, x.status, x.question, atWork(x), x.compacting], lang]), (node) => (node?.round || new Round(this)).draw(y, i, o)], ...asides];
     });
     const place = there ? t('右边', 'on the right') : t('下面', 'below');
     const say = (key, text, cls = 'dim') => entries.push([key, text, () => h('p', { className: cls }, text)]);
@@ -1619,14 +1672,16 @@ class Talk {
       : x.question ? t('替负责人回答它', 'Answer it in place of the lead') : crew && working ? t(`对${gap(name)}说，${later}`, `Tell ${name}, ${later}`) : this.child ? t(`直接对${gap(name)}说，${team ? '负责人也会知道' : '让它接着做'}`, `Tell ${name}${team ? ', the lead gets to know it' : ' what to do next'}`) : t('接着说，Shift + Enter 换行', 'Go on. Shift + Enter for a new line'));
     this.box.text.setAttribute('aria-label', this.child ? t(`对${gap(name)}说`, `Message to ${name}`) : t('消息', 'Message'));
     this.box.ghost.offer(s === 'done' && !this.sent ? x.next || '' : '');
-    const stop = working ? h('button', { type: 'button', className: 'go', title: t('停止', 'Stop'), 'aria-label': t('停止', 'Stop'), onclick: (e) => act(e.currentTarget, () => api('POST', `/terminals/${x.id}/interrupt`)) }, icon('stop')) : '';
+    // Whoever stops a lead means all of its team.
+    const crewBusy = !this.child && team && crewOf(x).some(({ y }) => look(y) === 'working'), stopWord = crewBusy ? t('停下整个团队', 'Stop the whole team') : t('停止', 'Stop');
+    const stop = working || crewBusy ? h('button', { type: 'button', className: 'go', title: stopWord, 'aria-label': stopWord, onclick: (e) => act(e.currentTarget, () => api('POST', crewBusy ? `/tasks/${taskIdOf(w)}/stop` : `/terminals/${x.id}/interrupt`)) }, icon('stop')) : '';
     const go = h('button', { className: 'go p', disabled: stuck, title: t('发送', 'Send'), 'aria-label': t('发送', 'Send') }, icon('send'));
-    if (this.child) return this.box.tools('', [stop, go]);
+    if (this.child) return this.box.tools('', [gauge(x), stop, go]);
     const c = this.choice, leads = x.team?.length;
     this.box.tools(
       members().length > 1 ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!this.toAll, onchange: (e) => { this.toAll = e.target.checked; } }), t('发给全部', 'To everyone')) : '',
       [leads || !canPlan(c.agent) ? '' : h('button', { type: 'button', className: 'pill plan', 'aria-pressed': String(!!c.plan), title: t('只做计划，不改文件，等你同意', 'Only plan and change nothing until you approve'), onclick: () => { this.picked = { ...c, plan: !c.plan }; render(); this.box.focus(); } }, icon('plan'), t('计划', 'Plan')),
-        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')), stop, go]);
+        pill(modelName(c.agent, c.model), (e) => pickModel(e.currentTarget, c, [...usable().filter((a) => a.id === x.agent), ...usable().filter((a) => a.id !== x.agent && READABLE.includes(a.id))], (agent, model) => { this.picked = { agent, model, plan: c.plan && canPlan(agent) }; render(); this.box.focus(); }), t('选择下一条消息用的型号', 'Model for the next message')), gauge(x), stop, go]);
     const q = x.queued, other = c.agent !== x.agent;
     paint(this.queue, q ? h('div', { className: 'card' }, h('span', { className: 'g1' }, h('span', { className: q.error ? 'red' : 'dim' }, q.error || t(`做完后发给 ${modelName(q.agent, q.model)}：`, `Goes to ${modelName(q.agent, q.model)} afterwards: `)), ' ', q.text),
       q.error ? h('button', { type: 'button', className: 'btn', onclick: (e) => act(e.currentTarget, () => api('POST', `/workspaces/${w.id}/chat`, { text: q.text, agent: q.agent, model: q.model, plan: q.plan }).then(() => api('DELETE', `/workspaces/${w.id}/queue`))) }, t('重试', 'Retry')) : '',
@@ -1671,7 +1726,7 @@ class Talk {
     if (!this.child) return own;
     // What was read is in the transcript, as a request or in the middle of one.
     const read = (e) => turns.some((y) => sameText(y.ask, e.text) || y.steps?.some((p) => p.kind === 'you' && sameText(p.text, e.text)));
-    return [...this.told(x).filter((e) => ['ask', 'reply', 'you-reply', 'merge'].includes(e.kind) || ['you', 'more'].includes(e.kind) && !read(e)).map((e) => ({ ...e, event: true, mine: true })), ...own];
+    return [...this.told(x).filter((e) => ['ask', 'reply', 'you-reply', 'merge', 'stop', 'compact', 'compact-failed'].includes(e.kind) || ['you', 'more', 'tell'].includes(e.kind) && !read(e)).map((e) => ({ ...e, event: true, mine: true })), ...own];
   }
 
   // decide shows who is to do what. Each part has one control, which says who does
@@ -2148,6 +2203,52 @@ function askCard(y) {
   return el;
 }
 
+// ---------- beside the work ----------
+
+// ordersOf are the commands with a slash that Tengen carries out itself.
+const ordersOf = (x) => (!x || !['claude', 'codex', 'antigravity'].includes(x.agent) ? [] : [
+  { name: 'btw', agent: x.agent, more: true, label: '/btw', hint: t('顺便问一句，不打断它，也不进入对话', 'Ask on the side, without disturbing its work') },
+  { name: 'compact', agent: x.agent, label: '/compact', hint: t('压缩上下文，腾出空间', 'Summarize its context to make room') }]);
+const askBeside = (x, text) => api('POST', `/terminals/${x.id}/aside`, { text });
+const compact = (x, keep = '') => api('POST', `/terminals/${x.id}/compact`, { keep });
+
+// asideCard is a question on the side with its answer.
+const asideCard = (a, x) => h('div', { className: 'aside1' }, h('div', { className: 'aq' }, h('span', { className: 'dim' }, t('顺便问', 'On the side')), h('span', { className: 'aqt' }, a.ask)),
+  a.error ? h('p', { className: 'red' }, explain(a.error)) : a.answer ? [h('div', { className: 'an' }, markdown(a.answer, h)), h('div', { className: 'by' }, h('span', {}, agentName(x.agent)), h('span', {}, when(a.at)), button('copy', t('复制', 'Copy'), (e) => act(e.currentTarget, () => navigator.clipboard.writeText(a.answer), t('已复制', 'Copied'))))] : h('div', { className: 'aw dim' }, mark('working', '', x.agent), t('正在回答，原来的工作不受影响', 'Answers while its work goes on')));
+
+// fullness is how much of its context an agent has filled, up to where it makes
+// a summary by itself.
+function fullness(x) {
+  const c = x.context, to = c?.at || c?.room;
+  return c && to ? Math.min(100, Math.round(100 * c.used / to)) : null;
+}
+// gauge shows that as a ring, which opens what can be done about it. Inside of a
+// button it cannot be one itself.
+function gauge(x, small) {
+  if (x.compacting) return h('span', { className: 'gauge', title: t('正在压缩上下文', 'Summarizes its context') }, mark('working', '', x.agent), small ? '' : h('span', { className: 'dim' }, t('正在压缩', 'Summarizing')));
+  if (!x.context) return '';
+  const n = fullness(x), about = t('上下文', 'Context') + ' ' + (n == null ? short(x.context.used) : n + '%');
+  const open = (e) => { e.stopPropagation(); e.preventDefault(); contextMenu(e.currentTarget, x.id); };
+  return h(small ? 'span' : 'button', { ...(small ? { role: 'button', tabIndex: 0, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') open(e); } } : { type: 'button' }), className: 'gauge' + (n >= 90 ? ' red' : n >= 75 ? ' amb' : ''), title: about, 'aria-label': about, onclick: open },
+    h('i', { className: 'ring', style: `--n:${n ?? 0}` }), h('span', {}, n == null ? short(x.context.used) : n + '%'));
+}
+function contextMenu(anchor, id) {
+  const x = state.terminals.find((y) => y.id === id), c = x.context, n = fullness(x), s = look(x), can = ['claude', 'codex'].includes(x.agent);
+  const keepIn = x.agent === 'claude' ? h('input', { type: 'text', placeholder: t('要特别保留什么？可以不填', 'Anything to keep in particular? Optional'), 'aria-label': t('要特别保留什么', 'What to keep') }) : null;
+  const go = h('button', { type: 'button', className: 'btn p', disabled: s === 'blocked', onclick: async (e) => { if (await act(e.currentTarget, () => compact(x, keepIn?.value.trim() || ''))) el.hidePopover(); } }, t('现在压缩', 'Summarize now'));
+  const steps = [100, 150, 200, 300, 400, 600, 800].filter((k) => k * 1000 < (c.room || 1e6)).map((k) => k * 1000);
+  const auto = can ? h('label', { className: 'ctxa' }, h('span', {}, t('到多少时自动压缩', 'Summarize by itself at')), h('select', { onchange: (e) => act(null, () => api('PUT', `/terminals/${x.id}/compact`, { at: +e.target.value }), look(x) === 'working' ? t('记下了，它下次启动时生效', 'Noted. It applies when it starts the next time') : t('下一条消息起生效', 'It applies from the next message on')) },
+    h('option', { value: 0, selected: !x.compactAt }, t('按工具默认', 'As usual')), [...new Set([...steps, ...(x.compactAt ? [x.compactAt] : [])])].sort((a, b) => a - b).map((k) => h('option', { value: k, selected: x.compactAt === k }, short(k)))))
+    : h('p', { className: 'dim' }, t(`什么时候自动压缩由 ${agentName(x.agent)} 决定。`, `${agentName(x.agent)} decides by itself when it does that.`));
+  const el = popup(anchor, 'ctxm', h('header', {}, h('b', {}, roleName(x)), h('span', { className: 'dim' }, t('的上下文', 'context'))),
+    h('div', { className: 'bar1' + (n >= 90 ? ' red' : n >= 75 ? ' amb' : '') }, h('i', { style: `width:${n ?? 0}%` })),
+    h('p', {}, t('已用 ', 'Uses '), h('b', {}, short(c.used)), c.at || c.room ? [' / ', short(c.at || c.room)] : '', c.at ? h('span', { className: 'dim' }, t('，到这里会自动压缩', ', where it is summarized by itself')) : ''),
+    keepIn || '', h('div', { className: 'ops' }, go),
+    h('p', { className: 'dim' }, s === 'blocked' ? t('它在等你回答，先处理那个提示。', 'It waits for your answer. Deal with that first.') : s === 'working' ? t('它正在干活：会先停下手上这一步，压缩完自动接着做。', 'It is at work: it pauses its present step and goes on by itself afterwards.') : t('之前的对话会变成一份摘要，文件不受影响。', 'The conversation so far becomes a summary. Files stay as they are.')),
+    auto);
+  return el;
+}
+
 // ---------- how a team works together ----------
 
 const RANGES = [30, 60, 120, 180, 300, 600, 1200, 1800, 3600, 7200, 14400];
@@ -2163,14 +2264,17 @@ class Lane {
     this.icon = h('span', { className: 'ic1' });
     this.took = h('span', { className: 'num' });
     this.sig = h('span', { className: 'stm' });
-    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else setPanel('cli'); } }, this.icon, h('span', { className: 'lnm' }, this.name, this.kind), h('span', { className: 'lmid' }, this.track, this.line), this.took, this.sig);
+    this.full = h('span', { className: 'full' });
+    this.el = h('button', { type: 'button', className: 'lane', 'data-id': id, onclick: () => { const y = state.terminals.find((z) => z.id === id); if (y?.parent) openHelper(id); else setPanel('cli'); } }, this.icon, h('span', { className: 'lnm' }, this.name, this.kind), h('span', { className: 'lmid' }, this.track, this.line), this.took, this.full, this.sig);
     this.el.lane = this;
   }
   draw({ y, depth, bars, now, took, tokens, on }) {
     const boss = depth && state.terminals.find((z) => z.id === y.parent);
     this.el.className = `lane ${y.agent}`;
     this.el.dataset.s = now.s;
-    this.el.setAttribute('aria-current', String(on));
+    this.el.toggleAttribute('data-slow', !!now.slow);
+    paint(this.full, on == null ? '' : gauge(y, true));
+    this.el.setAttribute('aria-current', String(!!on));
     this.el.title = boss ? t(`${roleName(boss)} 的帮手`, `Helper of ${roleName(boss)}`) : agentName(y.agent) + (y.model ? ' · ' + modelLabel(y.agent, y.model) : '') + (y.why ? (lang === 'zh' ? '，' : ', ') + y.why : '');
     const home = wsOf(y.workspaceId), several = home && !home.with && placesOf(wsOf(topOf(y).workspaceId) || home).length > 1;
     this.kind.textContent = [several && y.parent ? placeOf(repoOf(home)) : '', y.why ? modelOf(y) : ''].filter(Boolean).join(' · ');
@@ -2273,7 +2377,7 @@ class Flow {
       if (s === 'blocked') { if (!this.halts.has(y.id)) this.halts.set(y.id, Date.now()); if (live) bars.push(['h need', sec(this.halts.get(y.id)), null]); } else this.halts.delete(y.id);
       const now = r.last || going ? atWork(y) : { s: 'done', text: gist(spans.at(-1)?.z.answer) || t('没有回答', 'No answer') };
       const took = going ? timer(new Date(spans.at(-1)?.a || ms(began(y))).toISOString()) : spans.length ? span(spans.reduce((n, z) => n + Math.max(0, z.b - z.a), 0)) : '';
-      return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, tokens: tokensOf(spans.map(({ z }) => z)), on: el === this.now && this.shows === y.id })];
+      return [y.id, {}, (node) => (node?.lane || new Lane(y.id)).draw({ y, depth, bars, now, took, tokens: tokensOf(spans.map(({ z }) => z)), on: el === this.now ? this.shows === y.id : null })];
     }));
     return { live, total };
   }
@@ -3295,9 +3399,9 @@ function renderFrame() {
   const names1 = (x) => { const l = reposOf(x); return l.length ? placeOf(l[0]) + (l.length > 1 ? ` +${l.length - 1}` : '') : ''; };
   const row = (x) => {
     const terms = taskTerms(x), s = overall(terms), x0 = terms.findLast((y) => look(y) === s && !y.parent) || terms.find((y) => look(y) === s);
-    const kept = x.list.some((w) => w.accepted) && s === 'done', here = kept1(x);
+    const kept = x.list.some((w) => w.accepted) && s === 'done', here = kept1(x), late = s === 'working' && terms.find(slow);
     // A line for what goes on. What is done is only its name.
-    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? saidBy(x0) || stateText(x0) : s === 'working' ? x0.status.msg || t('正在处理', 'At work') : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : here ? t('没上传', 'Not uploaded') : '';
+    const doing = !x0 ? '' : s === 'blocked' || s === 'error' ? saidBy(x0) || stateText(x0) : late ? slow(late) : s === 'working' ? (x0.compacting ? t('正在压缩上下文', 'Summarizes its context') : x0.status.msg || t('正在处理', 'At work')) : s === 'done' && x0.planning ? t('计划好了，等你同意', 'The plan waits for you') : here ? t('没上传', 'Not uploaded') : '';
     const crew = here && s === 'done' ? [] : [...new Set([...x.list, ...x.copies].flatMap((w) => termsOf(w.id)).filter((y) => y.agent !== 'shell').map((y) => y.agent))];
     if (renaming === x.id) {
       const done = (save) => { if (renaming !== x.id) return; renaming = null; const name = input.value.trim(); if (save && name && name !== x.name) act(null, () => editTask(x, { name })); render(); };
@@ -3306,7 +3410,7 @@ function renderFrame() {
     }
     return h('button', { type: 'button', oncontextmenu: (e) => taskMenu(e, x), style: `--n:${crew.length}`, className: 'it two' + (doing ? '' : ' flat') + (terms.some((y) => y.unread) ? ' unread' : ''), title: [x.name, ...reposOf(x).map(placeOf), when(new Date(last(x)).toISOString())].filter(Boolean).join('\n'), 'data-id': x.id, 'aria-current': view.task === x.id ? 'page' : null, onclick: () => openTask(x.id) }, mark(kept ? 'kept' : s),
       h('span', { className: 'el name' }, x.name), h('span', { className: 'dim el of1' }, x.list[0]?.pinned ? icon('pin') : '', only ? when(new Date(last(x)).toISOString()) : names1(x)),
-      doing ? [h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing)] : '');
+      doing ? [h('span', { className: 'crew' }, crew.map((a) => agentIcon(a))), h('span', { className: 'el doing ' + (s === 'blocked' || late ? 'amb' : s === 'error' ? 'red' : 'dim') }, doing)] : '');
   };
   // What is only here, or only there, in a number next to the folder.
   const syncMark = (r) => { const s = syncOf(r), up = s?.name && s.up && !s.aside, down = s?.name && s.down; return up || down ? h('button', { type: 'button', className: 'upn', title: [down ? t(`${hosted(s)} 上有 ${s.down} 个新提交`, `${s.down} new on ${hosted(s)}`) : '', up ? t(`有 ${s.up} 个提交还没上传到 ${hosted(s)}`, `${s.up} not uploaded to ${hosted(s)}`) : ''].filter(Boolean).join('\n'), onclick: () => syncDialog(r) }, down ? `↓${s.down}` : '', up ? `↑${s.up}` : '') : ''; };

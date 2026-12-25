@@ -116,7 +116,14 @@ func (h *Hub) News() []News {
 		if t.Status.State == status.Blocked || t.Status.State == status.Error {
 			text = askedOnMenu.ReplaceAllString(t.Status.Msg, "")
 		}
-		out = append(out, News{ID: t.ID, Name: names[t.WorkspaceID], State: string(t.Status.State), Kind: t.Status.Kind, Text: text})
+		kind := t.Status.Kind
+		switch {
+		case t.Stuck != nil:
+			kind, text = "stuck", t.Stuck.On
+		case t.Limit:
+			kind, text = "limit", t.Failed
+		}
+		out = append(out, News{ID: t.ID, Name: names[t.WorkspaceID], State: string(t.Status.State), Kind: kind, Text: text})
 	}
 	return out
 }

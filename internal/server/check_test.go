@@ -98,6 +98,28 @@ func testCheck(t *testing.T, folder bool) {
 	contains(t, "the record", must(e.hub.Record(e.ws.RepoID)).Text, "failed, applied anyway")
 }
 
+// A check that began before something came in says nothing about that.
+func TestAcceptDuringCheck(t *testing.T) {
+	e := team(t, true, false)
+	one, two := e.alone("echo 1 > one.txt"), e.alone("echo 2 > two.txt")
+	command := "a=$(ls one.txt two.txt 2>/dev/null | wc -l); sleep 1; [ $a -lt 2 ]"
+	e.set(RepoEdit{Check: &command})
+	if got := e.accept(one.ID, false); !got.Accepted {
+		t.Fatalf("%+v", got.Check)
+	}
+	w, repo, err := e.hub.workspace(two.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { e.hub.check(w, repo); close(done) }()
+	time.Sleep(400 * time.Millisecond)
+	if got := e.accept(two.ID, false); got.Accepted || exists(e.dir, "two.txt") {
+		t.Error("an old check counted for what came in while it ran")
+	}
+	<-done
+}
+
 func TestCheckTakesTooLong(t *testing.T) {
 	defer func(d time.Duration) { checkLimit = d }(checkLimit)
 	checkLimit = 300 * time.Millisecond

@@ -33,6 +33,27 @@ const (
 	mostTold   = 3    // times an hour, whatever goes wrong
 )
 
+// alone waits until no check runs in a workspace, and keeps others from
+// beginning until the function it returns is called.
+func (h *Hub) alone(id string) func() {
+	h.checkMu.Lock()
+	for h.checking[id] != nil {
+		done := h.checking[id]
+		h.checkMu.Unlock()
+		<-done
+		h.checkMu.Lock()
+	}
+	done := make(chan struct{})
+	h.checking[id] = done
+	h.checkMu.Unlock()
+	return func() {
+		h.checkMu.Lock()
+		delete(h.checking, id)
+		h.checkMu.Unlock()
+		close(done)
+	}
+}
+
 // check runs the command of the project in a copy. If nothing has changed since
 // the last time, it returns what came out then.
 func (h *Hub) check(w store.Workspace, repo store.Repo) (*store.Check, error) {
@@ -40,23 +61,8 @@ func (h *Hub) check(w store.Workspace, repo store.Repo) (*store.Check, error) {
 	if command == "" {
 		return nil, nil
 	}
-	h.checkMu.Lock()
-	for h.checking[w.ID] != nil {
-		done := h.checking[w.ID]
-		h.checkMu.Unlock()
-		<-done
-		h.checkMu.Lock()
-	}
-	done := make(chan struct{})
-	h.checking[w.ID] = done
-	h.checkMu.Unlock()
-	defer func() {
-		h.checkMu.Lock()
-		delete(h.checking, w.ID)
-		h.checkMu.Unlock()
-		close(done)
-		h.changed()
-	}()
+	defer h.changed()
+	defer h.alone(w.ID)()
 	tree, err := gitx.Tree(w.Path)
 	if err != nil {
 		return nil, err
@@ -262,6 +268,8 @@ func (h *Hub) passes(w store.Workspace, repo store.Repo) (*store.Check, error) {
 
 // refresh brings into a result what has come into the project meanwhile.
 func (h *Hub) refresh(w store.Workspace, repo store.Repo) error {
+	// A check that is going on must not count for what comes in meanwhile.
+	defer h.alone(w.ID)()
 	team := len(h.copies(w.ID)) > 0
 	h.teamMu.Lock()
 	defer h.teamMu.Unlock()

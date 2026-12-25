@@ -323,6 +323,10 @@ type news struct{ ID, Name, State, Kind, Text string }
 func (n news) alert() alert {
 	what := t("做完了", "Done")
 	switch {
+	case n.Kind == "stuck":
+		what = t("很久没有动静", "No progress")
+	case n.Kind == "limit":
+		what = t("额度用完了", "Its plan is used up")
 	case n.State == "error":
 		what = t("出错了", "Failed")
 	case n.Kind == "permission":
