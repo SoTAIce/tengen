@@ -35,6 +35,7 @@ const DRAWINGS = {
   help: '<circle cx="8" cy="8" r="5.800"/><path d="M6.300 6.400a1.750 1.750 0 1 1 2.600 1.500c-.6.35-.9.7-.9 1.300M8 11.200v.01"/>',
   play: '<path d="m5.500 3.500 7 4.500-7 4.500z"/>',
   at: '<circle cx="8" cy="8" r="2.300"/><path d="M10.300 5.700v3.200a1.600 1.600 0 0 0 3.200 0V8a5.500 5.500 0 1 0-2.200 4.400"/>',
+  phone: '<rect x="4.500" y="2" width="7" height="12" rx="1.500"/><path d="M7.200 11.900h1.600"/>',
   web: '<circle cx="8" cy="8" r="5.500"/><path d="M2.500 8h11M8 2.500c2 1.600 2.600 3.500 2.600 5.500S10 12 8 13.500C6 12 5.400 10 5.400 8S6 4.100 8 2.500z"/>',
   out: '<path d="M7 3.500H3.500v9h9V9M9.500 3h3.500v3.500M13 3 7.500 8.500"/>',
   pick: '<path d="m4.500 6.500 3.500 3.500 3.500-3.500"/>',
@@ -1984,7 +1985,7 @@ function settings(at = 'usage') {
   d.addEventListener('close', () => { settingsBox = accountsBox = null; naming = ''; render(); });
   const make = {
     usage: (box) => { api('POST', '/usage').catch(() => {}); box.className = 'acc'; },
-    board: (box) => { box.className = 'acc'; boardSettings(d, box); },
+    board: (box) => { box.className = 'acc'; boardSettings(d, box); phoneSettings(d, box); },
     notify: notifyPart, data: (box) => dataPart(d, box), repos: (box) => { box.className = 'reps'; },
   };
   settingsBox = {
@@ -2091,6 +2092,8 @@ const boardProblem = (e) => ({
   redirect: t('这个地址会跳转到别处。请填写跳转后的地址，Tengen 不会带着口令跟过去。', 'This address leads to another one. Enter that one: Tengen does not follow with the token.'),
   token: t('口令不对。要填看板的 INGEST_TOKEN，不是查看用的口令。', 'Wrong token. It is the INGEST_TOKEN of the dashboard, not the one for viewing.'),
   path: t('那里有服务，但不是看板，检查地址和端口。', 'Something is there, but not the dashboard. Check the address and the port.'),
+  old: t('看板服务器还是旧版本，不认识这个功能。先更新它，见看板的 README“更新服务器”。', 'The server of the dashboard is too old for this. Update it first, see “更新服务器” in its README.'),
+  keep: t('配对信息没有写进这台电脑', 'What belongs to the phone could not be kept on this computer') + (e.detail ? ': ' + e.detail : ''),
   other: t('那里有回应，但不是看板，检查地址和端口。', 'Something answers there, but not the dashboard. Check the address and the port.'),
   size: t('看板没有接受内容', 'The dashboard refused the content') + ` (${e.detail})`,
   status: t('看板或它前面的代理出错了', 'The dashboard or a proxy before it has an error') + ` (${e.detail})`,
@@ -2099,6 +2102,51 @@ const boardProblem = (e) => ({
 const isPlain = (address) => { try { const u = new URL(address); return u.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(u.hostname); } catch { return false; } };
 const plainNote = () => h('p', { className: 'amb' }, t('这个地址没有加密：口令和内容会明文传输，同一网络里的人可能看到。只在你信任的网络里这样用，或改用 https://。', 'This address is not encrypted: others on the way can read the token and the content. Use it only in a network you trust, or use https://.'));
 
+// phoneSettings pairs the app of the dashboard with this computer. What it shows
+// in full is encrypted on the way.
+function phoneSettings(d, box) {
+  let now = null, quiet = true, drawn = '', timer = 0;
+  const top = h('header', {}), info = h('div', { className: 'board' }), part = h('section', { hidden: true, 'aria-label': t('手机 App', 'The app on the phone') }, top, info);
+  box.append(part);
+  const did = (b, method, path, body) => act(b, async () => { now = await api(method, path, body); draw(); again(); });
+  const code = (link) => {
+    const el = h('div', { className: 'qr1', role: 'img', 'aria-label': t('配对二维码', 'Code to pair') });
+    import('./vendor/qrcode.mjs').then(({ default: make }) => { const q = make(0, 'M'); q.addData(link); q.make(); el.innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true }); });
+    return el;
+  };
+  function draw() {
+    const v = now, p = v.pair, f = v.phone;
+    part.hidden = !v.ready;
+    const left = p ? Math.max(0, Math.ceil((new Date(p.until) - Date.now()) / 1000)) : 0;
+    const count = info.querySelector('.secs1');
+    if (count) count.textContent = left;
+    const sig = JSON.stringify([v, lang]);
+    if (sig === drawn) return;
+    drawn = sig;
+    const pair = h('button', { type: 'button', className: 'btn' + (f ? '' : ' p'), onclick: (e) => did(e.currentTarget, 'POST', '/remote/pair') }, f ? t('换一部手机', 'Another phone') : t('配对手机 App', 'Pair the app'));
+    top.replaceChildren(icon('phone'), h('b', {}, t('手机 App', 'The app on the phone')), h('span', { className: f && !v.error ? '' : 'dim', role: 'status' }, p ? t('正在配对', 'Pairing') : f ? t('已配对', 'Paired') : t('没有配对', 'Not paired')), h('span', { className: 'g1' }),
+      ...(p ? [h('button', { type: 'button', className: 'btn', onclick: (e) => did(e.currentTarget, 'DELETE', '/remote/pair') }, t('取消', 'Cancel'))] : f ? [h('button', { type: 'button', className: 'btn', onclick: (e) => did(e.currentTarget, 'DELETE', '/remote') }, t('移除手机', 'Remove the phone')), pair] : [pair]));
+    const bad = v.error && (p || f) ? h('p', { className: 'red' }, boardProblem(v.error)) : '';
+    if (p?.link) info.replaceChildren(h('div', { className: 'pair1' }, code(p.link), h('div', {}, h('p', {}, t('用手机的系统相机扫，再在看板 App 里点“配对”。', 'Scan this with the camera of the phone, then press “配对” in the app.')),
+      h('p', { className: 'dim' }, t('里面没有看板的口令。只能用一次，', 'It has no token of the dashboard in it. It works once, for '), h('span', { className: 'secs1' }, left), t(' 秒后失效。', ' more seconds.')), bad)));
+    else if (p && !p.code) info.replaceChildren(h('p', { className: 'dim' }, t('手机扫到了，正在交换密钥…', 'The phone has scanned it. Agreeing on keys…')), bad);
+    else if (p) {
+      const level = !boardState?.level || boardState.level !== 'state' ? h('label', { className: 'opt1' }, h('input', { type: 'checkbox', checked: quiet, onchange: (e) => { quiet = e.target.checked; } }), h('span', {}, t('把推送改为“仅状态”', 'From now on send “State only”'), h('span', { className: 'dim' }, t('命令和对话就只走加密通道，看板服务器看不到。看板卡片上不再显示指令、帮手名字和回复，要点“去处理”才看得到。', 'Commands and conversations then only go encrypted, and the server of the dashboard cannot read them. The cards there no longer show requests, names of helpers and answers.')))) : '';
+      info.replaceChildren(h('p', {}, t(`“${p.name || '手机'}”上显示的也是这 6 位数字吗？`, `Does “${p.name || 'the phone'}” show these six digits too?`)), h('p', { className: 'code1' }, p.code), level,
+        h('div', { className: 'ops' }, h('button', { type: 'button', className: 'btn p', onclick: (e) => did(e.currentTarget, 'POST', '/remote/confirm', { code: p.code, stateOnly: !!level && quiet }) }, t('一样，确认', 'Yes, confirm')), h('button', { type: 'button', className: 'btn', onclick: (e) => did(e.currentTarget, 'DELETE', '/remote/pair') }, t('不一样', 'No'))), bad);
+    } else info.replaceChildren(...[
+      v.over === 'expired' ? h('p', { className: 'amb' }, t('没有在时间内完成，请重新配对。', 'That took too long. Pair again.')) : '',
+      f ? h('p', {}, f.name, h('span', { className: 'dim' }, ' · ', f.watching ? t('正在看', 'looking now') : +new Date(f.seenAt || 0) > 0 ? t(`上次打开 ${clock(f.seenAt)}`, `last opened at ${clock(f.seenAt)}`) : t('还没打开过', 'not opened yet'))) : '',
+      f?.moved ? h('p', { className: 'amb' }, t('看板地址换过了，这部手机是通过原来的看板配对的，请重新配对。', 'The dashboard has another address now. This phone was paired through the old one, so pair it again.')) : '',
+      bad, h('p', { className: 'dim' }, t('在看板 App 里看等你处理的完整命令、改动和分工。内容在电脑和手机之间加密，看板服务器看不懂。这一版只能看，回应仍要回电脑上。', 'Shows whole commands, changes and plans that wait for you in the app of the dashboard, encrypted between computer and phone. It only shows them so far: answer on the computer.'))].filter(Boolean));
+  }
+  const load = async () => { try { now = await api('GET', '/remote'); if (d.open) draw(); } catch { /* as above */ } again(); };
+  function again() { clearTimeout(timer); if (d.open) timer = setTimeout(load, now?.pair ? 700 : 3000); }
+  load();
+  d.addEventListener('close', () => { clearTimeout(timer); if (now?.pair) api('DELETE', '/remote/pair').catch(() => {}); });
+}
+let boardState = null; // the settings of the dashboard, as they were seen last
+
 // boardSettings is a part of the settings. The fields stay as they
 // are while the state above them goes on.
 function boardSettings(d, box) {
@@ -2106,7 +2154,7 @@ function boardSettings(d, box) {
   const top = h('header', {}), info = h('div', { className: 'board' }), under = h('div', {});
   box.append(h('section', { 'aria-label': t('手机看板', 'Dashboard on the phone') }, top, info, under));
   const save = (button, edit) => act(button, async () => {
-    now = await api('PUT', '/push', { on: now.on, server: now.server, device: now.device, level: now.level, collector: now.collector, ...edit });
+    now = boardState = await api('PUT', '/push', { on: now.on, server: now.server, device: now.device, level: now.level, collector: now.collector, ...edit });
     form = null; under.replaceChildren(); draw(); setTimeout(load, 700);
   });
   const test = async (button, edit, say) => {
@@ -2161,7 +2209,7 @@ function boardSettings(d, box) {
       !form && isPlain(v.server) ? plainNote() : '']);
   }
   const load = async () => {
-    try { now = await api('GET', '/push'); if (d.open) draw(); } catch { /* the page says itself when Tengen is gone */ }
+    try { now = boardState = await api('GET', '/push'); if (d.open) draw(); } catch { /* the page says itself when Tengen is gone */ }
   };
   load();
   const timer = setInterval(load, 3000);

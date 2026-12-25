@@ -148,6 +148,16 @@ token 数来自别处（`internal/result/tokens.go`）：Claude Code 的会话�
 
 添加的账号各有一个配置文件夹，在 `~/.tengen/accounts` 里，用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 告诉 CLI。登录信息由 CLI 存在那里；对话记录、技能等用链接指向你原来的文件夹，设置文件在你改动后会复制过去。Antigravity 没有这样的变量，同一时间只能登录一个账号。
 
+## 手机上看完整内容
+
+`internal/server/remote.go`（收发）、`remotecrypt.go`（配对和加密）、`remoteitems.go`（给手机看什么）。另一半在 ai-dashboard：`server/relay.mjs` 转交，App 里的 `RemoteCrypto.java`、`RemoteSession.java`。两边的加密用 `testdata/remote.json` 里的同一组数据核对，改了协议要用 `TENGEN_WRITE=1 go test -run TestRemoteVectors ./internal/server` 重新生成，并复制到 ai-dashboard 的 `test/remote-vectors.json`。
+
+配对有四步：电脑给出公钥（offer），手机给出自己公钥和随机数的摘要（join），电脑给出随机数（nonce），手机公开摘要里的内容（reveal）。每一步都用二维码里的 32 字节随机数签名。双方先承诺、后公开，所以拿到二维码的人也没法试出一样的 6 位数字。密钥由 P-256 交换的结果和二维码里的随机数经 HKDF-SHA256 得出，两个方向各一把，存在 `~/.tengen/remote.json`。
+
+消息用 AES-256-GCM 加密，nonce 每次取 12 字节随机数；附加数据绑定协议版本、配对编号、方向和序号。序号只增不减，先在文件里占一段再用，重启后不会重复。电脑每 2 分钟换一次随机的标记（`mark`），手机的消息要带最近两个之一；电脑休眠超过 4 分钟后，之前的全部作废。
+
+电脑用长轮询取消息，不开端口、不走系统代理、不跟随跳转，`http://` 和 `https://` 都可以，口令只放请求头。手机每 30 秒说一次“在看”，75 秒没听到就不再上传内容。太长的内容会截断并标上“没有显示完整”。
+
 ## 委托是怎么做的
 
 启动 Claude Code 和 Codex 时，Tengen 用命令行参数给它们加一个本地 MCP 服务，里面的工具取决于它的角色：普通任务是 `delegate`，负责人是 `plan`、`brief`、`start`、`wait`、`message`、`merge`、`look`、`record` 等，帮手是 `ask_lead`、`brief` 和 `look`。Antigravity 只从设置文件读取 MCP 服务，为了不改你的设置，改用 `tengen delegate` 和 `tengen team` 命令，并用 `--settings` 只在当次会话里对这两条命令免去确认，你自己的权限规则仍然有效。它的对话 ID 由 `tengen agy-state` 报告，这是它官方提供的窗口标题脚本接口。

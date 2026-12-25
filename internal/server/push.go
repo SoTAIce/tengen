@@ -106,20 +106,7 @@ func (e *PushError) Error() string { return strings.TrimSpace(e.Code + " " + e.D
 
 func newPush(home string, h *Hub) *push {
 	p := &push{h: h, file: filepath.Join(home, "push.json"), now: time.Now, state: h.Snapshot, look: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
-	// Its own way to the network: neither a proxy that is meant for the agents,
-	// nor another address than the one the user has typed.
-	p.client = &http.Client{
-		Timeout: pushTimeout,
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 5 * time.Second,
-			MaxIdleConns:        2,
-			IdleConnTimeout:     30 * time.Second,
-			ForceAttemptHTTP2:   true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	p.client = directly(pushTimeout)
 	_, err := os.Stat(collectorConf)
 	p.conf.Collector = err == nil // until the user says otherwise
 	raw, err := os.ReadFile(p.file)
@@ -134,6 +121,23 @@ func newPush(home string, h *Hub) *push {
 	p.forgetAll()
 	p.mark(p.conf)
 	return p
+}
+
+// directly is a way of its own to the network: neither a proxy that is meant for
+// the agents, nor another address than the one the user has typed.
+func directly(limit time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: limit,
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 5 * time.Second,
+			MaxIdleConns:        2,
+			IdleConnTimeout:     30 * time.Second,
+			ForceAttemptHTTP2:   true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // mark tells the hooks of the dashboard, which run inside of the agents too,
@@ -382,11 +386,27 @@ func (p *push) post(ctx context.Context, c pushConf, path string, body any) *Pus
 		b.Device = cmp.Or(c.Device, thisDevice())
 		body = b
 	}
-	raw, err := encode(body)
-	if err != nil {
-		return &PushError{"other", err.Error()}
+	var said struct{ OK bool }
+	if bad := reach(ctx, p.client, c, "POST", path, body, 64<<10, &said); bad != nil {
+		return bad
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Server+path, bytes.NewReader(raw))
+	if !said.OK {
+		return &PushError{Code: "other"}
+	}
+	return nil
+}
+
+// reach sends a request to the dashboard and reads what it answers, up to most
+// bytes.
+func reach(ctx context.Context, client *http.Client, c pushConf, method, path string, body any, most int64, out any) *PushError {
+	var raw []byte
+	if body != nil {
+		var err error
+		if raw, err = encode(body); err != nil {
+			return &PushError{"other", err.Error()}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Server+path, bytes.NewReader(raw))
 	if err != nil {
 		return &PushError{Code: "other"}
 	}
@@ -395,12 +415,12 @@ func (p *push) post(ctx context.Context, c pushConf, path string, body any) *Pus
 	// Node.js closes connections after a few seconds. To tell something twice does
 	// no harm, so it is sent again then. This is not a header that is sent.
 	req.Header["Idempotency-Key"] = []string{}
-	resp, err := p.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return why(err, c.Token)
 	}
 	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, most))
 	switch status := fmt.Sprint(resp.StatusCode); {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return &PushError{"token", status}
@@ -415,8 +435,7 @@ func (p *push) post(ctx context.Context, c pushConf, path string, body any) *Pus
 	case err != nil:
 		return why(err, c.Token)
 	}
-	var said struct{ OK bool }
-	if json.Unmarshal(answer, &said) != nil || !said.OK { // some other page
+	if json.Unmarshal(answer, out) != nil { // some other page
 		return &PushError{Code: "other"}
 	}
 	return nil

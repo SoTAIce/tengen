@@ -62,8 +62,9 @@ type Hub struct {
 	teamMu sync.Mutex // the copies of a lead and its helpers change one at a time
 	crew   *crew
 
-	push  atomic.Pointer[push]
-	syncs *syncs
+	push   atomic.Pointer[push]
+	remote *remote
+	syncs  *syncs
 
 	cloneMu   sync.Mutex // nothing is downloaded twice
 	downloads *downloads
@@ -102,6 +103,7 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 	h := &Hub{syncs: newSyncs(), downloads: newDownloads(home), gitHub: newGitHub(), feed: newFeed(), tokens: newTokens(home), home: home, store: st, agents: agents, crew: newCrew(), jobs: map[string]*job{}, logins: map[string]Login{}, quit: make(chan struct{}, 1), sessions: map[string]*term.Session{}, unread: map[string]bool{},
 		lastSeen: map[string]status.State{}, answers: map[string]string{}, halted: map[string]bool{}, failed: map[string]result.Turn{}, stuck: map[string]*Stuck{}, besides: newBesides(), subs: map[chan struct{}]struct{}{}}
 	h.push.Store(newPush(home, h))
+	h.remote = newRemote(home, h)
 	h.marks = &marks{dir: filepath.Join(home, "marks"), by: map[string]*history{}}
 	if h.marks.stopped() != nil {
 		h.chatMu.Lock() // until endRewinds has put that right
@@ -142,7 +144,13 @@ func newHub(home string, st *store.Store, agents *agent.Registry) (*Hub, error) 
 		return nil, err
 	}
 	go func() {
-		defer func() { go h.watchFeed(); go h.push.Load().watch(); go h.push.Load().send() }() // when it is known what there was before
+		defer func() {
+			go h.watchFeed()
+			go h.push.Load().watch()
+			go h.push.Load().send()
+			go h.remote.speak()
+			go h.remote.listen()
+		}() // when it is known what there was before
 		var ids []string
 		st.View(func(d *store.Data) {
 			for _, t := range d.Terminals {

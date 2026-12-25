@@ -228,6 +228,7 @@ func (h *Hub) Handler(token string, web fs.FS) http.Handler {
 		Name string `json:"name"`
 	}
 	api.HandleFunc("POST /api/usage", handle(func(*http.Request, struct{}) (any, error) { go h.refreshUsage(agent.Wanted); return nil, nil }))
+	h.remoteRoutes(api)
 	api.HandleFunc("GET /api/push", handle(func(*http.Request, struct{}) (any, error) { return h.push.Load().view(), nil }))
 	api.HandleFunc("PUT /api/push", handle(func(_ *http.Request, in PushEdit) (any, error) {
 		if err := h.push.Load().edit(in); err != nil {
